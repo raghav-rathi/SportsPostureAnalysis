@@ -941,3 +941,13 @@ def candidate_focus(steps: List[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
         if sc.get("answer") == "needs_work":
             return st["checkpoint"]["id"], "self_needs_work"
     return None
+
+
+def nothing_flagged_body(steps: List[Dict[str, Any]], ball: str) -> str:
+    """What to say when no check points to a focus. "Looks fine" is said only when the ball settled at least one
+    check; a ball that settled none says so, because a wide range does not mean the action is fine.
+    `ball` names the ball inside the sentence ("this ball", "your latest ball")."""
+    choose = "Choose one part of the action to practise from Learn the action."
+    if any(st["status"] in ("strong", "on_track") for st in steps):
+        return f"The checks {ball} could settle look fine. {choose}"
+    return f"{ball[:1].upper()}{ball[1:]} could not settle any check, so nothing is flagged. {choose}"

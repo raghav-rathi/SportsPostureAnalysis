@@ -83,7 +83,7 @@ function ClipEditor({ clip, update, onStart, onRemove, primary }: { clip: Clip; 
           {canTrim ? (
             <Switch checked={clip.trimOn} onChange={(trimOn) => update({ trimOn })} label="Trim the clip" description="Analyse only part of a longer clip." />
           ) : clip.probing ? null : (
-            <p className="text-sm text-ink-3">Trimming needs an MP4 or MOV file. The whole clip is analysed.</p>
+            <p className="text-sm text-ink-3">This file cannot be trimmed here, so the whole clip is analysed.</p>
           )}
         </div>
         <div className="min-w-0 space-y-4">

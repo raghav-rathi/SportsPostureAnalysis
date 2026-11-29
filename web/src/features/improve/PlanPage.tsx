@@ -145,7 +145,7 @@ function PickFocus({ bowler, guide, deliveries, exclude = null, onDone }: { bowl
           <div className="min-w-0 max-w-[62ch]">
             <h3 className="text-lg font-medium text-ink-1">Start with Learn the action</h3>
             <p className="mt-1 text-base text-ink-2">
-              Nothing on your latest ball clearly needs work, and your eye has not marked anything as Needs work. Read a lesson, then choose the part you want to practise.
+              Your latest ball did not flag anything, and your eye has not marked anything as Needs work. Read a lesson, then choose the part you want to practise.
             </p>
           </div>
           {onDone ? (

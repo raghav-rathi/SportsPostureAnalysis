@@ -1591,7 +1591,7 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
             return {"kind": "set_focus", "title": cp.get("title", ""), "body": body, "checkpoint_id": cid, "drill_id": _bottom_rung(cp)}
         return {
             "kind": "set_focus", "title": "Pick one thing to work on",
-            "body": "Nothing on this ball clearly needs work. Choose one part of the action to practise from Learn the action.",
+            "body": guide.nothing_flagged_body(steps, "this ball"),
             "checkpoint_id": None, "drill_id": None,
         }
 
@@ -1764,9 +1764,8 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
             stage, kind = "practise", "pick_focus"
             cps = _ball_checkpoints(latest)
             checks = store.get_self_checks(db, latest["id"])
-            cand = guide.candidate_focus(
-                [{"status": cps[c["id"]]["status"], "checkpoint": {"id": c["id"]}, "self_check": checks.get(c["id"])} for c in guide.CHECKPOINTS]
-            )
+            latest_steps = [{"status": cps[c["id"]]["status"], "checkpoint": {"id": c["id"]}, "self_check": checks.get(c["id"])} for c in guide.CHECKPOINTS]
+            cand = guide.candidate_focus(latest_steps)
             title = "Pick one thing to work on"
             if cand is not None:
                 checkpoint_id, why = cand
@@ -1778,7 +1777,7 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                     else f'Your latest ball points to "{cp.get("title")}". Set it as your focus to get a drill for this week.'
                 )
             else:
-                body = "Nothing on your latest ball clearly needs work. Choose one part of the action to practise from Learn the action."
+                body = guide.nothing_flagged_body(latest_steps, "your latest ball")
             cta = {"label": "Pick your focus", "route": "improve", "params": {}}
             secondary = {"label": "Learn the action", "route": "learn", "params": {}}
         else:

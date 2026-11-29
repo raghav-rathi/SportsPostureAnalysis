@@ -182,6 +182,15 @@ def test_guide_and_review_text_pass_the_verifier(v7: TestClient) -> None:
     for t in leads.values():
         ok, viols = verify_coach_response(t, side)
         assert ok and not re.search(r"\d", t), t
+    # With no focus to suggest, "looks fine" is said only when the ball settled a check.
+    fine = guide.nothing_flagged_body([{"status": "on_track"}, {"status": "uncertain"}], "this ball")
+    unsettled = guide.nothing_flagged_body([{"status": "uncertain"}, {"status": "not_visible"}], "your latest ball")
+    assert "look fine" in fine and "look fine" not in unsettled
+    assert unsettled.startswith("Your latest ball could not settle any check")
+    _wording_ok([fine, unsettled])
+    for t in (fine, unsettled):
+        ok, viols = verify_coach_response(t, side)
+        assert ok, f"{t} -> {viols}"
     for cid, e in g["latest"].items():
         for t in (e["sentence"], (e["unlock"] or {}).get("text")):
             if t:
