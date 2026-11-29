@@ -412,7 +412,9 @@ def set_focus(
     retest_due: Optional[str],
     source: str = "measured",
     checkpoint_id: Optional[str] = None,
+    set_at: Optional[str] = None,
 ) -> None:
+    """`set_at` (ISO, UTC) restores a cleared focus with its original start time; otherwise the focus starts now."""
     now = datetime.now(timezone.utc)
     due = retest_due or (now.date() + timedelta(days=14)).isoformat()
     with db._conn() as con:
@@ -422,7 +424,7 @@ def set_focus(
                ON CONFLICT(bowler_id) DO UPDATE SET metric_key = excluded.metric_key, delivery_id = excluded.delivery_id,
                frame = excluded.frame, set_at = excluded.set_at, retest_due = excluded.retest_due, retest_delivery_id = NULL,
                source = excluded.source, checkpoint_id = excluded.checkpoint_id""",
-            (bowler_id, metric_key, delivery_id, frame, now.isoformat(timespec="seconds"), due, source, checkpoint_id),
+            (bowler_id, metric_key, delivery_id, frame, set_at or now.isoformat(timespec="seconds"), due, source, checkpoint_id),
         )
 
 

@@ -83,7 +83,7 @@ def _guide_prose(g: Dict[str, Any]) -> List[str]:
 
 
 def _review_texts(review: Dict[str, Any]) -> List[str]:
-    out = [review["summary"]["headline"], review["summary"]["capture_line"], review["summary"]["counts_line"]]
+    out = [review["summary"]["headline"], review["summary"]["capture_line"], review["summary"]["counts_line"], review["summary"]["lead"]]
     out += [review["next"]["title"], review["next"]["body"]]
     for st in review["steps"]:
         out += [st["sentence"], st["detail"]]
@@ -125,6 +125,10 @@ def test_guide_content_keys_drills_sources_and_wording(v7: TestClient) -> None:
         assert ev["sources"] or ev["strength"] == "convention", c["id"]
         assert 2 <= len(c["look_for"]) <= 4 and c["common_faults"] and c["best_views"]
         assert all(0 <= j < 24 for j in c["highlight_joints"])
+        # "Why it matters" leads with the point a bowler can act on; the research comes second, in two sentences at most.
+        why = [s for s in re.split(r"(?<=[.!?])\s+", c["why"].strip()) if s]
+        assert 1 <= len(why) <= 2, c["id"]
+        assert not re.match(r"(In |Studies|Lab |A study|Research|Coaches )", why[0]), c["why"]
     for p in g["phases"]:
         fig = p["figure"]
         assert len(fig["joints2d"]) == 24 and len(fig["bones"]) == 23 and 0 < fig["ground_y"] <= 1
@@ -146,10 +150,38 @@ def test_guide_and_review_text_pass_the_verifier(v7: TestClient) -> None:
     for did, fs in fs_by_id.items():
         review = v7.get(f"/api/deliveries/{did}/review").json()
         assert review["usable"] is True
-        for t in _step_sentences(review) + guide_numeric + [review["summary"]["capture_line"]]:
+        texts = _step_sentences(review) + guide_numeric
+        texts += [review["summary"]["capture_line"], review["summary"]["counts_line"], review["summary"]["lead"],
+                  review["next"]["body"], review["next"]["title"]]
+        for t in texts:
             ok, viols = verify_coach_response(t, fs)
             assert ok, f"{did}: {t} -> {viols}"
+        assert not re.search(r"\d", review["summary"]["counts_line"] + review["summary"]["lead"])  # counts in words
         _wording_ok(_review_texts(review))
+    # The capture line is grounded at any frame rate, not only the rates the verifier knows by name.
+    side = fs_by_id[SIDE]
+    for fps in (24.0, 23.976, 48.0, 180.0, 179.6, 240.0):
+        fs = side.model_copy(update={"audit": side.audit.model_copy(update={"fps": fps})})
+        line = guide.capture_line(fs)
+        assert line.startswith("Filmed side-on at ") and "checks" not in line
+        ok, viols = verify_coach_response(line, fs)
+        assert ok, f"{fps}: {line} -> {viols}"
+    edited = side.model_copy(update={"audit": side.audit.model_copy(update={"timebase_unreliable": True})})
+    assert guide.capture_line(edited) == (
+        "Filmed side-on at 240 fps. This clip has repeated or retimed frames, so timing and speed checks were withheld."
+    )
+    assert guide.counts_line({"on_track": 2, "uncertain": 5, "not_visible": 1}) == "Two on track, five too uncertain to call, one not measured on this clip."
+    leads = {
+        "stand_out": guide.review_lead({"watch": 1, "uncertain": 3}),
+        "fine": guide.review_lead({"on_track": 2, "uncertain": 3}),
+        "own_eye": guide.review_lead({"uncertain": 3, "no_reference": 2, "not_visible": 9}),
+    }
+    assert "stand out" in leads["stand_out"] and "look fine" in leads["fine"] and "your own eye" in leads["own_eye"]
+    assert "normal for one phone" in leads["own_eye"]
+    _wording_ok(list(leads.values()))
+    for t in leads.values():
+        ok, viols = verify_coach_response(t, side)
+        assert ok and not re.search(r"\d", t), t
     for cid, e in g["latest"].items():
         for t in (e["sentence"], (e["unlock"] or {}).get("text")):
             if t:
@@ -172,6 +204,81 @@ def test_guide_latest_uses_samples_when_the_bowler_has_no_balls(v7: TestClient) 
             assert e["unlock"]["text"] and e["unlock"]["film_guide_section"]
     assert v7.get("/api/learn/guide?bowler_id=bwl_nope").status_code == 404
     assert v7.get("/api/learn/guide?arm=sideways").status_code == 422
+
+
+def test_not_measured_reasons_fit_the_clips_own_view(v7: TestClient) -> None:
+    """A not-measured step never blames a view the clip was not filmed from, and never tells the user to film
+    from the view they already used unless the advice is about frame rate, timing or framing."""
+    seen_from = {"side_on": "from side-on", "behind": "from behind the bowler", "front_on": "from in front"}
+    film_from = {"side_on": "Film side-on", "behind": "Film from behind the bowler", "front_on": "Film from in front"}
+    lib = v7.get("/api/library?include_samples=true").json()["items"]
+    checked = 0
+    for card in (c for c in lib if c["usable"]):
+        view = card["view"]
+        for st in v7.get(f"/api/deliveries/{card['id']}/review").json()["steps"]:
+            if st["state"] != "not_visible":
+                continue
+            checked += 1
+            named = [v for v, phrase in seen_from.items() if f"cannot be seen clearly {phrase}" in st["sentence"]]
+            assert not named or named == [view], (card["id"], st["checkpoint"]["id"], st["sentence"])
+            assert "behind or in front" not in st["sentence"] or view not in ("side_on", "oblique"), st["sentence"]
+            if named:
+                assert view not in st["checkpoint"]["best_views"], (card["id"], st["checkpoint"]["id"])
+            u = st["unlock"]
+            if u and view in film_from and film_from[view] in u["text"]:
+                assert u["film_guide_section"] in ("fps", "framing"), (card["id"], st["checkpoint"]["id"], u)
+    assert checked
+
+
+def test_metric_dictionary_marks_superseded_duplicates(v7: TestClient) -> None:
+    entries = v7.get("/api/metrics/dictionary").json()
+    by_key = {e["key"]: e for e in entries}
+    live = [e for e in entries if not e.get("superseded_by")]
+    labels = [e["plain_label"] for e in live]
+    assert len(labels) == len(set(labels)), sorted(l for l in labels if labels.count(l) > 1)
+    sup = {e["key"]: e["superseded_by"] for e in entries if e.get("superseded_by")}
+    assert sup == {
+        "front_knee_change_ffc_br_deg": "front_knee_change_deg", "release_hand_height_m": "release_height_m",
+        "tempo_stride_duration_ms": "bfc_to_ffc_ms", "tempo_braking_to_br_ms": "ffc_to_br_ms",
+    }
+    for old, new in sup.items():
+        assert new in by_key and not by_key[new].get("superseded_by") and by_key[new]["unit"] == by_key[old]["unit"]
+    # The guide uses the surviving keys only.
+    guide_keys = {k for c in guide.CHECKPOINTS for k in c["metric_keys"]}
+    assert not guide_keys & set(sup)
+
+
+def test_workload_text_spells_out_the_ecb_on_first_mention() -> None:
+    from bowling_biomech.workload_acwr import compute_bowler_workload_analytics, workload_guidance
+
+    today = datetime(2026, 11, 29).date()
+    logs = [{"log_date": (today - timedelta(days=d)).isoformat(), "deliveries_count": 60, "session_type": "net",
+             "max_spell_balls": 30, "rpe": None, "pain_when_bowling": d == 0} for d in (0, 1, 2, 3)]
+    outputs: List[Any] = [
+        compute_bowler_workload_analytics({"age_band": "u13", "growth_spurt": True}, logs, ref_date=today),
+        compute_bowler_workload_analytics({"age_band": "u15"}, logs[1:], ref_date=today),
+        compute_bowler_workload_analytics({"age_band": "adult"}, logs, ref_date=today),
+        workload_guidance(14, 300, growth_spurt=True).model_dump(),  # type: ignore[union-attr]
+        workload_guidance(30, 100).model_dump(),  # type: ignore[union-attr]
+    ]
+
+    def lines(obj: Any) -> Iterator[str]:
+        if isinstance(obj, dict):
+            if "document" in obj:  # a source record: the official document title
+                return
+            for k, v in obj.items():
+                if not (k in ("source", "sources") and not isinstance(v, dict)):
+                    yield from lines(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                yield from lines(v)
+        elif isinstance(obj, str):
+            yield obj
+
+    hits = [t for o in outputs for t in lines(o) if "ECB" in t]
+    assert hits
+    for t in hits:
+        assert t.index("ECB") > 0 and t[: t.index("ECB")].endswith("England and Wales Cricket Board ("), t
 
 
 # ---- figures ---------------------------------------------------------------------------------------------------
@@ -211,7 +318,8 @@ def test_review_of_the_side_on_sample_is_in_time_order(v7: TestClient) -> None:
     frames = [s["moment"]["frame_idx"] for s in steps]
     assert all(isinstance(f, int) and 0 <= f < n for f in frames) and frames == sorted(frames)
     assert sum(rv["summary"]["counts"].values()) == len(steps)
-    assert rv["summary"]["capture_line"].startswith("Side-on at 240 fps.") and rv["summary"]["counts_line"].endswith(".")
+    assert rv["summary"]["capture_line"] == "Filmed side-on at 240 fps." and rv["summary"]["counts_line"].endswith(".")
+    assert rv["summary"]["lead"]
     for s in steps:
         assert s["phase"]["id"] == s["checkpoint"]["phase_id"] and s["moment"]["label"]
         assert s["frame_url"] == f"/api/deliveries/{SIDE}/frame/{s['moment']['frame_idx']}.jpg"
@@ -228,7 +336,8 @@ def test_review_of_the_side_on_sample_is_in_time_order(v7: TestClient) -> None:
     assert any(s["focus_box"] for s in steps)
     side_bend = next(s for s in steps if s["checkpoint"]["id"] == "side_bend")
     assert side_bend["state"] == "not_visible" and side_bend["unlock"]["film_guide_section"] == "behind"
-    assert rv["next"]["kind"] in ("set_focus", "practise", "retest")
+    # A sample ball belongs to the demo bowler: its next step is the generic card, never the demo bowler's plan.
+    assert rv["next"]["kind"] == "set_focus" and rv["next"]["checkpoint_id"] is None and rv["next"]["title"] == "Pick one thing to work on"
     assert v7.get("/api/deliveries/del_nope/review").status_code == 404
 
 
@@ -291,8 +400,16 @@ def test_self_check_round_trip_never_changes_a_verdict(studio_app: Any) -> None:
     detail = c.get(f"/api/deliveries/{SIDE}").json()
     assert detail["story"]["checkpoints"][0]["status"] == before["front_leg_brace"]["status"]
     assert c.put(url, json={"answer": "looks_right"}).json()["self_check"]["answer"] == "looks_right"
+    # Your eye on a shared sample stays on that ball's review: it never travels into any bowler's guide.
     latest = c.get(f"/api/learn/guide?bowler_id={SAMPLE_BOWLER}").json()["latest"]["front_leg_brace"]
-    assert latest["self_check"]["answer"] == "looks_right" and latest["self_check"]["delivery_id"] == SIDE
+    assert latest["is_sample"] is True and latest["self_check"] is None
+    other = _new_bowler(studio_app, "Dev")
+    assert c.get(f"/api/learn/guide?bowler_id={other}").json()["latest"]["front_leg_brace"]["self_check"] is None
+    assert c.get(f"/api/deliveries/{SIDE}/review").json()["next"]["checkpoint_id"] is None
+    own = _make_ball(studio_app, other, SIDE)
+    c.put(f"/api/deliveries/{own}/checks/front_leg_brace", json={"answer": "unsure"})
+    mine = c.get(f"/api/learn/guide?bowler_id={other}").json()["latest"]["front_leg_brace"]
+    assert mine["is_sample"] is False and mine["self_check"] == {**mine["self_check"], "answer": "unsure", "delivery_id": own}
     z = zipfile.ZipFile(io.BytesIO(c.get(f"/api/export/bowler/{SAMPLE_BOWLER}").content))
     ball = json.loads(z.read(f"balls/{SIDE}/ball.json"))
     assert ball["self_checks"]["front_leg_brace"]["answer"] == "looks_right" and "reviewed_at" in ball
@@ -302,6 +419,25 @@ def test_self_check_round_trip_never_changes_a_verdict(studio_app: Any) -> None:
     assert c.put(f"/api/deliveries/{SIDE}/checks/nope", json={"answer": "unsure"}).json()["detail"]["code"] == "unknown_checkpoint"
     assert c.put(url, json={"answer": "great"}).status_code == 422
     assert c.put("/api/deliveries/del_nope/checks/front_leg_brace", json={"answer": "unsure"}).status_code == 404
+
+
+def test_guide_latest_names_the_newest_measuring_ball(studio_app: Any) -> None:
+    c = make_client(studio_app)
+    bid = _new_bowler(studio_app, "Gus")
+    now = datetime.now(timezone.utc)
+    side = _make_ball(studio_app, bid, SIDE, created_at=now - timedelta(minutes=2))
+    rear = _make_ball(studio_app, bid, REAR, created_at=now - timedelta(minutes=1))
+    order = [rear, side]  # newest first
+    states = {did: {s["checkpoint"]["id"]: s["state"] for s in c.get(f"/api/deliveries/{did}/review").json()["steps"]} for did in order}
+    labels = {did: studio_app.state.db.get_delivery(did)["label"] for did in order}
+    latest = c.get(f"/api/learn/guide?bowler_id={bid}").json()["latest"]
+    for cid, e in latest.items():
+        measuring = [d for d in order if states[d][cid] == "measured"]
+        want = measuring[0] if measuring else order[0]
+        assert e["state"] == ("measured" if measuring else "not_visible"), cid
+        assert e["delivery_id"] == want and e["delivery_label"] == labels[want] and e["created_at"] and e["is_sample"] is False, cid
+    # The side-on ball is older but the only one that sees the front knee; the newer rear ball is used where it measures.
+    assert latest["front_leg_brace"]["delivery_id"] == side
 
 
 def test_self_checks_go_when_the_ball_or_bowler_is_deleted(studio_app: Any) -> None:
@@ -325,10 +461,13 @@ def test_self_checks_go_when_the_ball_or_bowler_is_deleted(studio_app: Any) -> N
 def test_next_step_rules_in_order(studio_app: Any) -> None:
     c = make_client(studio_app)
     db = studio_app.state.db
+    side_fs = BiomechanicalFactSheet.model_validate(c.get(f"/api/deliveries/{SIDE}").json()["fact_sheet"])
+    bodies: List[str] = []
 
     def step(bid: str) -> Dict[str, Any]:
         r = c.get(f"/api/bowlers/{bid}/next-step")
         assert r.status_code == 200, r.text
+        bodies.extend([r.json()["title"], r.json()["body"]])
         return r.json()
 
     # Samples never count as the bowler's own balls.
@@ -371,11 +510,71 @@ def test_next_step_rules_in_order(studio_app: Any) -> None:
     s = step(bid)
     assert s["kind"] == "see_change" and s["stage"] == "retest" and s["cta"] == {"label": "Compare the balls", "route": "compare", "params": {"a": a, "b": b}}
     assert c.get(f"/api/deliveries/{b}/review").json()["next"]["kind"] == "retest"
+    # Undo of "Clear the focus": restoring with the original start time keeps the newer ball a retest.
+    focus = c.get(f"/api/bowlers/{bid}/plan").json()["focus"]
+    c.post(f"/api/bowlers/{bid}/plan", json={"focus": None})
+    assert step(bid)["kind"] == "pick_focus"
+    restore = {k: focus[k] for k in ("metric_key", "checkpoint_id", "source", "delivery_id", "frame", "retest_due", "set_at")}
+    restored = c.post(f"/api/bowlers/{bid}/plan", json={"focus": restore}).json()["focus"]
+    assert restored == focus
+    assert step(bid)["kind"] == "see_change"
+    future = _iso(datetime.now(timezone.utc) + timedelta(days=1))
+    r = c.post(f"/api/bowlers/{bid}/plan", json={"focus": {**restore, "metric_key": "front_knee_br_deg", "checkpoint_id": None, "set_at": future}})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "future_date"
+    assert c.get(f"/api/bowlers/{bid}/plan").json()["focus"] == focus
     # 1. Pain in the latest workload log wins over everything, with no drill.
     db.add_workload_log(bid, (datetime.now(timezone.utc).date()).isoformat(), 12, pain_when_bowling=True)
     s = step(bid)
     assert s["kind"] == "rest" and s["body"] == PAIN_REFERRAL_TEXT and s["drill_id"] is None and s["secondary"] is None
     assert c.get("/api/bowlers/bwl_nope/next-step").status_code == 404
+    for t in bodies:
+        ok, viols = verify_coach_response(t, side_fs)
+        assert ok, f"{t} -> {viols}"
+
+
+def test_next_step_refilms_an_unusable_latest_ball(studio_app: Any) -> None:
+    c = make_client(studio_app)
+    bid = _new_bowler(studio_app, "Eli")
+    now = datetime.now(timezone.utc)
+    a = _make_ball(studio_app, bid, SIDE, created_at=now - timedelta(minutes=3))
+    c.post(f"/api/deliveries/{a}/review/done")
+    bad = _make_ball(studio_app, bid, SIDE, created_at=now - timedelta(minutes=2),
+                     fs_update={"usable": False, "unusable_reason": "No clear overhead release was found."})
+    c.put(f"/api/deliveries/{bad}/checks/stay_tall", json={"answer": "needs_work"})
+    s = c.get(f"/api/bowlers/{bid}/next-step").json()
+    assert s["kind"] == "refilm" and s["stage"] == "film" and s["title"] == "Film this ball again"
+    assert s["body"] == "No clear overhead release was found." and s["cta"]["route"] == "capture"
+    assert s["secondary"] == {"label": "See what went wrong", "route": "ball", "params": {"id": bad}}
+    # Even after visiting it, the unusable ball keeps asking to be filmed again, never to be reviewed.
+    c.post(f"/api/deliveries/{bad}/review/done")
+    assert c.get(f"/api/bowlers/{bid}/next-step").json()["kind"] == "refilm"
+    # A newer usable ball moves on; rule 4 never names a checkpoint from the unusable ball.
+    b = _make_ball(studio_app, bid, SIDE, created_at=now - timedelta(minutes=1))
+    assert c.get(f"/api/bowlers/{bid}/next-step").json()["cta"]["params"] == {"id": b}
+    c.post(f"/api/deliveries/{b}/review/done")
+    s = c.get(f"/api/bowlers/{bid}/next-step").json()
+    assert s["kind"] == "pick_focus" and s["checkpoint_id"] is None
+
+
+def test_this_weeks_drill_matches_the_plan_and_bodies_hold_no_ungrounded_number(studio_app: Any) -> None:
+    c = make_client(studio_app)
+    bid = _new_bowler(studio_app, "Fay")
+    a = _make_ball(studio_app, bid, SIDE, created_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+    c.post(f"/api/deliveries/{a}/review/done")
+    url = f"/api/bowlers/{bid}/plan"
+    # Nothing assigned: the lowest-level drill of the checkpoint (alignment corridor is level 1, listed second).
+    c.post(url, json={"focus": {"checkpoint_id": "shoulder_alignment", "source": "coach"}})
+    assert c.get(f"/api/bowlers/{bid}/next-step").json()["drill_id"] == "alignment_corridor_walkthrough"
+    # An assigned drill of the focus wins.
+    c.post(url, json={"drill_ids": ["alignment_short_pitch"]})
+    assert c.get(f"/api/bowlers/{bid}/next-step").json()["drill_id"] == "alignment_short_pitch"
+    assert c.get(f"/api/deliveries/{a}/review").json()["next"]["drill_id"] == "alignment_short_pitch"
+    # Tempo's bottom rung is "Bowling at 70% effort": named by id, but its number never reaches the body.
+    c.post(url, json={"drill_ids": [], "focus": {"checkpoint_id": "tempo", "source": "coach"}})
+    s = c.get(f"/api/bowlers/{bid}/next-step").json()
+    nxt = c.get(f"/api/deliveries/{a}/review").json()["next"]
+    assert s["drill_id"] == nxt["drill_id"] == "rhythm_70_percent"
+    assert not re.search(r"\d", s["body"]) and not re.search(r"\d", nxt["body"]) and "in your plan" in s["body"]
 
 
 # ---- plan focus --------------------------------------------------------------------------------------------------

@@ -18,7 +18,7 @@ import statistics
 import tempfile
 import uuid
 import zipfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Literal, Optional, Tuple
 
@@ -105,6 +105,24 @@ _FOCUS_FIELDS = ("metric_key", "delivery_id", "frame", "set_at", "retest_due", "
 
 def _focus_out(focus: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return {k: focus[k] for k in _FOCUS_FIELDS} if focus else None
+
+
+def _has_digit(text: str) -> bool:
+    return any(ch.isdigit() for ch in text)
+
+
+def _bottom_rung(cp: Dict[str, Any]) -> Optional[str]:
+    """The lowest-level drill of a guide checkpoint (ties in list order), as the Plan's drill ladder starts."""
+    ladder = sorted((d for d in (get_drill(i) for i in cp.get("drill_ids") or []) if d is not None), key=lambda d: d["level"])
+    return ladder[0]["id"] if ladder else None
+
+
+def _refilm_body(refusal: Dict[str, Any]) -> str:
+    """The refusal message (or its hint) when it holds no number, else a plain line: no ungrounded number in a body."""
+    for txt in (refusal.get("message"), refusal.get("hint")):
+        if txt and not _has_digit(str(txt)):
+            return str(txt)
+    return "This clip could not be analysed. Open it to see what went wrong, then film the ball again."
 
 
 def same_setup(rec_a: Dict[str, Any], fs_a: BiomechanicalFactSheet, rec_b: Dict[str, Any], fs_b: BiomechanicalFactSheet) -> bool:
@@ -280,6 +298,8 @@ class FocusIn(_Strict):
     delivery_id: Optional[str] = Field(default=None, max_length=64)
     frame: Optional[int] = Field(default=None, ge=0)
     retest_due: Optional[date] = None
+    # Restoring a cleared focus (Undo): the original start time, so balls filmed since still count as retests.
+    set_at: Optional[datetime] = None
 
 
 class PlanIn(_Strict):
@@ -398,6 +418,7 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
             "usable": bool(fs.usable) and grade != "unusable",
             "is_sample": card.kind in ("sample_real", "sample_demo") or bool(rec.get("is_sample")),
             "headline": headline,
+            "top_takeaway_title": card.top_takeaway_title,
             "speed_kmh": speed,
             "refusal": refusal if isinstance(refusal, dict) else None,
             "unusable_reason": fs.unusable_reason if not fs.usable else None,
@@ -1021,6 +1042,12 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                 if cp is not None and metric_key not in cp["metric_keys"]:
                     raise api_error(422, "checkpoint_mismatch", f"'{metric_key}' is not one of the measurements of '{cp['id']}'.", "Leave metric_key out to use the checkpoint's main measurement.")
                 source = f.source or ("measured" if f.delivery_id else "coach")
+                set_at: Optional[str] = None
+                if f.set_at is not None:
+                    when = f.set_at if f.set_at.tzinfo else f.set_at.replace(tzinfo=timezone.utc)
+                    if when > datetime.now(timezone.utc):
+                        raise api_error(422, "future_date", "The focus start time is in the future.", "Send the time the focus was first chosen, or leave set_at out.")
+                    set_at = when.astimezone(timezone.utc).isoformat(timespec="seconds")
                 sent = f.model_fields_set
                 current = store.get_focus(db, bowler_id)
                 if current and current["metric_key"] == metric_key and not ({"delivery_id", "frame"} & sent):
@@ -1041,7 +1068,8 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                         if frame is None and m is not None:
                             frame = m.moment_frame
                     store.set_focus(
-                        db, bowler_id, metric_key, f.delivery_id, frame, f.retest_due.isoformat() if f.retest_due else None, source, f.checkpoint_id
+                        db, bowler_id, metric_key, f.delivery_id, frame, f.retest_due.isoformat() if f.retest_due else None, source, f.checkpoint_id,
+                        set_at=set_at,
                     )
         if "drill_ids" in fields and req.drill_ids is not None:
             for d in req.drill_ids:
@@ -1483,16 +1511,25 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
         return e["plain_label"] if e else focus["metric_key"]
 
     def _focus_drill(bowler_id: str, focus: Dict[str, Any], cp: Optional[Dict[str, Any]], db: Any) -> Optional[Dict[str, Any]]:
-        """This week's drill: the first assigned drill, else the checkpoint's first, else one aimed at the metric."""
-        for d in store.list_plan_drills(db, bowler_id):
-            dr = get_drill(d["drill_id"])
-            if dr is not None:
-                return dr
-        for did in (cp["drill_ids"] if cp else []):
-            dr = get_drill(did)
-            if dr is not None:
-                return dr
-        return next((d for d in list_drills() if focus["metric_key"] in d["focus_metric_keys"]), None)
+        """This week's drill, as the Plan shows it: the focus's drill ladder (the checkpoint's drills, else the
+        technique drills for the metric, lowest level first, ties in list order), then the first assigned rung,
+        else the bottom rung."""
+        if cp is not None:
+            ladder = [d for d in (get_drill(i) for i in cp["drill_ids"]) if d is not None]
+        else:
+            ladder = [d for d in list_drills() if not d["general"] and focus["metric_key"] in d["focus_metric_keys"]]
+        ladder.sort(key=lambda d: d["level"])  # stable: ties keep list order
+        assigned = {d["drill_id"] for d in store.list_plan_drills(db, bowler_id)}
+        return next((d for d in ladder if d["id"] in assigned), ladder[0] if ladder else None)
+
+    def _practise_body(name: str, dr: Optional[Dict[str, Any]]) -> str:
+        """Digit-free: a drill title with a number in it ("Bowling at 70% effort") is not quoted, so no ungrounded
+        number reaches the user."""
+        focus_txt = f'Your focus is "{name}".' if not _has_digit(name) else "You have a focus."
+        if dr is None:
+            return f"{focus_txt} Practise it, then film a retest from the same spot."
+        drill_txt = f'This week\'s drill is "{dr["title"]}".' if not _has_digit(dr["title"]) else "This week's drill is in your plan."
+        return f"{focus_txt} {drill_txt} Film a retest from the same spot when it feels natural."
 
     def _focus_rec(request: Request, focus: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if not focus.get("delivery_id"):
@@ -1519,8 +1556,15 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                 return rec
         return None
 
-    def _review_next(request: Request, rec: Dict[str, Any], steps: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def _review_next(request: Request, rec: Dict[str, Any], card: Dict[str, Any], steps: List[Dict[str, Any]]) -> Dict[str, Any]:
         db = _st(request).db
+        if card.get("is_sample"):
+            # A sample belongs to the demo bowler: its plan and shared self-checks never shape the user's next step.
+            return {
+                "kind": "set_focus", "title": "Pick one thing to work on",
+                "body": "This is a sample ball. Choose one part of the action to practise from Learn the action.",
+                "checkpoint_id": None, "drill_id": None,
+            }
         focus = _shown_focus(db, rec["bowler_id"])
         if focus:
             cp = _focus_checkpoint(focus)
@@ -1530,15 +1574,11 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
             if f_rec is not None and f_rec["id"] != rec["id"] and _filmed_after(rec, focus) and _view_of(request, f_rec) == _view_of(request, rec):
                 return {
                     "kind": "retest", "title": "Compare with your focus ball",
-                    "body": f'This ball was filmed from the same view after you chose "{name}" as your focus. Compare the two to see what changed.',
+                    "body": "This ball was filmed from the same view after you chose your focus. Compare the two to see what changed.",
                     "checkpoint_id": cid, "drill_id": None,
                 }
             dr = _focus_drill(rec["bowler_id"], focus, cp, db)
-            body = (
-                f'Your focus is "{name}". This week\'s drill is "{dr["title"]}". Film a retest from the same spot when it feels natural.'
-                if dr else f'Your focus is "{name}". Practise it, then film a retest from the same spot.'
-            )
-            return {"kind": "practise", "title": "Practise your focus", "body": body, "checkpoint_id": cid, "drill_id": dr["id"] if dr else None}
+            return {"kind": "practise", "title": "Practise your focus", "body": _practise_body(name, dr), "checkpoint_id": cid, "drill_id": dr["id"] if dr else None}
         cand = guide.candidate_focus(steps)
         if cand is not None:
             cid, why = cand
@@ -1548,8 +1588,7 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                 if why == "self_needs_work"
                 else "This is the clearest thing to work on from this ball. Set it as your focus to get a drill for this week."
             )
-            drills = cp.get("drill_ids") or []
-            return {"kind": "set_focus", "title": cp.get("title", ""), "body": body, "checkpoint_id": cid, "drill_id": drills[0] if drills else None}
+            return {"kind": "set_focus", "title": cp.get("title", ""), "body": body, "checkpoint_id": cid, "drill_id": _bottom_rung(cp)}
         return {
             "kind": "set_focus", "title": "Pick one thing to work on",
             "body": "Nothing on this ball clearly needs work. Choose one part of the action to practise from Learn the action.",
@@ -1561,10 +1600,7 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
         fs, story, _ = st.resolve_delivery(rec)
         card = _card_core(request, rec) or {}
         cap = story.capture
-        capture_line = (
-            f"{cap.view_label} at {int(round(float(fs.audit.fps)))} fps. "
-            f"The camera could measure {cap.measured_count} of {cap.total_count} checks."
-        )
+        capture_line = guide.capture_line(fs)
         base = {"delivery_id": rec["id"], "reviewed_at": store.get_reviewed_at(st.db, rec["id"])}
         if not card.get("usable"):
             refusal = card.get("refusal") or {
@@ -1575,10 +1611,10 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
             counts = {s: 0 for s in guide.STATUS_ORDER}
             return {
                 **base, "usable": False, "refusal": refusal,
-                "summary": {"headline": story.headline, "capture_line": capture_line, "counts": counts, "counts_line": guide.counts_line(counts)},
+                "summary": {"headline": story.headline, "capture_line": capture_line, "counts": counts,
+                            "counts_line": guide.counts_line(counts), "lead": guide.review_lead(counts, usable=False)},
                 "steps": [],
-                "next": {"kind": "refilm", "title": "Film this ball again", "body": refusal.get("hint") or refusal.get("message") or "",
-                         "checkpoint_id": None, "drill_id": None},
+                "next": {"kind": "refilm", "title": "Film this ball again", "body": _refilm_body(refusal), "checkpoint_id": None, "drill_id": None},
             }
         steps = guide.review_steps(
             fs, fs.bowling_arm.value == "right", _frame_url_fn(rec, fs), _box_fn(rec, fs), store.get_self_checks(st.db, rec["id"])
@@ -1586,18 +1622,22 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
         counts = guide.summary_counts(steps)
         return {
             **base, "usable": True, "refusal": None,
-            "summary": {"headline": story.headline, "capture_line": capture_line, "counts": counts, "counts_line": guide.counts_line(counts)},
+            "summary": {"headline": story.headline, "capture_line": capture_line, "counts": counts,
+                        "counts_line": guide.counts_line(counts), "lead": guide.review_lead(counts)},
             "steps": steps,
-            "next": _review_next(request, rec, steps),
+            "next": _review_next(request, rec, card, steps),
         }
 
     def _guide_latest(request: Request, bowler_id: str) -> Dict[str, Dict[str, Any]]:
-        """Per checkpoint, the newest usable ball that measured it: the bowler's own balls, or the samples when the
-        bowler has none. A checkpoint no ball measured shows the newest ball with how to unlock it."""
+        """Per checkpoint, which ball its status comes from: the newest usable ball that measured it, else the newest
+        usable ball (with how to unlock it). Balls are the bowler's own, or the samples when the bowler has none.
+        `delivery_label` and `created_at` are always filled for `measured` and `not_visible`, so the page can name
+        the ball. Your eye answers come only from the bowler's own balls."""
         db = _st(request).db
         own = [(r, c) for r, c in _own_balls(request, bowler_id) if c["usable"]]
         pool = own or [(r, c) for r, c in _analysed_balls(request, None) if c["is_sample"] and c["usable"]]
-        checks = store.self_checks_for(db, [r["id"] for r, _ in pool])
+        # Your eye travels only from the bowler's own balls: answers on shared sample balls stay on those balls.
+        checks = store.self_checks_for(db, [r["id"] for r, _ in own])
         chosen: Dict[str, Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = {}
         remaining = set(guide.checkpoint_ids())
         for rec, card in pool:
@@ -1689,28 +1729,38 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
     @router.get("/api/bowlers/{bowler_id}/next-step")
     def api_next_step(request: Request, bowler_id: str) -> Dict[str, Any]:
         """The one next step (spec 6.4). Rules in order, first match wins, on the bowler's own balls only:
-        pain reported, no balls, latest ball not reviewed, no focus, focus with no newer comparable ball, newer ball."""
+        pain reported, no balls, latest ball unusable (film it again), latest usable ball not reviewed, no focus,
+        focus with no newer comparable ball, newer ball. Rules from "not reviewed" on use usable balls only."""
         db = _st(request).db
         _bowler(request, bowler_id)
         own = _own_balls(request, bowler_id)
+        usable = [(r, c) for r, c in own if c["usable"]]
         focus = _shown_focus(db, bowler_id)
-        latest = own[0][0] if own else None
+        latest = usable[0][0] if usable else None
         checkpoint_id: Optional[str] = None
         drill_id: Optional[str] = None
         secondary: Optional[Dict[str, Any]] = None
-        if latest is None:
+        if not own:
             stage, kind = "film", "film_first"
             title, body = "Film your first ball", "Film one ball side-on on your phone. The studio finds the key moments and shows you what it can measure."
             cta: Dict[str, Any] = {"label": "Analyse a ball", "route": "capture", "params": {}}
             sample = _sample_ball(request)
             if sample is not None:
                 secondary = {"label": "Watch a sample review", "route": "ball", "params": {"id": sample["id"]}}
-        elif store.get_reviewed_at(db, latest["id"]) is None:
+        elif not own[0][1]["usable"]:
+            bad_rec, bad = own[0]
+            stage, kind = "film", "refilm"
+            refusal = bad.get("refusal") or {"message": bad.get("unusable_reason") or "", "hint": None}
+            title, body = "Film this ball again", _refilm_body(refusal)
+            cta = {"label": "Analyse a ball", "route": "capture", "params": {}}
+            secondary = {"label": "See what went wrong", "route": "ball", "params": {"id": bad_rec["id"]}}
+        elif latest is not None and store.get_reviewed_at(db, latest["id"]) is None:
             stage, kind = "review", "review_latest"
-            title, body = "Review your latest ball", f'Step through "{latest["label"]}" one moment at a time and see what the camera measured.'
+            title, body = "Review your latest ball", "Step through your latest ball one moment at a time and see what the camera measured."
             cta = {"label": "Open the review", "route": "ball", "params": {"id": latest["id"]}}
             secondary = {"label": "Film another ball", "route": "capture", "params": {}}
         elif focus is None:
+            assert latest is not None
             stage, kind = "practise", "pick_focus"
             cps = _ball_checkpoints(latest)
             checks = store.get_self_checks(db, latest["id"])
@@ -1721,7 +1771,7 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
             if cand is not None:
                 checkpoint_id, why = cand
                 cp = guide.get_checkpoint(checkpoint_id) or {}
-                drill_id = (cp.get("drill_ids") or [None])[0]
+                drill_id = _bottom_rung(cp)
                 body = (
                     f'You marked "{cp.get("title")}" as needs work on your latest ball. Set it as your focus to get a drill for this week.'
                     if why == "self_needs_work"
@@ -1735,16 +1785,12 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
             cp = _focus_checkpoint(focus)
             checkpoint_id = cp["id"] if cp else None
             name = _focus_name(focus, cp)
-            newer = _newer_comparable(request, focus, own)
+            newer = _newer_comparable(request, focus, usable)
             if newer is None:
                 stage, kind = "practise", "practise"
                 dr = _focus_drill(bowler_id, focus, cp, db)
                 drill_id = dr["id"] if dr else None
-                title = "Practise your focus"
-                body = (
-                    f'Your focus is "{name}". This week\'s drill is "{dr["title"]}". Film a retest from the same spot when it feels natural.'
-                    if dr else f'Your focus is "{name}". Practise it, then film a retest from the same spot.'
-                )
+                title, body = "Practise your focus", _practise_body(name, dr)
                 cta = {"label": "Open the plan", "route": "improve", "params": {}}
                 secondary = {"label": "Film a retest", "route": "capture", "params": {}}
             else:
@@ -1752,10 +1798,10 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                 title = "See what changed"
                 f_rec = _focus_rec(request, focus)
                 if f_rec is not None:
-                    body = f'You filmed a new ball from the same view since you chose "{name}". Compare the two to see what changed.'
+                    body = "You filmed a new ball from the same view since you chose your focus. Compare the two to see what changed."
                     cta = {"label": "Compare the balls", "route": "compare", "params": {"a": f_rec["id"], "b": newer["id"]}}
                 else:
-                    body = f'You filmed a new ball since you chose "{name}". Open its review to see where you are.'
+                    body = "You filmed a new ball since you chose your focus. Open its review to see where you are."
                     cta = {"label": "Open the review", "route": "ball", "params": {"id": newer["id"]}}
                 secondary = {"label": "Open the plan", "route": "improve", "params": {}}
         logs = db.list_workload_logs(bowler_id)

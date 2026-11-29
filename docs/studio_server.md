@@ -114,14 +114,20 @@ Stage 5 verdicts; nothing here decides a status.
 - `GET /api/learn/guide?bowler_id=&arm=`: `{schema_version: "action_guide/1", arm, phases, checkpoints, latest,
   notices}`. Each phase has a 2D line `figure` (`joints2d` in a 0..1 box with y down, `bones`, `ground_y`) drawn from
   the side-on reference model and mirrored for left-arm bowlers; `highlight_joints` index the same joints for that
-  arm. `arm` defaults to the bowler's arm, else right. With `bowler_id`, `latest` holds per checkpoint the newest
-  usable ball that measured it (`state: measured`), else the newest ball with how to unlock it (`not_visible`), else
-  `no_balls`. The bowler's own balls are used; samples only when the bowler has none (`is_sample` says so).
-- `GET /api/deliveries/{id}/review`: the guide joined to one ball. `summary` (`headline`, `capture_line`, `counts`
-  by verdict status and `counts_line`), `steps` in time order (checkpoint, phase, `moment` with the analysis frame,
-  `state`, `status`, `metric`, `supporting`, a short `sentence`, the long `detail` with cohort and source, `unlock`,
-  `frame_url`, `focus_box` as frame fractions or null, `drills`, `self_check`) and `next` (`set_focus`, `practise`,
-  `retest` or `refilm`). An unusable ball returns `usable: false`, the `refusal` and no steps.
+  arm. `arm` defaults to the bowler's arm, else right. With `bowler_id`, `latest` says per checkpoint which ball its
+  status comes from: the newest usable ball that measured it (`state: measured`), else the newest usable ball with
+  how to unlock it (`not_visible`), else `no_balls`. `delivery_label` and `created_at` are always filled for the
+  first two. The bowler's own balls are used; samples only when the bowler has none (`is_sample` says so).
+- `GET /api/deliveries/{id}/review`: the guide joined to one ball. `summary` (`headline`; `capture_line`, how it was
+  filmed in plain words, for example "Filmed side-on at 240 fps.", plus one clause when timing is edited or the
+  frame rate is unconfirmed; `counts` by verdict status; `counts_line` with the counts in words; `lead`, one plain
+  opening sentence built from the counts), `steps` in time order (checkpoint, phase, `moment` with the analysis
+  frame, `state`, `status`, `metric`, `supporting`, a short `sentence`, the long `detail` with cohort and source,
+  `unlock`, `frame_url`, `focus_box` as frame fractions or null, `drills`, `self_check`) and `next` (`set_focus`,
+  `practise`, `retest` or `refilm`). A not-measured step gives the real reason for this clip (repeated frames, low
+  frame rate, a cut-off body point, no marked pitch, a range too wide, or a view the check cannot be seen from) and
+  never asks for the view the clip already has unless the advice is about frame rate, timing or framing. An
+  unusable ball returns `usable: false`, the `refusal` and no steps.
 - `POST /api/deliveries/{id}/review/done` stamps `reviewed_at`.
 - `PUT /api/deliveries/{id}/checks/{checkpoint_id}` with `{answer: "looks_right" | "needs_work" | "unsure"}` and
   `DELETE` the same path record and clear Your eye. A self-check is the user's observation: it is stored apart from
@@ -129,12 +135,22 @@ Stage 5 verdicts; nothing here decides a status.
   removed when the ball or bowler is deleted for good.
 - `GET /api/bowlers/{id}/next-step`: `{stage, stages, kind, title, body, cta, secondary, checkpoint_id, drill_id}`.
   Rules, first match wins, on the bowler's own balls (samples never count): pain in the latest workload log (`rest`,
-  the referral text, no drill), no balls (`film_first`), latest ball not reviewed (`review_latest`), no focus
+  the referral text, no drill), no balls (`film_first`), the latest ball could not be analysed (`refilm`: its refusal
+  message, a link to it), then on usable balls only: latest ball not reviewed (`review_latest`), no focus
   (`pick_focus`, naming a checkpoint with a Focus or Watch verdict or a "Needs work" self-check), a focus with no
-  newer ball from the same view (`practise`), a newer comparable ball (`see_change`).
+  newer ball from the same view (`practise`), a newer comparable ball (`see_change`). This week's drill is the first
+  assigned drill of the focus's ladder (its drills, lowest level first), else the bottom rung, as the Plan shows it.
+  Bodies hold no ungrounded number: a drill whose title has a number is not quoted.
+- A sample ball's review `next` is always the generic "Pick one thing to work on" card, and Your eye answers given
+  on samples stay on those balls: `latest[*].self_check` comes only from the bowler's own balls.
 - The plan focus gains `source` (`measured`, `self` or `coach`) and `checkpoint_id`. A focus may name only a
-  checkpoint; its first metric is then used. Refused keys are still rejected. Rows saved before v7 read `measured`
-  when they were set on a ball and `coach` otherwise.
+  checkpoint; its first metric is then used. Refused keys are still rejected. An optional `set_at` (not in the
+  future) restores a cleared focus with its original start time, so balls filmed since still count as retests. Rows
+  saved before v7 read `measured` when they were set on a ball and `coach` otherwise.
+- `GET /api/metrics/dictionary` entries carry `superseded_by`: set on the older of two keys that measure the same
+  thing under one plain label, pointing at the key the story and the guide use. Both are still computed.
+- Workload guidance and rule text spell out "the England and Wales Cricket Board (ECB)" on its first mention in a
+  line. Official document titles in `source` records stay as published.
 
 ## Data safety
 

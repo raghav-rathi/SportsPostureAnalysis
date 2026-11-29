@@ -90,6 +90,7 @@ def test_library_filters_paging_and_samples(v6: TestClient):
     unusable = [c for c in full["items"] if not c["usable"]]
     assert unusable and all(c["refusal"] and c["refusal"]["message"] and c["unusable_reason"] for c in unusable)
     assert all(c["refusal"] is None and c["unusable_reason"] is None for c in full["items"] if c["usable"])
+    assert all(isinstance(c["top_takeaway_title"], str) and c["top_takeaway_title"] for c in full["items"])
     assert full["sessions"][0]["balls"] == N_SAMPLES and {"id", "title", "date", "bowler_id", "view", "fps"} <= set(full["sessions"][0])
     seen, cursor = [], None
     while True:

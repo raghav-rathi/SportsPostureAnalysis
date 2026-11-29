@@ -616,6 +616,16 @@ _ENTRIES: List[Dict[str, Any]] = [
 _ENTRY_BY_KEY: Dict[str, Dict[str, Any]] = {e["key"]: e for e in _ENTRIES}
 DICTIONARY_KEYS: Tuple[str, ...] = tuple(_ENTRY_BY_KEY)
 
+# Pairs that measure the same thing under one plain label (an older and a newer computation). Both are still
+# computed and stored; lists show the key the coaching story and the action guide use, and `superseded_by` points the
+# other one at it.
+SUPERSEDED_BY: Dict[str, str] = {
+    "front_knee_change_ffc_br_deg": "front_knee_change_deg",
+    "release_hand_height_m": "release_height_m",
+    "tempo_stride_duration_ms": "bfc_to_ffc_ms",
+    "tempo_braking_to_br_ms": "ffc_to_br_ms",
+}
+
 
 def entry(key: str) -> Optional[Dict[str, Any]]:
     return _ENTRY_BY_KEY.get(key)
@@ -707,6 +717,7 @@ def metric_dictionary() -> List[Dict[str, Any]]:
                 "verdict_min_fps": VERDICT_MIN_FPS.get(key),
                 "citations": citations,
                 "phone_note": e["phone_note"],
+                "superseded_by": SUPERSEDED_BY.get(key),
             }
         )
     return out

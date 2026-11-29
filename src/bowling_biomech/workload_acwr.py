@@ -47,7 +47,7 @@ from .constants import (
 from .schemas import WorkloadGuidance
 
 PAIN_REFERRAL_TEXT = (
-    "You reported pain when bowling. Cricket Australia and the ECB advise stopping fast bowling and seeing a "
+    "You reported pain when bowling. Cricket Australia and the England and Wales Cricket Board (ECB) advise stopping fast bowling and seeing a "
     "sports physiotherapist or doctor. This app cannot assess pain or injury, so it has paused its workload tips."
 )
 WORKLOAD_DISCLAIMER = (
@@ -55,7 +55,7 @@ WORKLOAD_DISCLAIMER = (
     "and bowling too little also carries risk. Nothing here is a medical assessment."
 )
 ADULT_NOTE = (
-    "Neither the ECB nor Cricket Australia publishes workload limits for adult bowlers, so no caps are shown. "
+    "Neither the England and Wales Cricket Board (ECB) nor Cricket Australia publishes workload limits for adult bowlers, so no caps are shown. "
     "The research findings below are context, not limits."
 )
 ACWR_ATTRIBUTION = (
@@ -275,7 +275,7 @@ def workload_guidance(
     if code == "adult":
         return WorkloadGuidance(
             age_band=AGE_BAND_LABELS["adult"] if age_years is not None else "Age not given",
-            governing_body_source="No governing-body adult limits exist (ECB, Cricket Australia)",
+            governing_body_source="No adult limits exist from the England and Wales Cricket Board (ECB) or Cricket Australia",
             current_bowls_per_week=balls_per_week,
             status_note=ADULT_NOTE,
             sources=[a["source"] for a in ADULT_RESEARCH_ANCHORS],
@@ -283,7 +283,7 @@ def workload_guidance(
     sp, dy = ECB_2025_SPELL_DAY_OVERS[code]
     lo, hi = ECB_WEEKLY_TARGET_OVERS[code]
     mx = ECB_WEEKLY_MAX_OVERS[code]
-    notes = [f"ECB 2025: at most {sp} overs a spell and {dy} overs a day; ECB guidelines: {lo} to {hi} overs a week, more than {mx} is a breach."]
+    notes = [f"England and Wales Cricket Board (ECB) regulations (2025): at most {sp} overs a spell and {dy} overs a day; ECB guidelines: {lo} to {hi} overs a week, more than {mx} is a breach."]
     if balls_per_week is not None:
         ov = balls_per_week / 6.0
         if ov < lo:
@@ -295,10 +295,12 @@ def workload_guidance(
         else:
             notes.append(f"This week: {_ov(balls_per_week)} overs, over the weekly maximum.")
     if growth_spurt:
-        notes.append("Growth spurt flagged, so the age group below is used (ECB guidelines).")
+        notes.append("Growth spurt flagged, so the England and Wales Cricket Board (ECB) guidelines for the age group below are used.")
     return WorkloadGuidance(
         age_band=AGE_BAND_LABELS[code],
-        governing_body_source=f"{ECB_REGS_2025['document']}; {ECB_GUIDELINES['document']}",
+        governing_body_source=(
+            f"England and Wales Cricket Board (ECB): {ECB_REGS_2025['document'].removeprefix('ECB ')}; {ECB_GUIDELINES['document']}"
+        ),
         max_balls_per_spell=sp * 6,
         max_balls_per_day=dy * 6,
         max_balls_per_week=mx * 6,
@@ -406,10 +408,10 @@ def compute_bowler_workload_analytics(
             wb_status, wb_text = "over_max", "Over the weekly maximum"
         nxt = ECB_HIGH_WEEK_NEXT_WEEK_OVERS[band]
         wb_note = {
-            "below": "The ECB expects a protective effect within the band; bowling much less than this can also raise risk.",
+            "below": "The England and Wales Cricket Board (ECB) expects a protective effect within the band; bowling much less than this can also raise risk.",
             "within": "",
-            "above_target": f"ECB: after a week of {thi} to {wmax} overs, bowl {nxt[0]} to {nxt[1]} overs the following week.",
-            "over_max": f"ECB: more than {wmax} overs in a week is a breach. Take {ECB_BREACH_REST_DAYS} consecutive days of bowling rest, starting within {ECB_BREACH_REST_START_WITHIN_DAYS} days.",
+            "above_target": f"England and Wales Cricket Board (ECB): after a week of {thi} to {wmax} overs, bowl {nxt[0]} to {nxt[1]} overs the following week.",
+            "over_max": f"England and Wales Cricket Board (ECB): more than {wmax} overs in a week is a breach. Take {ECB_BREACH_REST_DAYS} consecutive days of bowling rest, starting within {ECB_BREACH_REST_START_WITHIN_DAYS} days.",
         }[wb_status]
         weekly_band = {"target_overs": [tlo, thi], "max_overs": wmax, "overs_7d": counts["overs_7d"], "status": wb_status, "label_plain": wb_text, "note": wb_note}
         rules.append(_rule(
@@ -417,7 +419,7 @@ def compute_bowler_workload_analytics(
             f"{counts['overs_7d']} overs", {"below": "below", "within": "within", "above_target": "above", "over_max": "over"}[wb_status], wb_note,
         ))
         week_flag = {"below": "under", "within": "within", "above_target": "over", "over_max": "over"}[wb_status]
-        week_note = f"{counts['overs_7d']} overs in 7 days: {wb_text.lower()} ({tlo} to {thi}, ECB)."
+        week_note = f"{counts['overs_7d']} overs in 7 days: {wb_text.lower()}; the England and Wales Cricket Board (ECB) band is {tlo} to {thi}."
 
         # ECB Guidelines: bowling days and consecutive days.
         pairs = counts["consecutive_day_pairs_7d"]
@@ -573,14 +575,14 @@ def compute_bowler_workload_analytics(
             ca_notes.append(f"Pre-season: build up gradually over {CA_2026_PRESEASON_BUILD_WEEKS[band]} weeks.")
         ca_notes.extend(CA_2026_RECOVERY_NOTES)
         ca_notes.append(
-            "Age groups: the ECB counts age in years (for example 12 and 13); Cricket Australia uses under-age groups. "
+            "Age groups: the England and Wales Cricket Board (ECB) counts age in years (for example 12 and 13); Cricket Australia uses under-age groups. "
             "This app uses the Cricket Australia group with the same label, so the two can differ by a year."
         )
 
     alerts: List[Dict[str, Any]] = []
     if pain_recent:
         alerts.append({"kind": "pain_reported", "severity": "alert", "title": "Pain when bowling reported", "body_plain": PAIN_REFERRAL_TEXT,
-                       "source": "Cricket Australia Junior Pace Bowling Guidelines 2026; ECB Recreational Cricket Safety Guidelines"})
+                       "source": "Cricket Australia Junior Pace Bowling Guidelines 2026; England and Wales Cricket Board (ECB) Recreational Cricket Safety Guidelines"})
     for r in rules:
         if r["status"] in ("over", "due"):
             alerts.append({"kind": r["id"], "severity": "alert" if r["status"] == "over" else "info", "title": f"{r['label_plain']}: {r['current_text']}",
@@ -594,7 +596,7 @@ def compute_bowler_workload_analytics(
     else:
         extra = weekly_band["label_plain"].lower() if weekly_band else ""
         if rest_plan and rest_plan["rest_days_needed"] > 0 and rest_plan["next_bowling_day"] > today.isoformat():
-            extra += f"; next bowling day by the ECB rest table: {rest_plan['next_bowling_day']}"
+            extra += f"; next bowling day by the England and Wales Cricket Board (ECB) rest table: {rest_plan['next_bowling_day']}"
         daily_loop = f"{counts_sentence} That is {extra}."
 
     acwr = _acwr(bv, days, first, today)
@@ -613,7 +615,7 @@ def compute_bowler_workload_analytics(
         "effective_age_band_label": AGE_BAND_LABELS[band],
         "growth_spurt": growth,
         "growth_spurt_note": (
-            "Growth spurt flagged: the ECB guidelines for the age group below are used." if growth and declared != band
+            "Growth spurt flagged: the England and Wales Cricket Board (ECB) guidelines for the age group below are used." if growth and declared != band
             else ("Growth spurt flagged; already the youngest age group." if growth and declared == band and band != "adult" else None)
         ),
         "max_days_per_week": ECB_MAX_BOWLING_DAYS_IN_7 if band != "adult" else None,

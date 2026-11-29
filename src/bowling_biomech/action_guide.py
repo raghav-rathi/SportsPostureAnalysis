@@ -40,10 +40,10 @@ from .metrics_dictionary import (
     entry,
     reference_band,
 )
+from .robustness_gates import slow_motion_unconfirmed
 from .schemas import BiomechanicalFactSheet, MetricEstimate
 from .stage5_evaluator import (
     VerdictContext,
-    _classify_unlock_reason,
     format_metric_display,
     metric_status,
     rule_for,
@@ -150,8 +150,8 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
         [("Slowing into the crease", "The last strides get shorter and the body brakes before the jump."),
          ("Sprinting from the start", "Full speed early, then fading by the time you reach the crease.")],
         "Are you moving faster over your last few strides than at the start of your run-up?",
-        "In studies of elite bowlers, a faster run-up went with faster balls more clearly than anything else. "
-        "Each bowler has their own best speed, though: running in faster than you can control does not help.",
+        "Build your speed through the run-up so you reach the crease at your quickest controlled pace. "
+        "In the research a faster run-up went with faster balls more clearly than anything else, but each bowler has their own best speed.",
         "strong",
         "Run-up speed is the best-supported speed factor in elite male and female groups. Computer simulations "
         "point to a best speed for each bowler, and no trial has tested run-up drills.",
@@ -167,9 +167,9 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
         [("Shoulders twist back", "After back-foot landing the chest turns away from the batter, then swings back."),
          ("Hips and shoulders split", "The hips face the batter while the shoulders stay side-on, or the other way round.")],
         "At back-foot landing, do your hips and shoulders point the same way?",
-        "Coaches have long linked a big twist back of the shoulders (a mixed action) with back stress injuries. "
-        "A later study that followed elite bowlers found no link, and the cut-offs used to call an action mixed "
-        "disagree. So this is a description of your action, not a warning.",
+        "Keep your hips and shoulders pointing the same way at back-foot landing, then turn them together. "
+        "A big twist back of the shoulders was once linked with back stress injuries, but a later study that followed "
+        "elite bowlers found no link, so this describes your action and is not a warning.",
         "mixed",
         "An early study linked a mixed action with back stress fractures. A later study that followed elite bowlers "
         "found no link with shoulder counter-rotation, and published cut-offs disagree. Coaching changed "
@@ -187,8 +187,8 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
         [("Front arm drops early", "The arm falls to the side before the front foot lands."),
          ("Front arm flies wide", "The arm swings out away from the body instead of pulling down.")],
         "Does your front arm reach towards the target and stay up until your front foot lands?",
-        "Coaches use the front arm to aim the body and time the turn. No cricket study has tested whether the "
-        "front arm changes speed, accuracy or injuries, so this is coaching practice.",
+        "Reach your front arm towards the target and keep it up until your front foot lands. "
+        "This is coaching practice: no cricket study has tested whether the front arm changes speed, accuracy or injuries.",
         "convention",
         "Coaching practice. Lab work suggests the front arm steadies the body rather than acting as a pulling "
         "lever, but no cricket test of front-arm cues was found.",
@@ -205,8 +205,8 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
         [("Over-striding", "A very long last stride that leaves the body low and behind the front foot."),
          ("A different stride every ball", "The front foot lands in a new place each time.")],
         "Does your front foot land in about the same place each ball?",
-        "A longer stride did not make bowlers faster in nearly every study, and very long strides went with less "
-        "accurate bowling. Aim for the same stride every ball, not a longer one.",
+        "Aim for the same stride every ball, not a longer one. "
+        "Longer strides did not make bowlers faster in the research, and very long ones went with less accurate bowling.",
         "strong",
         "Stride length was not related to ball speed in six of seven studies. In one large group, longer strides "
         "went with lower accuracy.",
@@ -223,9 +223,9 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
         [("Landing on a bent knee", "The knee is already well bent as the foot touches down."),
          ("Foot lands under the body", "The front foot plants close in, so there is little to push against.")],
         "As your front foot lands, is your front leg fairly straight and planted out in front?",
-        "In male groups a straighter front knee at landing went with faster balls, and one female study found the "
-        "same once height was allowed for. Planting the front leg further ahead went with a bigger push back from "
-        "the ground, which went with faster balls in the same group.",
+        "Land with your front leg fairly straight and planted out in front of you. "
+        "A straighter knee at landing went with faster balls in male studies and in one female study; the link for "
+        "planting further ahead comes from one elite male group.",
         "limited",
         "A straighter knee at landing went with speed in a review of male studies and in one female study. The "
         "plant-angle link comes from one elite male group.",
@@ -242,8 +242,8 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
         [("Sinking into the front leg", "The hips and head drop as the front foot lands."),
          ("Head falling away", "The head tips off to the side before release.")],
         "From front-foot landing to release, does your head stay up rather than dropping?",
-        "Coaches ask bowlers to stay tall so the body can rotate over a firm front leg. No cricket study has "
-        "tested head height as a speed or injury factor, so this is coaching practice.",
+        "Stay tall as your front foot lands, so your body can turn over a firm front leg. "
+        "This is coaching practice: no cricket study has tested head height as a speed or injury factor.",
         "convention",
         "Coaching practice. The research reviewed for this app found no cricket test of head height or head "
         "stability.",
@@ -259,8 +259,9 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
          "The arm swing is one smooth loop, with no pause at the top."],
         [("Arm early", "The bowling arm is already high at front-foot landing, so it comes over before the body turns.")],
         "When your front foot lands, is your bowling arm still behind you?",
-        "In one elite male group, bowlers whose arm was further back at front-foot landing bowled faster. One "
-        "female group showed the opposite, so treat this as something to look at, not a rule.",
+        "Keep your bowling arm back as your front foot lands, so it comes over after your chest turns. "
+        "One elite male group bowled faster with the arm further back but one female group showed the opposite, so "
+        "treat it as something to look at, not a rule.",
         "mixed",
         "The arm-back link to speed comes from one elite male group and was reversed in one female group. Labs "
         "measure the arm against the trunk; this app measures it against vertical, which is not the same.",
@@ -277,9 +278,9 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
         [("Collapsing knee", "The front knee keeps bending after landing, so the body sinks before release."),
          ("Running past the front leg", "The body carries on past the front foot before the ball is released.")],
         "At release, does your front leg stay firm and nearly straight?",
-        "In elite male groups, a straighter front knee at release went with faster balls. One female group showed "
-        "the opposite and another agreed with the men. A firm front leg is linked to speed; whether it changes "
-        "the load on the back is not known.",
+        "Keep your front leg firm and nearly straight from landing to release. "
+        "A straighter front knee went with faster balls in elite men, results in women are mixed, and whether it "
+        "changes the load on your back is not known.",
         "mixed",
         "A straighter front knee at release went with faster balls in elite males, with mixed results in females. "
         "The front leg mainly works by slowing the body, so knee strength work alone is unlikely to create a "
@@ -297,13 +298,12 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
         [("Staying upright", "The trunk stays tall and straight through release."),
          ("Leaning back", "The upper body leans away from the batter at release.")],
         "Between front-foot landing and release, does your chest drive forward over your front leg?",
-        "In elite male groups, more forward trunk bend from landing to release went with faster balls. A female "
-        "group showed no link. Video tends to read forward lean at release lower than lab systems, so the range "
-        "is wide.",
+        "Drive your chest forward and down over your front leg as you release. "
+        "More forward bend went with faster balls in elite men but not in one female group.",
         "mixed",
         "Trunk bend over the front leg went with speed in males but not in one female group. A cue to bend the "
         "lower trunk raised speed with a small cost in accuracy in a small lab study. Markerless systems read "
-        "trunk bend at release lower than lab markers.",
+        "trunk bend at release lower than lab markers, so the range on video is wide.",
         [WORTHINGTON_2013A, LYONS_2023, ZHANG_2011, ABRAHAM_2025],
         ["trunk_flexion_br_deg", "trunk_flexion_delta_deg", "trunk_flexion_ffc_deg"],
         ["side_on"],
@@ -316,9 +316,8 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
          "The tilt looks controlled, not a sudden fall away."],
         [("Falling away", "The head and trunk drop sideways well outside the front foot.")],
         "At release, does your trunk tilt sideways in a controlled way, without falling away?",
-        "Fast bowlers naturally bend sideways at release; it lets the arm come over the top. Studies disagree on "
-        "whether more or less bend matters for the back: injured adults bent less in one study, injured teenagers "
-        "bent more in another. So this is a description, not a risk measure.",
+        "Let your trunk tilt away from your bowling arm in a controlled way, so your arm can come over the top. "
+        "Studies disagree on whether more or less bend matters for the back, so this is a description, not a risk measure.",
         "mixed",
         "Elite groups show a clear sideways bend at release. One study that followed adults found injured bowlers "
         "were less side-bent low in the spine; an adolescent study found injured bowlers more bent at the chest. "
@@ -335,14 +334,14 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
          "The release happens over a firm front leg."],
         [("Slinging round", "The arm comes round low and wide instead of up and over, when that is not your chosen style.")],
         "Does your arm come up and over, with the ball leaving your hand high?",
-        "Release height and arm angle mostly follow from the rest of the action: the run-up, the front leg and "
-        "the trunk. Arm angle differs a lot between good bowlers, so there is no single right height.",
+        "Let your arm swing up and over in one smooth arc; your release height mostly follows from your run-up, "
+        "front leg and trunk. Arm angle differs a lot between good bowlers, so there is no single right height.",
         "limited",
         "Shoulder angle at release went with speed in elite groups, but it is a result of technique rather than "
         "something to coach on its own. This app measures the wrist, not the ball, so lab ball-height values do "
         "not apply. Good technique differs between bowlers.",
         [FELTON_2019_CITATION, GLAZIER_WHEAT_2014],
-        ["release_hand_height_m", "release_hand_height_pct_height", "arm_angle_release_deg"],
+        ["release_height_m", "release_hand_height_pct_height", "arm_angle_release_deg"],
         ["behind", "side_on"],
         ["b_sho", "b_elb", "b_wri", "b_han"],
         []),
@@ -354,8 +353,8 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
         [("Drifting sideways", "The body falls away to one side straight after release."),
          ("Stopping dead", "The body stops abruptly at release instead of following through.")],
         "Do your first steps after release go straight towards the target?",
-        "Coaches use the follow-through line as a sign that the body moved towards the target through release. "
-        "No study in this app's research has tested follow-through direction, so this is coaching practice.",
+        "Let your first steps after release carry you straight towards the target. "
+        "This is coaching practice: no study in this app's research has tested follow-through direction.",
         "convention",
         "Coaching practice; no controlled cricket study has tested follow-through direction.",
         [],
@@ -370,8 +369,8 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
          "The same rhythm ball after ball."],
         [("Hanging at the crease", "A pause at back-foot landing before the front leg comes through.")],
         "Does your action feel like one smooth rhythm from back-foot landing to release?",
-        "Lab groups report how long these phases take for elite men and women, and the two groups differ. No study "
-        "shows a best tempo for one bowler, so use this to check that your rhythm stays the same.",
+        "Keep the same rhythm from back-foot landing to release, ball after ball. "
+        "Elite men and women differ in these times, and no study shows a best tempo for one bowler.",
         "limited",
         "Elite phase times come from one male and one female lab group. A study of junior state bowlers looked at "
         "action time and ball speed. Timing needs slow-motion video at 120 fps or more.",
@@ -388,12 +387,12 @@ CHECKPOINTS: Tuple[Dict[str, Any], ...] = (
         [("Arm first", "The arm swings over before the hips and chest have turned."),
          ("Everything at once", "Hips, chest and arm all turn together, with no lead from the hips.")],
         "Do your hips turn first, then your chest, with your arm coming over last?",
-        "Lab studies of fast bowlers report this hips, chest, arm order. There are no normal timing gaps to "
-        "compare with, and video cannot time body parts to the millisecond, so the app reports the order only "
-        "when it is clear.",
+        "Let your hips turn first, then your chest, with your arm coming over last. "
+        "Lab studies report this order, but video cannot time body parts to the millisecond, so the app reports "
+        "the order only when it is clear.",
         "limited",
         "One small lab study reported a hips, then chest, then arm order in fast bowlers. No normal timing gaps "
-        "exist for fast bowling.",
+        "exist for fast bowling, so the app never reports the gaps themselves.",
         [ZHANG_2011],
         ["seq_pelvis_to_thorax_lag_ms", "seq_thorax_to_arm_lag_ms"],
         ["side_on"],
@@ -428,7 +427,7 @@ SENTENCE_SUBJECTS: Dict[str, str] = {
     "trunk_flexion_ffc_deg": "forward trunk lean at front-foot landing",
     "thorax_lat_flex_br_deg": "side bend at release",
     "thorax_lat_flex_ffc_deg": "side bend at front-foot landing",
-    "release_hand_height_m": "wrist height at release",
+    "release_height_m": "wrist height at release",
     "release_hand_height_pct_height": "wrist height at release",
     "arm_angle_release_deg": "arm angle at release",
     "follow_through_drift_deg": "follow-through line",
@@ -685,28 +684,95 @@ def metric_detail(m: Optional[MetricEstimate], fs: BiomechanicalFactSheet) -> st
     return txt
 
 
-def _unlock_for(key: str, m: Optional[MetricEstimate], fs: BiomechanicalFactSheet) -> Tuple[str, Dict[str, str]]:
-    """(reason sentence, unlock) for a metric this ball did not measure."""
-    e = entry(key) or {}
-    plane = str(e.get("plane", "none"))
-    hint = plane if plane in ("sagittal", "coronal", "transverse") else "other"
-    reason_code, reason, how = _classify_unlock_reason(m, hint, fs.audit, fs.events)
-    if reason_code == "angle" and hint == "other":
-        reason = "This camera angle cannot see this check."
-        note = str(e.get("phone_note") or "")
-        if note and not any(ch.isdigit() for ch in note):
-            how = note
-    section = {
-        "frame_rate": "fps", "timing_unreliable": "fps", "calibration": "calibration",
-        "out_of_frame": "framing", "incomplete_delivery": "framing",
-    }.get(reason_code)
-    if section is None:
-        views = [v for v in e.get("views", []) if v in _SECTION_FOR_VIEW]
-        section = {
-            "sagittal": "side_on", "coronal": "behind", "transverse": "behind", "release_plane": "behind",
-            "metric_scale": "calibration", "any_calibrated": "calibration", "velocity_high": "fps",
-        }.get(plane) or (_SECTION_FOR_VIEW[views[0]] if views else "side_on")
+_VIEW_CLASS_TO_VIEW = {
+    "side_on_right": "side_on", "side_on_left": "side_on", "rear_behind_bowler": "behind", "front_behind_batter": "front_on",
+    "dual_view_fused": "fused", "open_side_45": "oblique", "broadcast_elevated": "oblique",
+}
+_SEEN_FROM = {
+    "side_on": "from side-on", "behind": "from behind the bowler", "front_on": "from in front",
+    "oblique": "from this angle", "unknown": "from this camera angle",
+}
+_FILM_FROM = {
+    "side_on": "Film side-on, square to the popping crease.",
+    "behind": "Film from behind the bowler, in line with the stumps.",
+    "front_on": "Film from in front, in line with the stumps.",
+}
+_UNLOCK_TIMING = (
+    "Edited slow motion or repeated frames made timing unreliable on this clip.",
+    "Upload the original camera-roll clip without app slow-motion or freeze effects.",
+)
+_UNLOCK_SLOW = (
+    "Normal-speed video moves too far between frames for this check.",
+    "Switch the phone camera to slow motion (120 to 240 fps) in good light.",
+)
+
+
+def ball_view(fs: BiomechanicalFactSheet) -> str:
+    """The clip's camera view: side_on, behind, front_on, oblique, fused or unknown."""
+    return _VIEW_CLASS_TO_VIEW.get(fs.calibration.view_class.value, "unknown")
+
+
+def _unlock_for(cp: Dict[str, Any], m: Optional[MetricEstimate], fs: BiomechanicalFactSheet) -> Tuple[str, Dict[str, str]]:
+    """(reason sentence, unlock) for a checkpoint this ball did not measure, from the metric's own withheld reason.
+
+    The reason and the advice fit the clip's view: a clip already filmed from one of the checkpoint's best views is
+    never told to film from that view again, and a view is named as the problem only when it is not a best view.
+    """
+    raw = (m.suppression_reason or "").lower() if m is not None else ""
+    view = ball_view(fs)
+    best = [v for v in cp["best_views"] if v in _FILM_FROM] or ["side_on"]
+    in_best = view == "fused" or view in best
+
+    def has(*words: str) -> bool:
+        return any(w in raw for w in words)
+
+    if not fs.events.is_complete_delivery:
+        reason, how, section = ("No clear overhead release was found in this clip.",
+                                "Film the whole action, from three steps before the crease to two steps after release.", "framing")
+    elif has("frame rate not confirmed"):
+        reason, how, section = ("Timing and speed need the frame rate this slow-motion clip was filmed at.",
+                                "Tell us the frame rate it was filmed at.", "fps")
+    elif has("timebase", "timing is edited", "frozen", "freeze", "repeated frames", "irregular"):
+        reason, how, section = (*_UNLOCK_TIMING, "fps")
+    elif not in_best and has("azimuth", "cannot reliably resolve", "side-on camera", "edge-on", "camera angle", "uncertainty",
+                             "reliability limit", "too wide"):
+        reason, how, section = (f"This check cannot be seen clearly {_SEEN_FROM.get(view, _SEEN_FROM['unknown'])}.",
+                                _FILM_FROM[best[0]], _SECTION_FOR_VIEW[best[0]])
+    elif has("uncertainty", "reliability limit", "too wide"):
+        reason, how, section = ("The likely range on this clip was too wide to be useful.",
+                                "Film closer and in good light, from a steady tripod, with the whole body in frame.", "framing")
+    elif has("effective rate", "high-velocity", "below about", "fps"):
+        reason, how, section = (*_UNLOCK_SLOW, "fps")
+    elif has("starts too late", "too late"):
+        reason, how, section = ("The clip starts too late to see the run-up.", "Start filming a few strides before the crease.", "framing")
+    elif has("anchor event", "cropped", "out of frame", "outside the camera frame", "missing", "visibility", "non-finite",
+             "boundary", "not possible for an overhead release"):
+        reason, how, section = ("A foot or body point was hidden or cut off at a key moment.",
+                                "Step back so head to toe stays in frame from the run-up to the follow-through.", "framing")
+    elif has("camera moved", "pan", "static camera", "calibrat", "world-grounded", "focal", "stumps"):
+        reason, how, section = ("Distances and speeds need a steady camera and a marked pitch.",
+                                "Rest the phone on a steady tripod with the creases and stumps in view.", "calibration")
+    elif in_best:
+        reason, how, section = ("This check could not be measured on this clip.",
+                                "Film closer and in good light, from a steady tripod, with the whole body in frame.", "framing")
+    else:
+        reason, how, section = (f"This check cannot be seen clearly {_SEEN_FROM.get(view, _SEEN_FROM['unknown'])}.",
+                                _FILM_FROM[best[0]], _SECTION_FOR_VIEW[best[0]])
     return reason, {"text": how, "film_guide_section": section}
+
+
+def _sequence_unlock(fs: BiomechanicalFactSheet) -> Optional[Dict[str, str]]:
+    """How to see the order of hips, chest and arm on the next clip (None when this clip showed it)."""
+    ks = fs.kinematic_sequence
+    if ks is not None and ks.verdict in ("proximal_to_distal", "out_of_order"):
+        return None
+    if ks is not None and ks.verdict == "order_not_resolvable":
+        return {"text": "Film another ball the same way: the order shows only when the peaks are clearly apart.", "film_guide_section": "framing"}
+    if fs.audit.timebase_unreliable:
+        return {"text": _UNLOCK_TIMING[1], "film_guide_section": "fps"}
+    if float(fs.audit.fps) < 100.0:
+        return {"text": _UNLOCK_SLOW[1], "film_guide_section": "fps"}
+    return {"text": "Film from an angle or with two phones, in slow motion.", "film_guide_section": "dual"}
 
 
 def no_balls_unlock(cp: Dict[str, Any]) -> Dict[str, str]:
@@ -750,24 +816,76 @@ def checkpoint_on_ball(cp: Dict[str, Any], fs: BiomechanicalFactSheet) -> Dict[s
         }
     key0 = keys[0]
     m0 = all_m.get(key0)
-    reason, unlock = _unlock_for(key0, m0, fs)
+    reason, unlock = _unlock_for(cp, m0, fs)
     sentence = f"Not measured on this clip. {reason}"
     detail = (m0.suppression_reason if (m0 is not None and m0.suppression_reason) else "Not measured on this clip.")
     ks = fs.kinematic_sequence
     if cp["id"] == "sequence":
         # The gaps are always withheld; only the order of the peaks is reported, by Stage 3 in its own words.
         sentence = ks.summary_plain if ks is not None else "Not measured on this clip. Video cannot time body parts to the millisecond."
-        resolved = ks is not None and ks.verdict in ("proximal_to_distal", "out_of_order")
-        unlock = None if resolved else {"text": "Film side-on in slow motion (120 to 240 fps) from a steady tripod.", "film_guide_section": "fps"}
+        unlock = _sequence_unlock(fs)
     return {
         "state": "not_visible", "status": "not_visible", "metric_key": key0, "metric": m0, "supporting": supporting,
         "sentence": sentence, "detail": detail, "unlock": unlock,
     }
 
 
+_NUMBER_WORDS = (
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+)
+
+
+def number_word(n: int) -> str:
+    return _NUMBER_WORDS[n] if 0 <= n < len(_NUMBER_WORDS) else str(n)
+
+
 def counts_line(counts: Dict[str, int]) -> str:
-    parts = [f"{n} {_STATUS_COUNT_WORDS[s][0 if n == 1 else 1]}" for s in STATUS_ORDER if (n := counts.get(s, 0))]
-    return (", ".join(parts) + ".") if parts else "Nothing was measured on this clip."
+    """Status counts written out in words, in status order ("Two on track, five too uncertain to call.")."""
+    parts = [f"{number_word(n)} {_STATUS_COUNT_WORDS[s][0 if n == 1 else 1]}" for s in STATUS_ORDER if (n := counts.get(s, 0))]
+    if not parts:
+        return "Nothing was measured on this clip."
+    line = ", ".join(parts) + "."
+    return line[:1].upper() + line[1:]
+
+
+_FILMED = {
+    "side_on": "Filmed side-on", "behind": "Filmed from behind the bowler", "front_on": "Filmed from in front",
+    "oblique": "Filmed from an angle", "fused": "Filmed with two phones", "unknown": "Filmed from an unclear angle",
+}
+
+
+def review_lead(counts: Dict[str, int], usable: bool = True) -> str:
+    """The plain opening of the review, built only from the backend counts (no digits): a short first sentence the
+    UI sets as the headline, then one more that says what to do with the review."""
+    if not usable:
+        return "This clip could not be analysed. The review has no checks to show."
+    if counts.get("focus", 0) + counts.get("watch", 0) > 0:
+        return "Some checks stand out on this ball. The review shows you which, one moment at a time."
+    if counts.get("strong", 0) + counts.get("on_track", 0) > 0:
+        return "The checks this clip could settle look fine. The rest need your own eye or a better clip."
+    return (
+        "This clip cannot settle any check on its own. That is normal for one phone clip, so use the review to "
+        "judge each moment with your own eye."
+    )
+
+
+def capture_line(fs: BiomechanicalFactSheet) -> str:
+    """How the ball was filmed, in plain words ("Filmed side-on at 240 fps."), plus one clause when the timing is
+    edited or the slow-motion rate is unconfirmed (the story's own capture wording). The check count is left to the
+    capture details. The rate is printed close enough to the clip's own (whole when within 0.2, else to one
+    decimal) for the copilot verifier to ground it."""
+    a = fs.audit
+    f = float(a.fps)
+    rate = f"{int(round(f))}" if abs(f - round(f)) <= 0.2 else f"{f:.1f}"
+    if a.fps_status == "estimated":
+        rate = f"about {rate}"
+    line = f"{_FILMED[ball_view(fs)]} at {rate} fps."
+    if a.timebase_unreliable:
+        line += " This clip has repeated or retimed frames, so timing and speed checks were withheld."
+    elif slow_motion_unconfirmed(a):
+        line += " Timing and speed need the frame rate this slow-motion clip was filmed at."
+    return line
 
 
 def review_steps(

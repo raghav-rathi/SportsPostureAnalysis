@@ -145,7 +145,7 @@ def test_workload_breach_rule_and_growth_spurt_band_below():
 def test_workload_adults_get_counts_and_research_anchors_but_no_caps():
     res = compute_bowler_workload_analytics({"age_band": "adult"}, [_log(1, 42, rpe=None)], ref_date=TODAY)
     assert res["rules"] == [] and res["weekly_band"] is None
-    assert "Neither the ECB nor Cricket Australia" in res["adult_note"]
+    assert "Neither the England and Wales Cricket Board (ECB) nor Cricket Australia" in res["adult_note"]
     assert {a["id"] for a in res["research_anchors"]} == {"alway_2019_7day", "orchard_2015_career"}
     assert res["week_status"] == "unknown" and res["max_days_per_week"] is None
     assert res["daily_series_28d"][-2]["rpe"] is None
