@@ -40,8 +40,25 @@ export function SummaryTab() {
 function CaptureCard() {
   const { detail, id } = useWorkbench();
   const cap = useMemo(() => captureSummary(detail), [detail]);
+  const [manualFps, setManualFps] = useState(false);
   const fpsQuestion = fpsQuestionOf(detail.fact_sheet);
-  const fpsPrompt = fpsQuestion ? <FpsPrompt deliveryId={id} question={fpsQuestion} /> : null;
+  const audit = detail.fact_sheet?.audit;
+  // A rate read from the file's playback speed or the motion can hide slow motion the model did not spot (3x replays
+  // in 25 or 30 fps files), so at 60 fps or less the user can always set it. A rate from the file's metadata is trusted.
+  const canSetFps =
+    !fpsQuestion && (audit?.fps_status === "container" || audit?.fps_status === "estimated") && (audit?.fps ?? Infinity) <= 60;
+  const fpsPrompt = fpsQuestion ? (
+    <FpsPrompt deliveryId={id} question={fpsQuestion} />
+  ) : canSetFps && manualFps ? (
+    <FpsPrompt
+      deliveryId={id}
+      question={{ message: "What frame rate was it filmed at?", choices: [60, 120, 240], likely: [], analysedAt: audit?.fps ?? null }}
+    />
+  ) : canSetFps ? (
+    <button type="button" onClick={() => setManualFps(true)} className="self-start text-sm font-medium text-accent-line underline-offset-4 hover:underline">
+      Filmed in slow motion? Set the frame rate
+    </button>
+  ) : null;
   if (!cap) {
     return (
       <Block title="Capture">
