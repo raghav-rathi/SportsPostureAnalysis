@@ -36,7 +36,7 @@
 
 ## 2. Repository Architecture (`SportsPostureAnalysis`)
 
-Current flagship module: **Cricket Fast-Bowling Analysis Studio v6** (`src/bowling_biomech/` + `web/`, fast and fast-medium pace bowlers, left and right arm; spin bowling deferred). Build contract: `docs/studio_v6_product_spec.md`. Research: `docs/research_landscape_v6.md`.
+Current flagship module: **Cricket Fast-Bowling Analysis Studio v7 "Paper"** (`src/bowling_biomech/` + `web/`, fast and fast-medium pace bowlers, left and right arm; spin bowling deferred). Build contracts: `docs/studio_v7_design.md` for the interface and the Improve section, `docs/studio_v6_product_spec.md` for everything v7 did not change. Research: `docs/research_landscape_v6.md`.
 
 | Component | Path | Responsibility |
 |---|---|---|
@@ -47,29 +47,39 @@ Current flagship module: **Cricket Fast-Bowling Analysis Studio v6** (`src/bowli
 | Stage 2 | `stage2_nlf_3d.py`, `stage2_event_spotting.py`, `stage2_ball_flight.py`, `stage2_ball_release.py`, `stage2_isb_anatomy.py`, `stage2_dual_sync_fusion.py` | NLF 3D pose; box-overlap plus appearance tracker with fragment stitching, image-space bowler selection, coverage and size gates, hard anchor, left/right swap fix; event timing with 2D foot contact and tempo-adaptive windows, release timing sigma from the release-angle spread; ball analytics by the anchor method (release from pose, bounce from the user's tap, drag-corrected speed, no trajectory fit through the projection) plus a classical candidate suggester; ISB anatomy with marker-difference error propagation; two-phone sync gate and pessimistic flag merging |
 | Stage 3 | `stage3_kinematics.py`, `stage3_v5_metrics.py`, `stage3_release_profile.py`, `robustness_gates.py` | Ground-plane feet, pelvis-relative trunk side bend, 3D segment angular velocities, stature estimate with its sigma, v5 modules, v6 metrics (arm angle at release, hand height, release side and extension, knee change, run-up speed, phase durations); plausibility, fps, stature and physical-bound gates, cause-specific refusals, capture check |
 | Stage 4 | `stage4_uncertainty.py` | Analytical propagation plus literature accuracy floors for 73 metrics (no benchmark-fitted constants), `sigma_floor` and `sigma_random`, `change_interval(a, b, same_setup)`, focal-length consistency gate, grades that follow sigma, physical clamps, permanent ICC `REFUSED` |
-| Stage 5 | `stage5_evaluator.py`, `workload_acwr.py`, `spell_analytics.py`, `metrics_dictionary.py`, `drills_library.py`, `archetypes.py` | One verdict function (`no_reference`, `uncertain`, band status), sourced and definition-matched references, interval-aware action type and sequence order, workload rules per age band with under-bowling, rest days, growth spurt and pain stop, within-session random-effects drift, 78-entry metric dictionary, 25-drill library, illustrative reference models |
+| Stage 5 | `stage5_evaluator.py`, `workload_acwr.py`, `spell_analytics.py`, `metrics_dictionary.py`, `drills_library.py`, `archetypes.py`, `action_guide.py` | One verdict function (`no_reference`, `uncertain`, band status), sourced and definition-matched references, interval-aware action type and sequence order, workload rules per age band with under-bowling, rest days, growth spurt and pain stop, within-session random-effects drift, 78-entry metric dictionary, 25-drill library, illustrative reference models; the v7 action guide (six phases, fourteen checkpoints, line figures, short plain sentences per verdict, the guided ball review and the next-step rules) |
 | Stage 6 | `stage6_coach_copilot.py`, `stage6_stroboscopic.py`, `stage6_visualizer.py`, `stage6_coach_llm.py` | Grounded copilot (one answer per clause, numbers only through placeholders, medical and ICC refusals), strobe images, reels, reports |
-| Studio server | `src/bowling_biomech/server/` (`app.py`, `db.py`, `recompute.py`, `video_proxy.py`, `jobs.py`, `uploads.py`, `security.py`, `errors.py`, `routes_v6.py`, `store_v6.py`, `thumbnails.py`) | Local-first FastAPI plus SQLite: per-install token, host and origin checks, persisted 202 jobs, staged uploads with early size checks, safe upserts so notes survive recompute, read-only idempotent sample seeding, gzip and immutable asset caching, the v6 API (library, sessions, baseline, events, ball, thumbnails, dictionary, drills, plan, profile, squad, share links, exports, live sessions, voice-overs, recently deleted, radar field log, confirm-fps) |
+| Studio server | `src/bowling_biomech/server/` (`app.py`, `db.py`, `recompute.py`, `video_proxy.py`, `jobs.py`, `uploads.py`, `security.py`, `errors.py`, `routes_v6.py`, `store_v6.py`, `thumbnails.py`) | Local-first FastAPI plus SQLite: per-install token, host and origin checks, persisted 202 jobs, staged uploads with early size checks, safe upserts so notes survive recompute, read-only idempotent sample seeding, gzip and immutable asset caching, the v6 API (library, sessions, baseline, events, ball, thumbnails, dictionary, drills, plan, profile, squad, share links, exports, live sessions, voice-overs, recently deleted, radar field log, confirm-fps), and the v7 additions (`/api/learn/guide`, `/api/deliveries/{id}/review`, self-checks under `/api/deliveries/{id}/checks/`, `/api/bowlers/{id}/next-step`) |
 | GPU worker | `src/bowling_biomech/gpu_worker/worker.py` | Background model load (503 until warm), inference in a thread behind one lock, JSON errors, code-versioned bounded cache, frame-list contract with the studio, anchor frame |
-| Frontend | `web/src/` (`app/`, `ui/`, `lib/`, `features/{home,library,session,workbench,three,compare,progress,train,workload,squad,capture,report,settings,help}`) | Studio v6 "Floodlight" design system (dark default, Daylight and Outdoor themes on semantic tokens), honesty primitives (`MetricValue`, `IntervalBar`, `StatusBadge`, `Refusal`, `ChangeBadge`), hash router with real links, TanStack Query data layer, scoped keymap, one-clock playback, workbench (video plus overlays and joint-anchored drawings, 3D studio mannequin, inspector, charts, kinogram, ball tab, notes and voice-over), compare with time-warp, progress, train, workload, squad, capture (film guide, live camera with MediaPipe framing, delay mode, hands-free capture, upload with calibration and fps confirmation, net session, two phones), reports, settings, help |
+| Frontend | `web/src/` (`app/`, `ui/`, `lib/`, `features/{home,library,session,workbench,three,compare,progress,improve,workload,squad,capture,report,share,settings,help,shared}`) | Studio v7 "Paper" design system (one Vercel-style monochrome theme on semantic tokens, Geist Sans and Geist Mono, a `stage` scope for controls and drawing over video), honesty primitives (`MetricValue`, `IntervalBar`, `StatusBadge`, `Refusal`, `ChangeBadge`), page primitives (`PageHeader`, `PageTabs`, `Disclosure`, `Steps`, `Terminal`), hash router with real links, a top bar with four places (Home, Balls, Improve, Progress), TanStack Query data layer, scoped keymap, one-clock playback, the ball page (video with overlays and joint-anchored drawings, 3D view, guided review, numbers, ball flight, notes and voice-over, charts), Improve (plan, Learn the action, drills), compare with time-warp, progress and bowling load, squad, Analyse a ball (upload, live camera with MediaPipe framing, net session, two phones, delay mirror, film guide), reports, share links, settings, help |
 | Orchestration | `src/bowling_biomech/pipeline.py`, `cli.py` | One shared analysis path for the CLI and the studio (`finalize_pose_cache`, `recompute_delivery_cpu`); Typer CLI (`analyze`, `studio`, `serve-studio`, `serve-gpu-worker`, `fuse`) |
-| Metrology and tests | `validation/`, `tests/`, `src/bowling_biomech/synthetic_ground_truth.py`, `src/bowling_biomech/sample_ball_flight.py` | Synthetic and v5 benchmarks, an independent benchmark that shares no formulas with the extractor (`run_independent_benchmark.py`, `independent_bowling_generator.py`), a real-clip regression harness with ground truth for 20 public clips (`real_clip_regression.py`, `real_clips_gt.json`), pytest suite with `tests/test_v6_*.py`, real-clip fixtures in `tests/fixtures/*.npz` |
-| Research and reports | `docs/research_landscape_v6.md`, `docs/studio_v6_product_spec.md`, `docs/studio_server.md`, `docs/research_report.md`, `docs/independent_audit_and_improvements.md`, `docs/figures/`, `docs/results/` | Consolidated research and feature matrix, the v6 spec, server guide, earlier reports, figures and JSON results (`docs/results/v6/`) |
+| Metrology and tests | `validation/`, `tests/`, `src/bowling_biomech/synthetic_ground_truth.py`, `src/bowling_biomech/sample_ball_flight.py` | Synthetic and v5 benchmarks, an independent benchmark that shares no formulas with the extractor (`run_independent_benchmark.py`, `independent_bowling_generator.py`), a real-clip regression harness with ground truth for 20 public clips (`real_clip_regression.py`, `real_clips_gt.json`), pytest suite with `tests/test_v6_*.py` and `tests/test_v7_learn.py`, real-clip fixtures in `tests/fixtures/*.npz` |
+| Research and reports | `docs/studio_v7_design.md`, `docs/research_landscape_v6.md`, `docs/studio_v6_product_spec.md`, `docs/studio_server.md`, `docs/research_report.md`, `docs/independent_audit_and_improvements.md`, `docs/figures/`, `docs/results/` | The v7 design and build spec, consolidated research and feature matrix, the v6 spec (still the contract for what v7 did not change), server guide, earlier reports, figures and JSON results (`docs/results/v6/`) |
 | Audit diagnostics (EXP-007) | `validation/audit_*.py`, `docs/independent_audit_and_improvements.md` | Earlier audit scripts and report |
 
 ---
 
-## 3. Current Verified Baseline Snapshot (`v9`, Studio v6 "Floodlight", EXP-014)
+## 3. Current Verified Baseline Snapshot (`v10`, Studio v7 "Paper", EXP-015)
 
-- **Backend tests (`pytest -q`):** 295 passed in 111 s.
+EXP-015 changed the interface, the teaching content and the server's read endpoints. The analysis pipeline (Stages 0 to 4) is unchanged since EXP-014, so the benchmark and real-clip numbers below are from that cycle and were not re-run.
+
+- **Backend tests (`pytest -q`):** 313 passed in 130 s.
   - Covers the non-circular right- and left-arm kinematics tests, the v5 modules, and every `tests/test_v6_*.py` file: uncertainty, geometry, evaluator, server, API, ball, samples, tracking, robustness, calibration fixes, front- and back-foot landing timing, server review.
+  - `tests/test_v7_learn.py` (18 tests) covers the action guide, the guided ball review, self-checks, the next step, the plan focus source, and wording: every guide and review sentence passes the copilot verifier, reasons fit the clip's own view, and the ICC elbow verdict can never be a checkpoint or a focus (self-checks are keyed by checkpoint, so it cannot be one of those either).
   - Samples are seeded once per test session.
 - **Frontend (`cd web && npm run build`):**
-  - 0 TypeScript errors. Initial JS 301.3 kB raw, 94.9 kB gzip.
-  - Lazy route chunks; the workbench is 42.1 kB gzip.
-  - The 3D viewer is 242.8 kB gzip and lazy. That is over the 220 kB target, because React Three Fiber registers all of three.js.
+  - 0 TypeScript errors. Initial JS 291.8 kB raw, 93.0 kB gzip. CSS 13.1 kB gzip.
+  - Lazy route chunks; the ball page is 45.5 kB gzip.
+  - The 3D viewer is 242.5 kB gzip and lazy. That is over the 220 kB target, because React Three Fiber registers all of three.js.
   - MediaPipe Tasks Vision is 43.4 kB gzip, loaded only in Live camera.
-- **Browser QA** on the production build served by the studio, 20 routes at 1440x900 and 390x844: 0 console errors, 0 failed requests, no horizontal overflow and no field overflow. Figures: `docs/figures/studio_v6_{workbench,home,ball,compare,3d,mobile_workbench}.png`.
+  - Geist Sans and Geist Mono are bundled (no network request for fonts).
+- **Browser QA** on the production build served by the studio, 53 routes at 1440x900 and 390x844:
+  - 0 console errors, no error screens, no horizontal overflow.
+  - A computed-style audit of every visible element outside the video stage: no font weight over 500, no corner over 6 px on a rectangle, no drop shadow, no font other than Geist, no colour outside the neutral scale and the one green.
+  - One filled button per screen on every route except the component gallery.
+  - A scripted first-run flow: Home, one click to a sample review, six steps with N, a "Needs work" mark, "Make this my focus", then Home and the plan showing that focus. 0 errors.
+  - Figures: `docs/figures/studio_v7_{review,home,learn,lesson,plan,3d,compare,mobile}.png`.
+- **Studio v7 in one paragraph:** one "Paper" theme; four places (Home, Balls, Improve, Progress) plus "Analyse a ball"; a guided review of every ball in six steps; Improve with six lessons, 25 drills, one focus and a retest; "Your eye" self-checks stored apart from measurements; every v6 tool still reachable and every v6 URL still resolving.
 - **Honest intervals:**
   - Literature accuracy floors cover 73 metrics, and no constant is fitted to a benchmark.
   - Same-setup comparisons use `sigma_random`. Verdicts come only from `verdict()`.
@@ -431,6 +441,80 @@ Current flagship module: **Cricket Fast-Bowling Analysis Studio v6** (`src/bowli
   - steppers: `07f50f3`;
   - BFC landings: `5566520`;
   - manual frame rate: `a17d97d`;
+  - plus the ledger commit.
+
+### EXP-015 — Studio v7 "Paper": Vercel monochrome theme, four-place navigation, guided ball review and the Improve section (`v10`)
+- **Date:** 2026-11-29
+- **Goal / Hypothesis:** The owner reported that Studio v6 still felt cluttered and hard to find a way around, asked for the Vercel monochrome paper theme used in earlier versions, and asked that the app teach bowlers how to improve. Test whether one theme, four places in the navigation, a guided review of each ball and a section that explains the action make the app easier for a newcomer, without removing any tool or relaxing any guardrail in section 1.2.
+- **Inspection (before any change):** walked v6 as a first-time user at 1440 px and 390 px.
+  - Nine destinations in the navigation, and none says what to do first.
+  - About 40 controls on the ball page at once, with five angle labels on top of the bowler and a capture audit at the top of the inspector.
+  - Sentences led with cohort names and citations.
+  - With no measured focus (the common case, because ranges are wide), Train said "Nothing clearly needs work" and stopped.
+  - Six capture modes with equal weight. Help was a list of 78 metrics.
+- **Modifications:**
+  - **Spec:** `docs/studio_v7_design.md` (principles, the Paper design system, navigation, screens, backend contract, wording, acceptance, and what changed during the build).
+  - **Design system ("Paper", one theme; `web/src/index.css`, `tailwind.config.js`, `ui/tokens.ts`, `ui/*`):**
+    - Geist Sans and Geist Mono, bundled; weights 400, 450 and 500 only. Mono is for stamps, never sentences.
+    - Neutral scale `#fafafa` to `#171717`, and Terminal green `#297a3a` for a good verdict and the bowling arm. Warning, negative and info use ink, with the meaning carried by icon, word and weight.
+    - 6 px radius, hairline rings, no drop shadows, one filled black button per screen.
+    - A `stage` token scope for controls and drawing over video: white, its alpha steps and one green.
+    - The theme picker and the Floodlight, Daylight and Outdoor themes are removed.
+    - New primitives: `Eyebrow`, `PageHeader`, `PageTabs`, `Disclosure`, `Steps`, `Terminal`, `Triangle`. Status pills use short words ("Too uncertain", "No reference") with the meaning in a tooltip. Unused v6 primitives were deleted.
+  - **Shell and navigation (`web/src/app/`):**
+    - A top bar with four places (Home, Balls, Improve, Progress) and an outlined "Analyse a ball" pill. Help and Settings are icons. Squad shows only with two or more bowlers. The left rail is gone.
+    - Phone: a header and a bottom tab bar.
+    - The shell renders one page header and the section tabs for every page. Compare sits under Balls, Bowling load under Progress.
+    - Back uses the browser history when the previous entry belongs to this tab, and the page's parent on a cold link.
+    - A line under the top bar says when the active bowler is the sample bowler.
+    - Every v6 and v5 URL still resolves (`#/train`, `#/deliveries`, `#/d/:id/...`, `#/card/:id`, `#/spell`, `#/new`), and `#/balls` is an alias of `#/library`.
+  - **Backend (`action_guide.py`, `server/routes_v6.py`, `server/store_v6.py`, `metrics_dictionary.py`, `workload_acwr.py`):**
+    - The action guide: six phases and fourteen checkpoints written from the repo's own sources. Each checkpoint has what to look for, common faults, a self-check question, why it matters (the action first, then what the research shows), evidence strength and sources, metric keys and drills. One line figure per phase comes from the side-on reference model.
+    - `GET /api/learn/guide`, `GET /api/deliveries/{id}/review`, `POST /api/deliveries/{id}/review/done`, `GET /api/bowlers/{id}/next-step`.
+    - "Your eye": `PUT` and `DELETE /api/deliveries/{id}/checks/{checkpoint}`. It stores the user's own observation apart from measurements. It is never used for a verdict, and a mark on a sample ball never feeds another bowler's guide.
+    - The review summary has a plain opening with no digits (`summary.lead`), a capture sentence, and the counts by status. A check that was not measured gives a reason that fits the clip's own view and frame rate.
+    - Plan focus gains `source` and `checkpoint_id`. Library cards carry `top_takeaway_title`.
+    - The dictionary marks four older metric keys with `superseded_by` (`front_knee_change_ffc_br_deg`, `release_hand_height_m`, `tempo_stride_duration_ms`, `tempo_braking_to_br_ms`). All are still computed; lists show one row per quantity.
+    - Workload text spells out "the England and Wales Cricket Board (ECB)" on first mention.
+    - No change to Stages 0 to 4, the verdict function or any threshold.
+  - **Screens (`web/src/features/`):**
+    - **Home:** a first-run page (headline, the six moments, how it works, sample balls) and a returning page with the next step (film, review, practise, retest), the latest ball, the focus and this week's bowling.
+    - **Ball page:** the video on an inverted card, a view switch (Video, 3D, Both, Moments), Overlays and Draw buttons with the tools hidden until asked for, a transport with four moment buttons, the timeline, and charts behind a disclosure. The inspector has four tabs: Review, Numbers, Ball flight, Notes.
+    - **Guided review:** "At a glance" (the plain opening, a key to the status pills with counts, the capture sentence), six steps (one per moment), then "What next". Each step seeks the video and lists its checkpoints. The open checkpoint shows its label on the video, one sentence, what to look for, "Your eye", a drill and an "Evidence" disclosure. The URL carries the step and the checkpoint; N and P step through.
+    - **Stage:** a white skeleton with the bowling arm in green, one focus label at a time on a leader line, two-line drawing labels that keep clear of tapped points, a paper-coloured 3D view, and white against green in compare.
+    - **Improve:** the plan (one focus with where it came from, your latest number, why it matters, a drill ladder, a retest date), "Learn the action" (six lessons, each with the reference figure, your own frame, what to look for, common faults, your eye, drills and evidence), and the drill library with a page per drill.
+    - **Balls and Progress:** sessions and all balls with a one-line takeaway per card, the session page, compare, one number at a time on Progress, and Bowling load with a same-day warning and the age band named.
+    - **Analyse a ball:** two choices (upload a clip, record now) and "More ways" (delay mirror, net session, two phones, film guide). With no analysis engine connected, upload and record are shown but not offered, and the filled button opens a sample ball.
+    - **Help, Settings, Squad, report, share:** restyled. The fixed ICC sentence is followed by a plain explanation of why video cannot rule on the elbow.
+  - **Process:** one spec, then three waves of agents. Wave 1: the design system and shell, and the backend. Wave 2: six agents, one per screen group. Wave 3: a code review (0 P0, 5 P1, 27 P2), two first-time-user tests (desktop at 1440 px, phone at 390 px; no P0), three fix rounds, and the integrator's own browser sweeps and flow test.
+- **Results:**
+  - `pytest -q`: 313 passed in 130 s (was 295). The 18 new tests are in `tests/test_v7_learn.py`.
+  - `npm run build`: 0 TypeScript errors. Initial JS 93.0 kB gzip (was 94.9), CSS 13.1 kB gzip, ball page 45.5 kB gzip, 3D chunk 242.5 kB gzip (lazy, unchanged).
+  - Browser QA on the production build, 53 routes at 1440x900 and 390x844: 0 console errors, no error screens, no horizontal overflow.
+  - Computed-style audit of every visible element outside the video stage, on all 53 routes at both sizes: no font weight over 500, no corner over 6 px on a rectangle, no drop shadow, no font other than Geist, no colour outside the neutral scale and the green. One filled button per screen everywhere except the component gallery.
+  - First-run flow, scripted: Home, one click to a sample review, six steps, a "Needs work" mark, "Make this my focus", then Home and the plan showing that focus. 0 errors.
+  - 23 legacy v5 and v6 URLs resolve to their v7 pages.
+  - Ball page controls before any group is opened: 25 tab stops on the page plus 10 in the top bar (v6 showed about 40 controls on the page).
+  - The user's studio on port 8000 runs the new build with the GPU engine connected.
+  - Benchmarks and the real-clip regression were not re-run: no calibration, event, kinematics or uncertainty code changed.
+- **Findings & Decisions:**
+  - The largest usability problem was not the theme. On a single phone clip most checks read "Too uncertain", and v6 gave the user nothing to do with that. v7 says it on the first screen of a review, explains each pill, and then teaches: what to look for at each moment, the user's own eye, one focus and a drill. No verdict rule was loosened to make the app feel more decisive.
+  - "Your eye" is the user's observation and is labelled as such everywhere. It is stored apart and never becomes a measurement, a verdict or a change badge.
+  - One step per moment works better than one per checkpoint: fourteen steps was too long a walk for testers.
+  - The rule of one filled button per screen forced the top-bar pill to be outlined and made each page name its main action.
+  - The sample bowler confused both testers until it was labelled on every page and its balls were tagged wherever a number from them appears.
+  - Known limits:
+    - A "Needs work" mark made on a sample ball does not carry into the plan's source tag, which reads "Your choice".
+    - Share cards and the public share page pick key numbers without the dictionary, so a superseded key can still appear there.
+    - Native checkboxes and radios are 16 px and rely on their labels for the touch target; the week cells on the plan are 42 px wide at 390 px.
+    - The guide has one figure per phase, not one per checkpoint.
+    - The API version string stays `6.0.0`; v7 only adds endpoints.
+  - Not done: "Move to session" (no endpoint), localisation, and any test with club bowlers. The two user tests were run by agents reading the screen as a newcomer would, which is no substitute for real users.
+  - The scientific next step is unchanged from EXP-014: a reference capture with IMU, radar, tape and ideally markers.
+- **Artifacts / Commit:** `docs/studio_v7_design.md`, `docs/walkthrough.md` section 11, `docs/figures/studio_v7_{review,home,learn,lesson,plan,3d,compare,mobile}.png`, `docs/studio_server.md`, `src/bowling_biomech/{action_guide,metrics_dictionary,workload_acwr}.py`, `src/bowling_biomech/server/{routes_v6,store_v6}.py`, `tests/test_v7_learn.py`, `web/**`. Commits:
+  - backend, action guide and review endpoints: `1a4066d`;
+  - backend, review and user-test fixes: `cdbc2ab`;
+  - frontend: `9a0a2d4`;
   - plus the ledger commit.
 
 ---

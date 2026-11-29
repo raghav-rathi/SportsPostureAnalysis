@@ -2,15 +2,22 @@
 
 A local-first studio for analysing cricket fast bowling from phone video. It tracks the bowler in 3D, finds the key moments of the action, measures what the camera can honestly see, and shows every number with its likely range. When a number can't be measured from the clip, it says why and how to film it next time.
 
-> **Project ledger:** [AGENTS.md](AGENTS.md) holds the engineering rules, the scientific guardrails and the experiment ledger (EXP-001 to EXP-014), updated after every experiment, audit and change.
+> **Project ledger:** [AGENTS.md](AGENTS.md) holds the engineering rules, the scientific guardrails and the experiment ledger (EXP-001 to EXP-015), updated after every experiment, audit and change.
 
-![Studio v6 workbench: a real side-on net clip with the tracked skeleton, angle readouts with ranges, transport, timeline and the inspector](docs/figures/studio_v6_workbench.png)
+![Studio v7 ball review: a real side-on net clip, one step of the guided review open beside the video](docs/figures/studio_v7_review.png)
 
-## Studio v6
+## Studio v7 "Paper"
 
-Studio v6 (EXP-014) is a ground-up rebuild. It followed a fresh audit of the science, the server, the UI and real-clip behaviour, plus research into about 120 analysis products and the fast-bowling literature:
+Studio v7 (EXP-015) keeps the v6 analysis and rebuilds how you use it. A first-time walk through v6 found nine places in the navigation, about 40 controls on the ball page and a training page that stopped at "nothing clearly needs work". v7 changes four things:
+
+- **One look.** The Vercel monochrome paper theme: black type on white, Geist Sans and Geist Mono, hairline rings, no shadows. Green means a good verdict or the bowling arm. Nothing else is coloured.
+- **Four places.** Home, Balls, Improve and Progress, with "Analyse a ball" always in the corner. Home says what to do next: film, review, practise, retest.
+- **A guided review of every ball.** Six steps, one per moment of the action. Each step seeks the video, shows the number with its likely range, says in one plain sentence what it means, lists what to look for, and links a drill. Sources sit behind an "Evidence" disclosure. The drawing tools, overlays, 3D view, charts and notes are all still there, grouped.
+- **Improve, the section that teaches.** "Learn the action" explains the fast-bowling action in six lessons, each with a reference figure, your own frame at that moment, what to look for and drills. "Your eye" lets a bowler or coach record what they see on each check; it is kept apart from the measurements and never changes a verdict. One focus, a drill ladder and a retest make the plan.
+
+Design and build contract: [docs/studio_v7_design.md](docs/studio_v7_design.md). The analysis itself is described in:
 - [docs/research_landscape_v6.md](docs/research_landscape_v6.md): the research.
-- [docs/studio_v6_product_spec.md](docs/studio_v6_product_spec.md): the product spec.
+- [docs/studio_v6_product_spec.md](docs/studio_v6_product_spec.md): the v6 product spec, still the contract for everything v7 did not change.
 
 **What you can do**
 - **Film or upload.**
@@ -21,10 +28,13 @@ Studio v6 (EXP-014) is a ground-up rebuild. It followed a fresh audit of the sci
   - Multi-clip upload confirms the frame rate, and a calibration step lets you tap the crease corners.
   - You can scan a long net-session video and pick out each ball.
   - Two phones can be paired.
-- **Read one ball.**
-  - The workbench puts the video and the 3D studio mannequin on one clock, with a transport, a timeline with phase bands, and a guided "check events" step.
+- **Review one ball.**
+  - The ball page puts the video and the 3D view on one clock, with a transport, a timeline with phase bands, and a guided review that walks through the six moments.
   - Drawing tools anchor to joints. A frame-accurate kinogram, notes and voice-over lessons are included.
   - Every metric links to its moment and its dictionary entry.
+- **Learn and practise.**
+  - Six lessons on the action, each with a reference figure, your own frame, what to look for, common faults, and what the research does and does not show.
+  - Record what you see with "Your eye", pick one focus, follow the drill ladder and film a retest.
 - **Ball speed, line and length.**
   - Mark the bounce on a calibrated behind-the-stumps clip.
   - Speed comes from the release (pose) and the bounce (your tap) with a drag correction, and is always shown as a range.
@@ -43,13 +53,21 @@ Studio v6 (EXP-014) is a ground-up rebuild. It followed a fresh audit of the sci
   - No streaks.
 - **Coach a squad.** A bowler grid with weekly status, focus and real changes, plus drill assignment, share links, a printable report, share cards and a 9:16 reel.
 
-| Home | Ball speed from a marked bounce (synthetic sample) |
+| Home on first run | Learn the action |
 |---|---|
-| ![Home](docs/figures/studio_v6_home.png) | ![Ball tab](docs/figures/studio_v6_ball.png) |
+| ![Home](docs/figures/studio_v7_home.png) | ![Learn the action](docs/figures/studio_v7_learn.png) |
 
-| Compare with time-warp | 3D studio mannequin |
+| A lesson | The plan |
 |---|---|
-| ![Compare](docs/figures/studio_v6_compare.png) | ![3D](docs/figures/studio_v6_3d.png) |
+| ![Lesson](docs/figures/studio_v7_lesson.png) | ![Plan](docs/figures/studio_v7_plan.png) |
+
+| 3D view | Compare |
+|---|---|
+| ![3D](docs/figures/studio_v7_3d.png) | ![Compare](docs/figures/studio_v7_compare.png) |
+
+On a phone (Home, a review step, a lesson, the plan):
+
+![Studio v7 on a phone: Home, a review step, a lesson and the plan](docs/figures/studio_v7_mobile.png)
 
 ## How the numbers stay honest
 
@@ -114,14 +132,15 @@ bowling-biomech analyze path/to/clip.mp4 --bowling-arm right --pitch-length 20.1
 | 2 | `stage2_nlf_3d.py`, `stage2_event_spotting.py`, `stage2_ball_flight.py`, `stage2_isb_anatomy.py`, `stage2_dual_sync_fusion.py` | 3D pose (NLF). A tracker using box overlap plus appearance, which selects the bowler from image-space evidence and gates on coverage and size. Event timing with 2D foot contact. Ball analytics by the anchor method. ISB anatomy. Two-phone sync and fusion. |
 | 3 | `stage3_kinematics.py`, `stage3_v5_metrics.py`, `stage3_release_profile.py` | Kinematics: ground-plane feet, pelvis-relative trunk side bend, 3D segment angular velocities. Release profile: arm angle, hand height, release side and extension, knee change, run-up speed, phase durations. |
 | 4 | `stage4_uncertainty.py` | Analytical uncertainty plus literature accuracy floors, `sigma_floor` and `sigma_random`, the same-setup change rule, the focal-length consistency gate and physical clamps. |
-| 5 | `stage5_evaluator.py`, `workload_acwr.py`, `spell_analytics.py`, `metrics_dictionary.py`, `drills_library.py`, `robustness_gates.py` | The verdict function, sourced references, workload rules, within-session drift, the metric dictionary, the drill library, and the plausibility and refusal gates. |
+| 5 | `stage5_evaluator.py`, `workload_acwr.py`, `spell_analytics.py`, `metrics_dictionary.py`, `drills_library.py`, `action_guide.py`, `robustness_gates.py` | The verdict function, sourced references, workload rules, within-session drift, the metric dictionary, the drill library, the action guide (six phases, fourteen checkpoints), and the plausibility and refusal gates. |
 | 6 | `stage6_coach_copilot.py`, `stage6_stroboscopic.py`, `stage6_visualizer.py` | A grounded copilot (numbers only through placeholders, one answer per clause), strobe images and reels. |
 
 - **Server** (`src/bowling_biomech/server/`): FastAPI plus SQLite.
   - A per-install token, host and origin checks, persisted background jobs (202 plus polling), staged uploads, gzip and caching.
   - The v6 API: library, sessions, baseline, events, ball, thumbnails, dictionary, drills, plan, profile, squad, share links, exports, live sessions, voice-overs, recently deleted, radar field log.
+  - The v7 additions: the action guide, the guided ball review, self-checks ("Your eye") and the next step.
 - **GPU worker** (`gpu_worker/worker.py`): keeps NLF loaded, with a size-bounded cache.
-- **Frontend** (`web/`): Vite, React 18, TypeScript, Tailwind on semantic tokens ("Floodlight" dark, "Daylight" and "Outdoor" themes), TanStack Query, three.js and React Three Fiber, d3-scale and d3-shape. MediaPipe Pose Landmarker Lite runs in Live camera only, for framing.
+- **Frontend** (`web/`): Vite, React 18, TypeScript, Tailwind on semantic tokens (one "Paper" theme plus a `stage` scope for controls over video), Geist Sans and Geist Mono, TanStack Query, three.js and React Three Fiber, d3-scale and d3-shape. MediaPipe Pose Landmarker Lite runs in Live camera only, for framing.
 
 ## Verification
 
@@ -133,6 +152,7 @@ bowling-biomech analyze path/to/clip.mp4 --bowling-arm right --pitch-length 20.1
 
 ## Documentation
 
+- [docs/studio_v7_design.md](docs/studio_v7_design.md): design and build spec for v7 (theme, navigation, screens, the Improve section, backend additions).
 - [docs/studio_v6_product_spec.md](docs/studio_v6_product_spec.md): product and engineering spec for v6.
 - [docs/research_landscape_v6.md](docs/research_landscape_v6.md): consolidated research, feature matrix, real-video findings, sources.
 - [docs/studio_server.md](docs/studio_server.md): running the studio server.

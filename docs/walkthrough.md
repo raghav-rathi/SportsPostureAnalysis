@@ -179,3 +179,28 @@ Real-clip angle intervals are wide once the literature floors are in (a trunk le
 ![SportsPostureAnalysis Studio v6 home](figures/studio_v6_home.png)
 ![SportsPostureAnalysis Studio v6 compare](figures/studio_v6_compare.png)
 ![SportsPostureAnalysis Studio v6 3D view](figures/studio_v6_3d.png)
+
+---
+
+## 11. Phase 7: Studio v7 "Paper", a simpler way through the same analysis (`v10`, `EXP-015`)
+
+Started from the owner's report that v6 still felt cluttered and hard to find a way around, with two requests: bring back the Vercel monochrome paper theme, and teach bowlers how to improve. The analysis is unchanged. This pass rebuilt how a person uses it.
+
+1. **Inspection first.** A first-time walk through v6 at 1440 px and 390 px found nine places in the navigation, about 40 controls on the ball page, sentences that led with cohort names, six capture modes of equal weight, and a training page that stopped at "nothing clearly needs work". The findings and the plan are in `docs/studio_v7_design.md`.
+2. **One theme.** Geist Sans and Geist Mono, a neutral scale from `#fafafa` to `#171717`, one green for a good verdict and the bowling arm, 6 px corners, hairline rings and no shadows. Controls and drawings over video use a separate `stage` scope (white and one green). The three v6 themes and the theme picker are gone.
+3. **Four places.** Home, Balls, Improve and Progress in a top bar, with "Analyse a ball" in the corner. Compare sits under Balls and Bowling load under Progress. Home says what to do next: film, review, practise, retest.
+4. **A guided review of every ball.** Six steps, one per moment. Each step seeks the video, shows the number with its likely range, says what it means in one sentence, lists what to look for and links a drill. When the clip cannot settle a check, the step leads with what to look for and asks for the viewer's own eye.
+5. **Improve.** "Learn the action" is six lessons built from a new action guide (six phases, fourteen checkpoints, each with what to look for, common faults, why it matters and how strong the evidence is). The plan holds one focus, a drill ladder and a retest. "Your eye" records what a bowler or coach sees on each check, kept apart from the measurements.
+6. **One way in to capture.** Upload a clip or record now; the delay mirror, net session and two phones sit under "More ways". With no analysis engine connected, the page says so in one sentence and offers a sample ball.
+7. **Verification:**
+   - pytest 313 passed.
+   - Production build with 0 TypeScript errors; initial JS 93.0 kB gzip.
+   - Browser QA on the production build, 53 routes at 1440 px and 390 px: no console errors, no overflow, and a computed-style audit that found no weight over 500, no corner over 6 px, no drop shadow, no font other than Geist and no colour outside the neutral scale and the green.
+   - A code review (no P0, five P1, all fixed) and two first-time-user tests (desktop and phone), each followed by a fix round.
+
+Most checks on a single phone clip still read "Too uncertain", because the literature accuracy floors make the ranges wide. v7 says so on the first screen of a review and gives the bowler something to do anyway: look at the moment, mark what they see, pick one thing and practise it.
+
+![SportsPostureAnalysis Studio v7 ball review](figures/studio_v7_review.png)
+![SportsPostureAnalysis Studio v7 home](figures/studio_v7_home.png)
+![SportsPostureAnalysis Studio v7 lesson](figures/studio_v7_lesson.png)
+![SportsPostureAnalysis Studio v7 on a phone](figures/studio_v7_mobile.png)
