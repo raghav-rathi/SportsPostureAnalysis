@@ -69,12 +69,12 @@ export function LayerList({ layers, setLayers, unavailable, show3d }: Props) {
   );
 }
 
-/** Quick chips plus the full list in a popover. */
+/** Quick chips plus the full list in a popover. The stage is dark in every theme, so the chips keep the Floodlight palette. */
 export function LayerChips(props: Props) {
   const { layers, setLayers } = props;
   const trailsOn = layers.trails.wrist || layers.trails.head || layers.trails.com;
   return (
-    <div data-stage-reserve className="pointer-events-auto flex items-center gap-1.5" role="group" aria-label="Overlays">
+    <div data-stage-reserve data-theme="floodlight" className="pointer-events-auto flex items-center gap-1.5" role="group" aria-label="Overlays">
       <button type="button" aria-pressed={layers.skeleton} className={chip(layers.skeleton)} onClick={() => setLayers((p) => ({ ...p, skeleton: !p.skeleton }))}>
         Skeleton
       </button>
