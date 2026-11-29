@@ -23,6 +23,10 @@ Fixes EXP-007:
   - FFCFix (2026-11-29): front-foot touchdown is read from the lowest point of a rigid foot built from the ankle
         and toe joints (`foot_sole_height`), not from the ankle joint, so a heel-first landing is timed at the
         heel strike instead of when the foot has rolled flat.
+  - BFCFix (2026-11-29): back-foot touchdowns are grouped into landings (a new landing needs the foot back in
+        swing, at least FOOT_SWING_RISE_M above the ground, in between). The 192 ms stride prior only chooses
+        between landings, and BFC is the first touchdown of the chosen landing: a planted foot whose ankle bobs
+        back over the 3.5 cm gate no longer moves BFC to the re-contact nearest the prior.
 """
 
 from __future__ import annotations
@@ -279,6 +283,9 @@ FOOT_ANKLE_HEIGHT_PER_L = 0.5
 FOOT_HEEL_BACK_PER_L = 0.5
 # Foot pitch changes smaller than this many noise SDs are treated as keypoint noise and ignored (soft threshold).
 FOOT_PITCH_NOISE_SDS = 2.0
+# A foot at least this high above the ground is in the air (swing), not planted. A back-foot touchdown must come
+# down from this height, and two touchdowns belong to different landings only if the foot was this high between.
+FOOT_SWING_RISE_M = 0.065
 
 
 def foot_sole_height(ankle: np.ndarray, toe: np.ndarray, flat_lo: int, flat_hi: int) -> np.ndarray:
@@ -770,9 +777,9 @@ def detect_delivery_events(
     bfc_candidates = []
     for t in range(bfc_min, min(bfc_max, n - 1)):
         if r_y[t] > r_thresh >= r_y[t + 1]:
-            # Require genuine aerial descent (peak >= 6.5 cm above ground within 160 ms prior) so ground-level noise doesn't trigger BFC
+            # Require genuine aerial descent (foot in swing within 160 ms prior) so ground-level noise can't trigger BFC
             pre_lo = max(0, t - max(2, int(round(0.16 * fps))))
-            if float(np.max(r_y[pre_lo : t + 1])) < r_ground + 0.065:
+            if float(np.max(r_y[pre_lo : t + 1])) < r_ground + FOOT_SWING_RISE_M:
                 continue
             c_hi = _linear_zero_crossing(r_y - r_thresh, t)
             c_td = None
@@ -793,8 +800,19 @@ def detect_delivery_events(
         else None
     )
     if bfc_candidates:
+        # BFC is the first frame the back foot touches the ground. A planted foot whose ankle bobs back over the 3.5 cm
+        # gate (heel lift, roll, keypoint noise) makes later touchdowns of the same landing; only a return to swing
+        # height starts a new landing. The stride prior chooses between landings, and BFC is the landing's first
+        # touchdown.
+        landings: List[List[float]] = [[bfc_candidates[0]]]
+        for c_td in bfc_candidates[1:]:
+            a, b = int(math.ceil(landings[-1][-1])), int(math.floor(c_td))
+            if b > a and float(np.max(r_y[a : b + 1])) >= r_ground + FOOT_SWING_RISE_M:
+                landings.append([c_td])
+            else:
+                landings[-1].append(c_td)
         target_bfc = ffc_ff - stride_prior_s * fps
-        bfc_ff = min(bfc_candidates, key=lambda c: abs(c - target_bfc))
+        bfc_ff = min((landing[0] for landing in landings), key=lambda c: abs(c - target_bfc))
         bfc_conf = 0.85 if r_ank_vis_ratio >= 0.40 else 0.28
         bfc_method = "rear_foot_ground_touchdown"
         bfc_unc_ms = math.hypot(10.5, 700.0 / max(fps, 1.0))
