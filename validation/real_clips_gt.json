@@ -240,7 +240,9 @@
     1080
    ],
    "container_fps": "30000/1001",
-   "view": "behind bowler (end-on broadcast), elevated telephoto",
+   "view": "front-on (the bowler runs towards the camera), elevated broadcast telephoto",
+   "view_previous": "behind bowler (end-on broadcast), elevated telephoto",
+   "view_note": "Corrected 2026-11-29 (BFCCheck): the bowler faces the camera through the delivery stride. The clip id keeps 'behind' because it is the cache key.",
    "kind": "delivery",
    "true_bowling_arm": "right",
    "true_capture_fps": 200,
@@ -249,14 +251,18 @@
    "capfps_override": 200.0,
    "gt_events": {
     "bfc": {
-     "frame": 106,
+     "frame": 79,
      "tol_frames": 8.0,
-     "gt_uncertainty_frames": 6
+     "gt_uncertainty_frames": 6,
+     "bfc_frame_previous": 106,
+     "bfc_note": "Corrected 2026-11-29 (BFCCheck). The bowler faces the camera (front-on telephoto); the back (right) foot lands after the bound. First sole-to-ground contact measured at full resolution: lowest dark row (gray < 50, black sole merged with its own shadow, 3x3 opening) in a fixed box around the landing foot (x 1120-1200, y 680-745); the row falls 701 -> 730 over frames 70-78, reaches 735 at frame 79 and rests at 736 from frame 80; contact = first frame within 1 px of the resting row. Confirmed on 3x crops: sole separated from its shadow up to frame 77, meeting it at 78-79. At the previous label (frame 106, marked by eye on 230 px tiles) the back foot has been planted for 27 frames and the front foot is already swinging forward."
     },
     "ffc": {
-     "frame": 130,
+     "frame": 120,
      "tol_frames": 8.0,
-     "gt_uncertainty_frames": 6
+     "gt_uncertainty_frames": 6,
+     "ffc_frame_previous": 130,
+     "ffc_note": "Corrected 2026-11-29 (BFCCheck). First heel-to-ground contact measured at full resolution: the front foot lands heel first with the black sole facing the camera; lowest dark row (gray < 50, sole merged with its shadow) in a fixed box around the landing foot (x 1150-1200, y 720-810) falls 772 -> 784 over frames 116-119, reaches 791 at frame 120 and stays at 791-792 to frame 123 while the foot rolls flat (toe at 796 from frame 124). Confirmed on 3x crops. At the previous label (frame 130, marked by eye on 230 px tiles) the foot is already flat and has been on the ground for 10 frames."
     },
     "br": {
      "frame": 158,
@@ -465,14 +471,18 @@
    "capfps_override": 90.0,
    "gt_events": {
     "bfc": {
-     "frame": 127,
+     "frame": 118,
      "tol_frames": 3.6,
-     "gt_uncertainty_frames": 1
+     "gt_uncertainty_frames": 1,
+     "bfc_frame_previous": 127,
+     "bfc_note": "Corrected 2026-11-29 (BFCCheck). First toe-to-ground contact measured at full resolution: lowest white-shoe row (neutral pixels, mean > 165, 3x3 opening) in a fixed box around the landing back foot (x 1005-1110, y 790-880) falls 5-6 px per frame to row 851 at frame 118 and stops there (849-857 afterwards while the foot rolls flat); on 3.5x crops the toe tip reaches its resting row (about 862) at frame 118 and stays there. At the previous label (frame 127, marked by eye on 230 px tiles) the foot has been planted for 9 frames."
     },
     "ffc": {
-     "frame": 143,
+     "frame": 139,
      "tol_frames": 3.6,
-     "gt_uncertainty_frames": 1
+     "gt_uncertainty_frames": 1,
+     "ffc_frame_previous": 143,
+     "ffc_note": "Corrected 2026-11-29 (BFCCheck). First heel-to-ground contact measured at full resolution: the front foot lands heel first with its green sole facing the camera; lowest green-sole row (g > r+12 and g > b+12, 3x3 opening) in a fixed box around the landing foot (x 990-1100, y 800-935) is 875 at frame 137, 885 at 138 and 887 (resting row) at 139; frame 140 is a duplicate of 139. Contact = first frame within 1 px of the resting row. Confirmed on 2.5x crops. At the previous label (frame 143, marked by eye on 230 px tiles) the foot is already flat."
     },
     "br": {
      "frame": 151,
@@ -733,14 +743,18 @@
    "capfps_override": 240.0,
    "gt_events": {
     "bfc": {
-     "frame": 136,
+     "frame": 55,
      "tol_frames": 9.6,
-     "gt_uncertainty_frames": 5
+     "gt_uncertainty_frames": 5,
+     "bfc_frame_previous": 136,
+     "bfc_note": "Corrected 2026-11-29 (BFCCheck). Handheld pan, so no fixed-box background difference; measured on full-resolution crops. The right (back, far-side) foot lands at the start of a single long stance that lasts until the front foot lands (about frame 141); the left foot swings from behind through to the front-foot landing with no touchdown in between. The back foot is clearly above its shadow at frames 47-50, the heel meets the shadow at 52-55 and the foot is planted from about 55 (range 50-60). At the previous label (frame 136, marked by eye on 230 px tiles) the back foot has been planted for about 80 frames and the front foot is in the air, heel above its shadow."
     },
     "ffc": {
-     "frame": 160,
+     "frame": 141,
      "tol_frames": 9.6,
-     "gt_uncertainty_frames": 5
+     "gt_uncertainty_frames": 5,
+     "ffc_frame_previous": 160,
+     "ffc_note": "Corrected 2026-11-29 (BFCCheck). Handheld pan; measured on full-resolution crops (up to 4x). The left (front) foot comes down heel first with the toes up; the heel reaches the ground at about frame 141 (range 138-145) and the whole sole is flat by frame 147. At the previous label (frame 160, marked by eye on 230 px tiles) the front foot has been flat on the ground for more than 13 frames and the back foot is already lifting."
     },
     "br": {
      "frame": 191,
@@ -1256,9 +1270,11 @@
    "capfps_override": null,
    "gt_events": {
     "bfc": {
-     "frame": 87,
+     "frame": 83,
      "tol_frames": 1.2,
-     "gt_uncertainty_frames": 1
+     "gt_uncertainty_frames": 1,
+     "bfc_frame_previous": 87,
+     "bfc_note": "Corrected 2026-11-29 (BFCCheck). The bottom of the shoe is hidden behind the burned-in watermark (rows >= 326), so contact was read from the heel and ankle on full-resolution crops (3.5x): both feet are airborne at frame 81, the landing back foot is still descending at 82, its heel reaches the top of the watermark band at 83, and shoe and ankle are stationary from 84 (stumps fixed, no pan in 82-86). At the previous label (frame 87, marked by eye on 230 px tiles) the back foot has been planted for 3-4 frames and the front knee is already lifting."
     },
     "ffc": {
      "frame": 92,
@@ -1347,9 +1363,11 @@
    "capfps_override": 500.0,
    "gt_events": {
     "bfc": {
-     "frame": 200,
+     "frame": 239,
      "tol_frames": 20.0,
-     "gt_uncertainty_frames": 8
+     "gt_uncertainty_frames": 8,
+     "bfc_frame_previous": 200,
+     "bfc_note": "Corrected 2026-11-29 (BFCCheck). Broadcast camera pans and zooms slightly, so no fixed-box background difference; measured on full-resolution crops (up to 2.2x) of the right (back) foot. The sole is clearly separated from its own shadow from frame 126 through 236, closes on it at 238 and is on the ground from 239-240 (estimate 239, +-3). At the previous label (frame 200, marked by eye on 230 px tiles) the foot is still well above its shadow."
     },
     "ffc": {
      "frame": 266,
@@ -1671,14 +1689,18 @@
    "capfps_override": 120.0,
    "gt_events": {
     "bfc": {
-     "frame": 88,
+     "frame": 93,
      "tol_frames": 4.8,
-     "gt_uncertainty_frames": 1
+     "gt_uncertainty_frames": 1,
+     "bfc_frame_previous": 88,
+     "bfc_note": "Corrected 2026-11-29 (BFCCheck). This clip repeats each image for 4 container frames (new images at 73, 77, 81, 85, 89, 93, ...), so contact can only be placed at the first frame of an image. On full-resolution crops (3x and 6x) the left (back) foot is above its shadow at image 85 and still about 4 px above it at image 89 (frames 89-92); at image 93 the sole sits on its shadow. First frame touching = 93. The previous label (frame 88, marked by eye on 230 px tiles) shows the 85-88 image, with the foot clearly airborne."
     },
     "ffc": {
-     "frame": 112,
+     "frame": 117,
      "tol_frames": 4.8,
-     "gt_uncertainty_frames": 1
+     "gt_uncertainty_frames": 1,
+     "ffc_frame_previous": 112,
+     "ffc_note": "Corrected 2026-11-29 (BFCCheck). This clip repeats each image for 4 container frames (new images at ..., 109, 113, 117, 121), so contact can only be placed at the first frame of an image. On full-resolution crops (3.5x) the right (front) heel is about 9 px above its shadow at image 113 (frames 113-116) and the sole is flat on the ground at image 117. First frame touching = 117. The previous label (frame 112, marked by eye on 230 px tiles) shows the 109-112 image, with the foot in the air."
     },
     "br": {
      "frame": 127,
