@@ -138,3 +138,44 @@ Built from a 30-product competitive teardown (`docs/research_app_landscape_v5.md
 ![SportsPostureAnalysis Studio v5 — Dual-Phone 4-Lane Kinematic Sequence](figures/studio_v5_dual_sequence.png)
 ![SportsPostureAnalysis Studio v5 — Compare & Noise-Gated Deltas](figures/studio_v5_compare.png)
 ![SportsPostureAnalysis Studio v5 — Release Bullseye & Spell Drift](figures/studio_v5_spell_workload.png)
+
+---
+
+## 10. Phase 6: Studio v6, multi-agent re-audit and ground-up rebuild (`v9`, `EXP-014`)
+
+Started from the report that Studio v5 was "still not good". Ten audit and research agents covered the science, the server, the UI, real video and the app landscape (`docs/research_landscape_v6.md`). The findings became a product spec (`docs/studio_v6_product_spec.md`), and about 30 agents rebuilt the backend and the frontend in waves.
+
+1. **Science:**
+   - Literature accuracy floors replace the benchmark-fitted constants. Same-setup comparisons use only the random part of the error.
+   - Kinematic-sequence lags are withheld; only the order is called, and only when the peak intervals separate.
+   - New release-profile metrics, plus a 78-entry metric dictionary and a 25-drill library.
+   - Ball analytics by the anchor method.
+   - An independent, non-circular benchmark.
+2. **Pipeline robustness:**
+   - Tracking that stays on the bowler (16 of 16 delivery clips).
+   - Slow motion detected from content, with an fps prompt.
+   - Any-colour stump calibration, plausibility gates, and refusals that name the cause.
+   - A real-clip regression harness with full-resolution event labels for 20 public clips.
+3. **Server:**
+   - Persisted jobs and staged uploads, token plus host and origin checks.
+   - About 25 v6 endpoints, including share links and squad views.
+   - A redeployed GPU worker.
+4. **Frontend** on the Floodlight design system (dark, Daylight, Outdoor):
+   - The workbench, with frame-locked skeleton, angle chips with ranges, drawings, guided event review, a 3D studio mannequin and charts.
+   - Compare with time-warp, progress, train, workload, squad and capture (live framing, delay mode, hands-free capture, upload with calibration, net session, two phones).
+   - Reports, read-only share links, settings, and a help section with the honesty page.
+5. **Verification:**
+   - pytest 295 passed.
+   - Synthetic coverage 99.9% over 3,051 evaluations.
+   - Independent benchmark coverage 93.2% to 100% per metric.
+   - Production build with 0 TypeScript errors.
+   - Browser QA on 20 routes at 1440 and 390 px.
+   - Two code-review rounds, with all P0 and P1 items fixed.
+   - Real-clip events within tolerance against the re-measured labels, default run, 15 analysed clips: back-foot landing 9, front-foot landing 14, release 13.
+
+Real-clip angle intervals are wide once the literature floors are in (a trunk lean of 10° reads "likely -37 to 57°"). That is the honest state of single-phone markerless measurement. The value is in timing, video tools, same-setup comparison, ball analytics on calibrated static clips, and workload.
+
+![SportsPostureAnalysis Studio v6 workbench](figures/studio_v6_workbench.png)
+![SportsPostureAnalysis Studio v6 home](figures/studio_v6_home.png)
+![SportsPostureAnalysis Studio v6 compare](figures/studio_v6_compare.png)
+![SportsPostureAnalysis Studio v6 3D view](figures/studio_v6_3d.png)

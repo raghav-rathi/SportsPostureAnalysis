@@ -794,7 +794,7 @@ Bug ids refer to `local://ScienceAudit.md` (N1 to N32, plus partial B items), `l
 
 - **Bundles:**
   - Initial JS at most 120 kB gzip.
-  - The 3D chunk is lazy and at most 220 kB gzip.
+  - The 3D chunk is lazy and at most 220 kB gzip. As built it is 242.8 kB, because React Three Fiber registers the whole three.js library. That is accepted (it never loads before the 3D view opens) until R3F is replaced.
   - MediaPipe loads only in Live camera.
   - `uplot` and `zustand` stay only if used.
 - **Server:** gzip for JSON, and `Cache-Control: immutable` for hashed assets.

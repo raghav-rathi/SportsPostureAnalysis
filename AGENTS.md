@@ -36,48 +36,65 @@
 
 ## 2. Repository Architecture (`SportsPostureAnalysis`)
 
-Current flagship module: **Phase 0–2 Cricket Fast-Bowling Biomechanics Engine & Interactive Coaching Studio** (`src/bowling_biomech/` + `web/`, fast & fast-medium pace bowlers, left & right arm; spin bowling deferred to future discipline expansion).
+Current flagship module: **Cricket Fast-Bowling Analysis Studio v6** (`src/bowling_biomech/` + `web/`, fast and fast-medium pace bowlers, left and right arm; spin bowling deferred). Build contract: `docs/studio_v6_product_spec.md`. Research: `docs/research_landscape_v6.md`.
 
 | Component | Path | Responsibility |
 |---|---|---|
-| Shared Constants | `src/bowling_biomech/constants.py` | Canonical `SMPL24_JOINTS`, `JOINT_IDX`, `LR_JOINT_PAIRS`, MCC Laws 6/7/8 geometry (`0.0960 m` stump half-spacing), Felton (2019) timing priors (`192/108 ms`) |
-| Data Contracts | `src/bowling_biomech/schemas.py` | Strict Pydantic v2 contracts (`VideoAudit`, `PitchCalibration`, `DeliveryEvents`, `MetricEstimate`, `CohortComparison`, `WorkloadGuidance`, `CorrectiveDrill`, `CoachingStory` `coaching_story/1`, `DeliveryCardSummary`, `CompareStory`, plus v5 `KinematicSequenceAnalysis`, `COMBrakingAnalysis`, `HeadStabilityAnalysis`, `LeadArmAnalysis`, `CreaseReleaseTunnelAnalysis`, `TempoRhythmAnalysis`, retired composite pillars) |
-| Stage 0 | `src/bowling_biomech/stage0_audit.py`, `stage0_net_clipper.py` | Timebase integrity (`analyze_frame_cadence` + regular pulldown deduplication + freeze/cut detection), bowler-ROI blur (`measure_bowler_roi_blur`), 4-DOF KLT+RANSAC pan/tilt/zoom motion detector, and ~6 fps multi-ball net-session auto-clipper |
-| Stage 1 | `src/bowling_biomech/stage1_pitch_calibration.py`, `stage1_pan_tracker.py` | Pre-NLF MCC Laws 6/7/8 PnP (`SOLVEPNP_IPPE`, larger-side `K`), zero-annotation Law 8 `auto_detect_two_wickets`, 1-frame MCC PnP + bowler-masked KLT/RANSAC 3-DOF SO(3) camera rotation pan tracker (`median_residual_px <= 2.5 px`, fixed `C_0 = -R_t^T t_t`), standing-background / de-leaned gravity self-cal |
-| Stage 2A & Anatomy | `src/bowling_biomech/stage2_nlf_3d.py`, `stage2_isb_anatomy.py`, `stage2_dual_sync_fusion.py`, `stage2_ball_release.py` | Streaming multi-person 3D SMPL-24 + `bml_movi_87` 87-marker ISB rigid-body Pelvis/Thorax/Foot anatomy (3D invariant `R_pelvis^T @ R_thorax`, correlated-depth `N_eff` guardrail), `+Y_world` 1000 Hz spline FFT NCC dual-phone sync + anisotropic ray-precision 3D fusion (PSD matrix-sqrt cross-covariance + collinearity gate + `unc_scale_a/b`), and calibrated side-on asymmetric wrist-ROI ballistic release speed estimator |
-| Stage 2B | `src/bowling_biomech/stage2_event_spotting.py` | True Winter (2009) dual-pass Butterworth (`C=1.2465`), strict overhead/slingy/25fps-bracketed BR sanity gates (`is_complete_delivery`), Felton (2019) priors, continuous-landing FFC/BFC touchdown refinement, `_boundary_clamped` confidence drops |
-| Stage 3 & v5 Biomechanics | `src/bowling_biomech/stage3_kinematics.py`, `stage3_v5_metrics.py`, `archetypes.py`, `workload_acwr.py`, `spell_analytics.py` | Canonical Pitch World Frame, Z–X Cardan trunk inclination, Rician knee debiasing, Savitzky-Golay `~50 ms` arm omega, Portus (2001/2004) alignment/SCR, PLUS v5 Proximal-to-Distal Kinematic Sequence (`pelvis→thorax→arm→wrist`), 14-segment de Leva (1996) COM & Braking Impulse, Head Stability, Lead-Arm Pull-Down, Crease Corridor & 3D Release Tunnel, Tempo Fingerprint, 4 Peer-Reviewed 3D Reference Archetypes, Coupled/Uncoupled/EWMA ACWR + ECB/CA Engine, and Measurement-Debiased Spell Drift |
-| Stage 4 | `src/bowling_biomech/stage4_uncertainty.py` | 4-source analytical Jacobian uncertainty (orthogonal `sigma_epistemic` + `sigma_projective`, contact-kink `sigma_temporal`, FD `sigma_calibration`, `sigma_scale`), GPU ensemble `repeatability_interval` with systematic floor, incomplete/timebase/translation/crop/`<90 fps` gating, permanent ICC `REFUSED` |
-| Stage 5 | `src/bowling_biomech/stage5_evaluator.py` | Retired 0–100 composites (`score=None`), definition-matched primary-source Cohort Comparisons, ECB (2024) / Cricket Australia (2026) Workload Guidance, strict non-straddling printed-interval cues (`inconclusive_observations`), evidence-grounded `build_corrective_drills`, deterministic plain-English `build_coaching_story` / `build_compare_story`, Pillar 3 repeatability |
-| Stage 6 | `src/bowling_biomech/stage6_visualizer.py`, `stage6_stroboscopic.py`, `stage6_coach_llm.py`, `stage6_coach_copilot.py` | Sequential `source_frame_indices` 2×2 keyframe strips, view-adaptive pan-stabilized Stroboscopic Chronophotography (`panoramic_composite` & `coronal_sequence_strip`), 6-panel dashboards, H.264 freeze video & 1-click `1080×1920` 9:16 Truthful Breakdown Reel, strictly JSON-grounded Markdown reports, and deterministic numeric-verifier Coach Copilot (`verify_coach_response` + drill Q&A) |
-| Coaching Studio v5 & GPU Worker | `src/bowling_biomech/server/{app,db,recompute,video_proxy}.py`, `src/bowling_biomech/gpu_worker/worker.py`, `web/src/` | Local-first FastAPI Studio + WAL SQLite store, dual real-video seeding (`uiZN5FHWjJk.mp4` Dale Steyn + `ZpBNq8cIRoY.mp4` Indoor 120fps) + Dual-Phone 240fps fused showcase + 4-ball spell + 28-day workload logs, Warm Remote RTX 4090 GPU Worker, and "Paper Instrument" **Studio v5** (`Command Center Home`, `Interactive Delivery Workbench` with default-visible sculpted 3D Pitch Mannequin + 10-tool Telestration + JogWheel + 4-Lane Kinematic Sequence Waterfall + Strobe + 7 Deep Cards, `Compare & Ghost Studio` [Side/Blend/Dual 3D/Mirror/Archetypes], `Spell, Release Bullseye & ACWR Workload Hub`, `Practice Drill Lab`, `4-Mode Live Camera & Upload Studio`) |
-| Orchestration | `src/bowling_biomech/pipeline.py`, `cli.py` | Calibration-before-NLF single-view & dual-view pipelines and Typer CLI (`bowling-biomech analyze | serve-studio | serve-gpu-worker`) |
-| Metrology & Tests | `src/bowling_biomech/synthetic_ground_truth.py`, `validation/`, `tests/` | Continuous non-teleporting Z–X Cardan synthetic generator, all-22 canonical + all-v5 non-circular AR(1) benchmarks, 36-test pytest suite (`test_core_biomechanics.py` + `test_phase2_studio.py` + `test_v5_biomechanics.py`) + 4 cached real-clip fixtures (`tests/fixtures/*.npz`) |
-| Research & Reports | `docs/research_report.md`, `docs/research_app_landscape_v5.md`, `docs/research_biomechanics_v5.md`, `docs/walkthrough.md`, `docs/figures/`, `docs/results/` | Primary-source biomechanics report, 30-app cross-sport competitive teardown & Studio v5 UX architecture, 11-module v5 biomechanics/physics specification, walkthrough, verified `v4`–`v8` (`studio_v5_*`) visuals & JSON results |
-| Audit Diagnostics (EXP-007) | `validation/audit_synthetic_diagnostics.py`, `validation/audit_real_clip_diagnostics.py`, `validation/audit_nlf_self_consistency.py`, `docs/independent_audit_and_improvements.md` | Per-metric benchmark scoring and stress cases (`S1–S9`), repeated-frame and release checks on finished runs, pose-model consistency checks, and the `EXP-007` audit report |
+| Shared constants | `src/bowling_biomech/constants.py` | SMPL-24 joint tables, MCC Laws 6/7/8 geometry, sourced workload rule tables (ECB Fast Bowling Regulations 2025, ECB Recreational Cricket Safety Guidelines, CA Junior Pace Bowling Guidelines 2026), Felton et al. 2018/2019 phase references, event priors labelled as our own choice |
+| Data contracts | `src/bowling_biomech/schemas.py` | Pydantic v2 contracts, fact sheet schema `3.0.0` (additive): `MetricEstimate` with `verdict`, `phase`, `plain_label`, `moment_frame`, `joints`, `interval_basis`, `sigma_floor`, `sigma_random`, `bound`/`bound_value`; `ReferenceBand`, `MetricVerdict`, `CaptureCheck`, `BallAnalysis`; validator that a reported metric has a finite interval containing its value |
+| Stage 0 | `stage0_audit.py`, `stage0_net_clipper.py` | Per-frame timestamps and variable-frame-rate detection, irregular repeated-frame removal, slow motion inferred from content (`infer_capture_fps`) with `fps_status`, rotation metadata, bowler-ROI sharpness, camera motion, net-session clipping |
+| Stage 1 | `stage1_pitch_calibration.py`, `stage1_pan_tracker.py` | Two-wicket and MCC-landmark calibration with focal-length sigma and refined FOV search, junior pitch lengths, any-colour stump-triplet and crease-line detection, stride-axis sign fix; rotation-only pan check over all tracked points plus a parallax test, streamed frames |
+| Stage 2 | `stage2_nlf_3d.py`, `stage2_event_spotting.py`, `stage2_ball_flight.py`, `stage2_ball_release.py`, `stage2_isb_anatomy.py`, `stage2_dual_sync_fusion.py` | NLF 3D pose; box-overlap plus appearance tracker with fragment stitching, image-space bowler selection, coverage and size gates, hard anchor, left/right swap fix; event timing with 2D foot contact and tempo-adaptive windows, release timing sigma from the release-angle spread; ball analytics by the anchor method (release from pose, bounce from the user's tap, drag-corrected speed, no trajectory fit through the projection) plus a classical candidate suggester; ISB anatomy with marker-difference error propagation; two-phone sync gate and pessimistic flag merging |
+| Stage 3 | `stage3_kinematics.py`, `stage3_v5_metrics.py`, `stage3_release_profile.py`, `robustness_gates.py` | Ground-plane feet, pelvis-relative trunk side bend, 3D segment angular velocities, stature estimate with its sigma, v5 modules, v6 metrics (arm angle at release, hand height, release side and extension, knee change, run-up speed, phase durations); plausibility, fps, stature and physical-bound gates, cause-specific refusals, capture check |
+| Stage 4 | `stage4_uncertainty.py` | Analytical propagation plus literature accuracy floors for 73 metrics (no benchmark-fitted constants), `sigma_floor` and `sigma_random`, `change_interval(a, b, same_setup)`, focal-length consistency gate, grades that follow sigma, physical clamps, permanent ICC `REFUSED` |
+| Stage 5 | `stage5_evaluator.py`, `workload_acwr.py`, `spell_analytics.py`, `metrics_dictionary.py`, `drills_library.py`, `archetypes.py` | One verdict function (`no_reference`, `uncertain`, band status), sourced and definition-matched references, interval-aware action type and sequence order, workload rules per age band with under-bowling, rest days, growth spurt and pain stop, within-session random-effects drift, 78-entry metric dictionary, 25-drill library, illustrative reference models |
+| Stage 6 | `stage6_coach_copilot.py`, `stage6_stroboscopic.py`, `stage6_visualizer.py`, `stage6_coach_llm.py` | Grounded copilot (one answer per clause, numbers only through placeholders, medical and ICC refusals), strobe images, reels, reports |
+| Studio server | `src/bowling_biomech/server/` (`app.py`, `db.py`, `recompute.py`, `video_proxy.py`, `jobs.py`, `uploads.py`, `security.py`, `errors.py`, `routes_v6.py`, `store_v6.py`, `thumbnails.py`) | Local-first FastAPI plus SQLite: per-install token, host and origin checks, persisted 202 jobs, staged uploads with early size checks, safe upserts so notes survive recompute, read-only idempotent sample seeding, gzip and immutable asset caching, the v6 API (library, sessions, baseline, events, ball, thumbnails, dictionary, drills, plan, profile, squad, share links, exports, live sessions, voice-overs, recently deleted, radar field log, confirm-fps) |
+| GPU worker | `src/bowling_biomech/gpu_worker/worker.py` | Background model load (503 until warm), inference in a thread behind one lock, JSON errors, code-versioned bounded cache, frame-list contract with the studio, anchor frame |
+| Frontend | `web/src/` (`app/`, `ui/`, `lib/`, `features/{home,library,session,workbench,three,compare,progress,train,workload,squad,capture,report,settings,help}`) | Studio v6 "Floodlight" design system (dark default, Daylight and Outdoor themes on semantic tokens), honesty primitives (`MetricValue`, `IntervalBar`, `StatusBadge`, `Refusal`, `ChangeBadge`), hash router with real links, TanStack Query data layer, scoped keymap, one-clock playback, workbench (video plus overlays and joint-anchored drawings, 3D studio mannequin, inspector, charts, kinogram, ball tab, notes and voice-over), compare with time-warp, progress, train, workload, squad, capture (film guide, live camera with MediaPipe framing, delay mode, hands-free capture, upload with calibration and fps confirmation, net session, two phones), reports, settings, help |
+| Orchestration | `src/bowling_biomech/pipeline.py`, `cli.py` | One shared analysis path for the CLI and the studio (`finalize_pose_cache`, `recompute_delivery_cpu`); Typer CLI (`analyze`, `studio`, `serve-studio`, `serve-gpu-worker`, `fuse`) |
+| Metrology and tests | `validation/`, `tests/`, `src/bowling_biomech/synthetic_ground_truth.py`, `src/bowling_biomech/sample_ball_flight.py` | Synthetic and v5 benchmarks, an independent benchmark that shares no formulas with the extractor (`run_independent_benchmark.py`, `independent_bowling_generator.py`), a real-clip regression harness with ground truth for 20 public clips (`real_clip_regression.py`, `real_clips_gt.json`), pytest suite with `tests/test_v6_*.py`, real-clip fixtures in `tests/fixtures/*.npz` |
+| Research and reports | `docs/research_landscape_v6.md`, `docs/studio_v6_product_spec.md`, `docs/studio_server.md`, `docs/research_report.md`, `docs/independent_audit_and_improvements.md`, `docs/figures/`, `docs/results/` | Consolidated research and feature matrix, the v6 spec, server guide, earlier reports, figures and JSON results (`docs/results/v6/`) |
+| Audit diagnostics (EXP-007) | `validation/audit_*.py`, `docs/independent_audit_and_improvements.md` | Earlier audit scripts and report |
 
 ---
 
-## 3. Current Verified Baseline Snapshot (`v8.2`, Coaching Studio v5.2 "Paper Instrument" + Carbon AI Crease/Grounding/Sync Hardening + Live RTX 4090 GPU)
+## 3. Current Verified Baseline Snapshot (`v9`, Studio v6 "Floodlight", EXP-014)
 
-- **Unit, Real-Clip, Studio & v5 Biomechanics Regression Suite (`pytest -v`):** **37 / 37 PASSED** (`172.61 s` — 18 core/real-clip fixture tests + 12 Phase II–IV Studio tests + 7 Studio v5 tests covering non-circular right/left-arm kinematics, de Leva 14-segment COM, pan/fps/crease gating, stroboscopic JPEG, 4 Pro Archetypes, Coupled/Uncoupled/EWMA ACWR + `<30 balls/wk` low-chronic-base, Release Tunnel Bullseye & Ball 1→4 fatigue drift, CSV/JSON licensing export, numeric verifier, AND `test_v5_stationary_crease_plant_and_uncalibrated_display_grounding`).
-- **Frontend Production Build (`cd web && npm run build`):** **0 TypeScript errors**, **`238.37 kB` initial JS** (`74.97 kB` gzipped — `23%` smaller than v4's `308 kB` and `5.5×` smaller than v3's `1.30 MB`, with `Cache-Control: no-store` on SPA `index.html`), live Chromium browser-verified across ALL 6 views at `1440×900` and dynamic `375×812` mobile resize with **0 console errors** and **0 HTTP errors** (`docs/figures/studio_v5_{home,steyn_workbench,dual_workbench,dual_sequence,compare,spell_workload,mobile_workbench}.png`).
-- **Studio v5.2 "Paper Instrument" & Carbon AI Hardening (`EXP-012` + `EXP-013`):**
-  - **Command Center Home:** Plays real Dale Steyn (`uiZN5FHWjJk.mp4`) & real Indoor 120 fps (`ZpBNq8cIRoY.mp4`) footage with frame-locked `Math.floor` 2px white-haloed segment-colored skeletons (`contain` framing, zero 1-frame lead) synced 1:1 to a grounded studio-lit **sculpted 3D anatomical mannequin** (`Behind` default on coronal clips, clean bowler-centered studio turf + 1 m grid with zero fake stump collisions on uncalibrated clips; `Side` default with warm ash-wood MCC Law 8 stumps/bails and legal stationary behind-crease front-foot plant on calibrated `Dual-Phone 240 fps` / `Side-on 240 fps`).
-  - **Interactive Delivery Workbench (No Hidden Pro Switch):** Single-clock sync across **Split Video + 3D Pitch** (6 Sportsbox virtual cameras incl. `Match camera`, 1-σ uncertainty spheres, centripetal 3D trails, 4 peer-reviewed Literature Reference Ghosts with Glazier 2010 non-template disclaimer), unclipped **10-Tool Magenta Telestration Bar** (wrapping cleanly onto 2 rows at `1440×900` with zero hidden overflow), **3-Mode Strobe Stage** (pan-stabilized Photo Strobe, 3D Strobe, 2×4 Kinogram Grid), Teenage Engineering **JogWheel** + staggered **PhaseTimeline**, **4-Lane Kinematic Sequence Waterfall** (`Pelvis emerald → Thorax cobalt → Bowling arm amber → Wrist whip crimson` — live across all 4 lanes on `del_demo_dual_240` with `Clean Proximal-to-Distal Whip`, per-lane observable on single-cam slow-mo, honestly ghosted `<90 fps`), 7 Deep Analysis Cards, Grounded Coach Copilot, Frame Notes + Audio Recorder, and 1080×1350 PNG Breakdown Card / 9:16 Reel / CSV / JSON export.
-  - **Compare & Ghost Studio, Spell/ACWR Hub, Practice Drill Lab & Live Camera:** Coalesced-seek Side-by-side + **Blended Opacity Overlay** + **Dual 3D Ghost** + **Mirror B** + Noise-Gated Delta Matrix; TrackMan-style **Release Bullseye** (MCC Law 8 scale, 95% ellipses, click-to-open) + **Verified Spell Fatigue Drift** (`-25.6°` Ball 1→4) + Whoop-style **Daily Loop** + **ECB (2024) / Cricket Australia (2026) Limits FIRST** + 28-day Calendar + Secondary **EWMA/Uncoupled/Coupled ACWR** (Lolli/Impellizzeri caveats) + Lumbar Soreness log; Constraint-led **Practice Drill Lab** (L1–L4 ladder); and **4-Mode New Analysis** (`Live Camera` framing assistant with spirit level & zero live metrics, `Upload Clip` connected to live Warm RTX 4090 GPU `:8090`, `Net Session` auto-clipper, `Two Phones` dual sync).
-- **Phase 1.5 Canonical 22-Metric + Studio v5.2 Deep-Module Metrology Benchmarks:**
-  - **Canonical 22 / 22 metrics (`validation/run_synthetic_benchmark.py`):** **`97.1%`** pooled 95% CI coverage (`3,062` observable AR(1) evaluations, per-metric `90.0%–100.0%`, `rmse/sigma` in `[0.57, 1.16]`; Event MAE at `240 fps`: BFC `6.0 ms`, FFC `9.2 ms`, BR `2.7 ms`).
-  - **Studio v5.2 Deep Modules (`validation/validate_v5_modules.py` -> `docs/results/v5/v5_modules_benchmark.json`):** **`97.6%` pooled 95% CI coverage** across **`2,598` observable AR(1) evaluations** (96 deliveries across `0°`/`45°`/`90°`, `120`/`240 fps`, right & left arm: `front_heel_crease_margin_cm` `98.4%`, `front_leg_plant_angle_ffc_deg` `96.9%` [`rmse/sig=0.98`], `com_braking_delta_vx_mps` `99.0%`, `seq_thorax_to_arm_lag_ms` `98.4%`, `tempo_gather_to_whip_ratio` `98.9%`).
-  - **Non-Oracle Noise Mismatch Stress (`45° 120 fps`):** `0.5x = 100.0%`, `1.0x = 96.5%`, `2.0x = 78.2%`.
-  - **Event Timing MAE:** `25 fps`: BFC `11.2 ms`, FFC `14.4 ms`, BR `3.5 ms`; `30 fps`: BFC `14.2 ms`, FFC `11.5 ms`, BR `3.2 ms`; `60 fps`: BFC `11.7 ms`, FFC `8.7 ms`, BR `3.1 ms`; `120 fps`: BFC `8.6 ms`, FFC `8.3 ms`, BR `2.9 ms`; `240 fps`: BFC `5.5 ms`, FFC `8.3 ms`, BR `2.7 ms`.
-  - **Unmodified `EXP-007` S1–S9:** `S1` 91.7%–100.0% (pooled 97.1%), `S2` 0% > 40 ms, `S6` 100.0% release-height coverage, `S7` 0 failures down to `6°` FOV, `S8a` `+6.0°`, `S8b` 4/4 detected, `S9` 100.0% (34/34) cue precision & recall.
-- **Phase II RTX 4090 GPU 1 Verification (`docs/results/v5/phase2_gpu_verification.json`, Dale Steyn real clip):**
-  - **Warm GPU Worker (`nlf_l_multi.torchscript`, SHA-256 `52bee28edb6ea914`):** Lifespan JIT warmup `26.62 s` (`jit_warmed=true`), steady-state warm SMPL-24 + 87-marker `bml_movi_87` inference **`6.83 s`** (63 frames, 6 tracks), SHA-256 disk cache hit **`7.84 ms`**, Law-8 `two_wicket_geometry` (`fx = 10,207.6 px`, cam `24.7 m` back) preserved via `auto_cal_json`.
-  - **3-DOF Rotational Pan Tracking (`stage1_pan_tracker.py`):** **`is_verified = true`**, `median_residual_px = 0.188 px` (`p90 = 0.263 px`), `min_inlier_count = 227` (`95.6%` inliers), `max_pan_deg = 0.91°`, `sigma_pan_deg = 0.008°`.
-  - **ISB `bml_movi_87` Anatomy (`stage2_isb_anatomy.py`, `rho = 0.85`):** `N_eff_pelvis = 1.127`, `N_eff_thorax = 1.143`, `N_eff_foot = 1.081`. Under Guardrail #3 on telephoto rear-on Steyn (`mean_marker_unc = 0.0748 m`), sagittal ISB & noisy foot angles are transparently **suppressed** (`unmeasurable`), while transverse ISB Pelvis (`258.1° [224.2, 292.0]`), Thorax (`271.5° [240.2, 302.9]`), and SCR (`41.1° [5.3, 76.9]`) are honestly graded `low`.
-  - **Dual-Phone 3D Fusion, Optical Ball Speed & Numeric Verifier:** `<2.5 ms` mixed 120+240 fps sync error, `<4.5°` simultaneous sagittal+coronal accuracy, collinear dual-camera gate verified, `140 km/h` 1080p 120 fps pixel-level video ball speed verified with forearm masking, **9 / 9** adversarial Coach Copilot bypasses blocked (100%) and **30+ / 30+** grounded prompt responses + every `CoachingStory` narrative string verified clean (0 false blocks).
-- **Verified `v4` Real-Video Clips (`docs/results/v4/`):** Steyn `thorax_lat_flex_br_deg = 30.26° [26.8, 36.5]` (`high`, `repeatability_interval`), `SCR = 46.17° [36.9, 55.0]`; Indoor flagged `[UNVERIFIED TIMEBASE]` with 0 false cues; McGrath & Ambrose rejected (`is_complete_delivery = False`, 0/23 metrics, 0 cues/scores).
+- **Backend tests (`pytest -q`):** 295 passed in 111 s.
+  - Covers the non-circular right- and left-arm kinematics tests, the v5 modules, and every `tests/test_v6_*.py` file: uncertainty, geometry, evaluator, server, API, ball, samples, tracking, robustness, calibration fixes, front- and back-foot landing timing, server review.
+  - Samples are seeded once per test session.
+- **Frontend (`cd web && npm run build`):**
+  - 0 TypeScript errors. Initial JS 301.3 kB raw, 94.9 kB gzip.
+  - Lazy route chunks; the workbench is 42.1 kB gzip.
+  - The 3D viewer is 242.8 kB gzip and lazy. That is over the 220 kB target, because React Three Fiber registers all of three.js.
+  - MediaPipe Tasks Vision is 43.4 kB gzip, loaded only in Live camera.
+- **Browser QA** on the production build served by the studio, 20 routes at 1440x900 and 390x844: 0 console errors, 0 failed requests, no horizontal overflow and no field overflow. Figures: `docs/figures/studio_v6_{workbench,home,ball,compare,3d,mobile_workbench}.png`.
+- **Honest intervals:**
+  - Literature accuracy floors cover 73 metrics, and no constant is fitted to a benchmark.
+  - Same-setup comparisons use `sigma_random`. Verdicts come only from `verdict()`.
+  - The kinematic-sequence lags are always withheld. Only the order is called, and only when the peak intervals separate.
+- **Benchmarks** (`docs/results/v6/`). Synthetic coverage is not real-video accuracy.
+  - **Canonical synthetic:** 99.9% pooled over 3,051 evaluations; per-metric 98.5 to 100%; rmse/sigma 0.22 to 0.88 (over-covered by design once floors are added). Noise mismatch at 0.5x, 1x and 2x gives 100%, 100% and 98.1%. Event MAE at 240 fps: BFC 6.0 ms, FFC 9.0 ms, BR 2.7 ms.
+  - **v5 modules:** 99.6% pooled over 2,461 evaluations (the lag metrics are withheld).
+  - **Independent benchmark** (shares no formulas with the extractor; 480 trials):
+    - per-metric coverage 93.2 to 100%: stride 95.4%, release height 98.5%, front knee at FFC 93.2%;
+    - median event errors about 10 ms;
+    - 9 releases locked on a second raised arm, 7 incomplete deliveries.
+- **Real clips** (`validation/real_clips_gt.json`, 20 public clips, labels re-measured at full resolution; GPU harness with cached detections; `docs/results/v6/real_clip_regression.json`):
+  - Correct person tracked on 16 of 16 delivery clips, against 13 of 16 before EXP-014.
+  - Default run (no frame rate given; 16 delivery clips, 1 refused for unconfirmed slow motion). Events within tolerance on the 15 analysed clips:
+    - back-foot landing 9, front-foot landing 14, release 13;
+    - all three on 7.
+  - Of the 147 reported metrics, 25 (17%) rest on a refused, borderline or wrong event.
+  - With the true capture rate given (11 clips, 1 refused for repeated frames), on the 10 analysed clips:
+    - back-foot landing 6, front-foot landing 7, release 10;
+    - 31 of 141 metrics (22%) rest on a bad event.
+  - Most wrong back-foot landings are 3x slow motion in 25 or 30 fps files that the frame-rate model does not flag. The app now lets the user set the rate on any clip analysed at 60 fps or less.
+- **Real end-to-end** through the redeployed GPU worker:
+  - Side-on 240 fps clip in a 30 fps container: upload (202), then done in 58 s, with slow motion detected from content (240 fps, confidence 0.97). After `confirm-fps`, 22 of 67 metrics were reported with intervals, and notes survived an event edit.
+  - Steyn behind the bowler: two-wicket calibration (camera 1.42 m high). The ball speed was honestly refused because the camera pans.
+- **Synthetic simulated-ball sample:** 131 km/h, likely 121 to 141 (true 132), and length 7.61 m, likely 6.51 to 8.70 (true 7.0).
 
 ---
 
@@ -282,6 +299,139 @@ Current flagship module: **Phase 0–2 Cricket Fast-Bowling Biomechanics Engine 
   - Live Browser Verification (`1440×900`, `index-CAOnFUQg.js` confirmed): **0 console errors**, **0 HTTP errors**, grounded Steyn (`Behind` view, zero fake stumps), grounded Indoor (zero impaled stumps), legal stationary front-foot plant + ash-wood 3D stumps on `Dual-Phone 240 fps`, and 100% unclipped `ToolRail`.
 - **Findings & Decisions:** Separating calibrated MCC Pitch World display from honest bowler-centered display on uncalibrated clips + pinning stance feet physically in synthetic ground-truth + frame-locking `<video>` decode to canvas overlays eliminates every crease/levitation/desync artifact while improving benchmark CI calibration (`96.4% → 97.1%` canonical, `96.9% → 97.6%` v5).
 - **Artifacts / Commit:** `docs/figures/studio_v5_{home,steyn_workbench,dual_workbench}.png`, `docs/results/v5/v5_modules_benchmark.json`, `src/bowling_biomech/{synthetic_ground_truth,stage1_pitch_calibration,stage3_v5_metrics,archetypes}.py`, `src/bowling_biomech/server/{recompute,video_proxy,app}.py`, `web/src/{types.ts,views/HomeView.tsx,components/home/HeroVideo.tsx,components/compare/CompareCanvas.tsx,workbench/ToolRail.tsx,workbench/Stage/PitchStage3D.tsx,workbench/Stage/VideoStage.tsx}`, `tests/test_v5_biomechanics.py`.
+
+### EXP-014 — Studio v6: multi-agent re-audit, landscape research and ground-up rebuild (`v9`)
+- **Date:** 2026-11-28 to 2026-11-29
+- **Goal / Hypothesis:**
+  - The user reported that Studio v5 was "still not good".
+  - We re-audited everything with parallel agents, researched analysis products across cricket and other sports plus the fast-bowling literature again, then rebuilt the app from scratch: honest numbers, real-world robustness, more features, better UX and looks.
+- **Audits (four agents):**
+  - **ScienceAudit** (`local` report, summarised in `docs/research_landscape_v6.md`):
+    - EXP-007 B1–B27 re-verified: 13 fixed, 13 partial, 1 not fixed.
+    - 32 new bugs, 4 of them P0: a recalibration unlocking metrics computed with the wrong K, misquoted ECB/CA limits, spell drift pooling different cameras, and uncertainty constants fitted to the benchmark (0.604, 1.450, a 0.35 real-video scale).
+  - **ServerAudit:** 31 findings, 4 P0. Recompute wiped coach notes, re-seeding destroyed edits, self-fusion was accepted, and CORS `*` had no auth.
+  - **UXAudit:** 46 issues, including a wrong kinogram label, "0 cm" spread with no interval, the inspector clipping, the transport below the fold and mobile failures. It also found 6,899 lines of dead code.
+  - **RealVideoAudit:** 16 real clips plus 3 controls on the GPU. With defaults, events were correct on 6 of 16. Failure modes: slow-motion fps, wrong person tracked, foot timing, duplicate frames, calibration only with yellow stumps, view flips, implausible values, and wrong failure messages.
+- **Research (six agents, consolidated in `docs/research_landscape_v6.md`):**
+  - Products: cricket (43), throwing sports (40), coaching platforms (38).
+  - Computer vision: ball tracking, calibration, live pose, 3D bodies, and patent US 11,615,540 B2.
+  - Bowling science 2010 to 2026: a 57-metric catalogue and the ECB 2025 and CA 2026 workload tables.
+  - User needs: about 12,500 reviews and comments.
+  - The spec is `docs/studio_v6_product_spec.md`.
+- **Modifications:**
+  - **Science:**
+    - Uncertainty:
+      - Literature accuracy floors (73 metrics) replace the benchmark-fitted constants.
+      - `sigma_floor` and `sigma_random` with a same-setup change rule.
+      - A focal-length consistency gate.
+      - Grades follow sigma, physical clamps on every interval, and a schema validator for finite intervals.
+    - Evaluation:
+      - One verdict function (`no_reference`, `uncertain`).
+      - Norms corrected against primary sources.
+      - Workload rules rewritten from ECB 2025, the ECB safety guidelines and CA 2026: under-bowling, rest days, growth spurt, pain stop.
+      - Spell drift limited to one session and camera, with random effects.
+    - Geometry:
+      - Ground-plane feet, true 3D angular velocities, pelvis-relative trunk side bend.
+      - Calibration focal sigma and junior pitch lengths.
+      - VFR timestamps, and release timing sigma from the release-angle spread.
+      - Kinematic-sequence lags are now withheld; only the order is called, when the intervals separate.
+      - A stature-estimate sigma is carried into stride and wrist height.
+    - New v6 metrics: arm angle at release, hand height, release side and extension, knee change, run-up speed, phase durations.
+    - New modules: a 78-entry metric dictionary, a 25-drill library, and a copilot with clause handling and placeholders.
+    - Ball analytics by the anchor method (release from pose, bounce from a tap, drag-corrected speed with an interval), plus a radar field log.
+    - An independent non-circular benchmark.
+  - **Server:**
+    - Safe upserts, read-only idempotent seeding, token plus host and origin checks.
+    - Persisted 202 jobs, staged uploads, a worker contract, request validation, gzip and caching.
+    - A one-command launcher and a backward-compatible data folder.
+    - About 25 v6 endpoints.
+    - The GPU worker was rewritten and redeployed: background warmup, a thread lock, a code-versioned cache.
+  - **Pipeline robustness:**
+    - Tracking: box overlap plus appearance with stitching, image-space bowler selection, coverage and size gates, a hard anchor, and a left/right swap fix.
+    - Slow motion inferred from content, with `confirm-fps`.
+    - Irregular-duplicate removal.
+    - 2D foot contact, and a front-foot landing lag fix.
+    - Any-colour stump and crease detection.
+    - Plausibility and physical-bound gates.
+    - Cause-specific refusals.
+    - CLI parity with the studio.
+    - A real-clip regression harness with ground truth for 20 clips. G1 and G2 front-foot landing were re-labelled from full-resolution pixel evidence; the old values are kept in the JSON.
+  - **Samples:**
+    - Two real side-on 240 fps public clips, as fixtures plus `scripts/fetch_public_samples.sh`.
+    - Synthetic renders restyled.
+    - A synthetic behind-the-bowler sample with a simulated ball, measured through the API path.
+    - Honest sample names.
+  - **Frontend:**
+    - Rebuilt on the "Floodlight" design system (dark, Daylight, Outdoor).
+    - The new shell with 15 routes, plus the dev UI gallery.
+    - Workbench, 3D studio mannequin, inspector, charts, kinogram, ball tab, notes and voice-over.
+    - Compare with time-warp, progress, train, workload, squad, capture (MediaPipe framing, delay mode, hands-free capture, upload with calibration and fps confirmation, net session, two phones), reports, settings, help.
+    - The v5 frontend was deleted (about 26,000 lines), along with `uplot`, `zustand` and `@react-three/drei`.
+  - **Process:**
+    - About 30 agents in waves, with file ownership per agent.
+    - A wave-1 code review (local `ReviewWave1`, 8 P1 and 29 P2 items, all fixed).
+    - A wave-2 frontend code review (local `ReviewWave2`): 1 P0, 26 P1 and about 33 P2 items. The P0 was that the refused ICC elbow verdict could be assigned as a bowler's focus. The plan route now rejects refused keys with 422 and every picker filters them out. All P0 and P1 items and most P2 items were fixed, and the share page, which had been a stub, was built.
+    - A blind full-resolution re-measurement of every real-clip BFC and FFC label (`BFCCheck`). It corrected 10 labels on 6 clips; most old labels, marked by eye on 230 px tiles, were late.
+    - A final visual pass fixed the Switch knob, which sat outside its track in every switch, the overlay chips on the dark stage in Daylight, and number steppers spilling out of their fields.
+    - `BFCFix`: back-foot touchdowns are grouped into landings, and BFC is the first touchdown of the landing the stride prior picks. It also found that most remaining wrong BFCs come from unflagged 3x slow motion in 25 or 30 fps files. In response, the capture card lets the user set the frame rate on any clip analysed at 60 fps or less.
+    - Browser Back, links and typed URLs now ask before an unsent recording is lost (router leave guard).
+    - An API outage stopped every agent. Replacements recovered state from the transcripts and finished the work.
+- **Results:**
+  - `pytest -q`: 295 passed in 111 s (was 37 at the start of EXP-014).
+  - Canonical synthetic benchmark (`docs/results/v6/synthetic_benchmark_results.json`):
+    - 99.9% pooled coverage over 3,051 evaluations; per-metric 98.5 to 100%; rmse/sigma 0.22 to 0.88. Over-coverage is expected now that the floors are in.
+    - Noise mismatch at 0.5x, 1x and 2x: 100%, 100% and 98.1%.
+    - Event MAE at 240 fps: BFC 6.0, FFC 9.0, BR 2.7 ms.
+  - v5 modules: 99.6% pooled over 2,461 evaluations (the two lag metrics are now withheld).
+  - Independent benchmark (`docs/results/v6/independent_benchmark.json`), 480 trials:
+    - Coverage per metric: stride 95.4% (was 86.6%), release height 98.5% (was 93.2%), front knee at FFC 93.2%, the rest 94.7 to 100%.
+    - Median event errors are about 10 ms.
+    - 9 releases locked on the second raised arm (was 24).
+  - Real clips (`docs/results/v6/real_clip_regression.json`, labels re-measured at full resolution, GPU harness with cached detections):
+    - Correct person tracked on 16 of 16 delivery clips (was 13 of 16).
+    - **Default run** (no frame rate given; 15 analysed, 1 refused for unconfirmed slow motion):
+      - Events within tolerance: back-foot landing 9, front-foot landing 14, release 13; all three on 7.
+      - 25 of 147 reported metrics (17%) rest on a refused, borderline or wrong event.
+    - **Run with the true capture rate given** (10 analysed, 1 refused for repeated frames):
+      - Back-foot landing 6, front-foot landing 7, release 10.
+      - 31 of 141 metrics (22%) rest on a bad event.
+    - Clean on all three events in the default run: G1, G2, FIDEL, SAMAMA, AMIR, RPSINGH, STEYN_behind. Clean with the true rate: G1, G2, FIDEL, BUMRAH, STEYN_front.
+  - Real end-to-end through the redeployed GPU worker:
+    - A side-on 240 fps clip in a 30 fps file went upload (202), then job done in 58 s. Slow motion was detected from content (240 fps, confidence 0.97) and the fps prompt was shown. `confirm-fps` set it to confirmed. 22 of 67 metrics were reported with intervals. A note survived an event edit and recompute.
+    - Steyn: two-wicket calibration with the camera 1.42 m high, the bounce suggested at frame 51, and the ball speed honestly refused (camera pans).
+  - Frontend:
+    - `npm run build` with 0 TypeScript errors.
+    - Initial JS 94.9 kB gzip. The 3D chunk is 242.8 kB gzip, over the 220 kB target because three.js plus React Three Fiber registers the full library; it is lazy-loaded.
+    - Browser QA on 20 routes at 1440x900 and 390x844: 0 console errors, 0 failed requests, no page or field overflow.
+- **Findings & Decisions:**
+  - With literature accuracy floors, most real-clip angle intervals are wide, for example a trunk lean of 10° reads "likely -37 to 57°". That is the honest state of single-phone markerless measurement. Verdicts therefore often read "Too uncertain to call", and the product's value shifts to:
+    - timing, events, video tools and compare;
+    - comparisons within one setup (the shared error cancels);
+    - ball analytics on calibrated static clips;
+    - workload.
+  - Synthetic coverage is not real-video accuracy. No single-phone fast-bowling validation exists. Next step: a reference capture with IMU, radar, tape and ideally markers.
+  - The earlier finding that back-foot landing was over 100 ms wrong on broadcast clips was partly a labelling error: the old labels were late. Against the re-measured labels, release and front-foot landing are reliable on most clips. Back-foot landing is the weakest event:
+    - the 3D ankle descends slowly on some clips (IP5S, RABADA);
+    - handheld pans tilt the world frame (STREET);
+    - broadcast replays have very short back-foot phases (BHUVI);
+    - 3x slow motion in a 25 or 30 fps file is analysed at playback rate unless the user sets the rate.
+  - Metrics are still reported on wrong events on about a fifth of real clips. The pipeline can't see a wrong event without ground truth; the borderline-event gate catches only low-confidence ones.
+  - Not done:
+    - localisation (Hindi, Hinglish, Urdu);
+    - voice-over transcripts (they would send audio to a third party);
+    - any validated speed field log (needs radar sessions).
+- **Artifacts / Commit:** `docs/studio_v6_product_spec.md`, `docs/research_landscape_v6.md`, `docs/studio_server.md`, `docs/walkthrough.md`, `docs/results/v6/`, `docs/figures/studio_v6_*.png`, `src/bowling_biomech/**`, `web/src/**`, `tests/test_v6_*.py`, `validation/{run_independent_benchmark,independent_bowling_generator,real_clip_regression}.py`, `validation/real_clips_gt.json`, `scripts/fetch_public_samples.sh`. Commits:
+  - backend: `47539ba`;
+  - frontend: `7e62bcc`;
+  - docs: `e6896f8`;
+  - review round 2 and share page: `986d43c`;
+  - labels: `80c6c6a`;
+  - stage chips: `8650e6f`;
+  - leave guard: `a41e726`;
+  - steppers: `07f50f3`;
+  - BFC landings: `5566520`;
+  - manual frame rate: `a17d97d`;
+  - plus the ledger commit.
 
 ---
 
