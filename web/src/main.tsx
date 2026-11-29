@@ -1,10 +1,17 @@
-import React from "react";
-import ReactDOM from "react-dom/client";
-import App from "./App";
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
 import "./index.css";
+import { App } from "./app/App";
+import { installRedirects } from "./app/router";
+import { applyThemeToDocument } from "./lib/prefs";
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
+applyThemeToDocument();
+installRedirects();
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
     <App />
-  </React.StrictMode>
+  </StrictMode>
 );

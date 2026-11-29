@@ -1,0 +1,84 @@
+import { useState } from "react";
+import { ArrowRight, Ruler } from "lucide-react";
+import { Button, LinkButton, Skeleton, Tag, ViewQuality } from "../../../ui";
+import { href } from "../../../app/router";
+import { api, errorMessage } from "../../../lib/api";
+import { useDelivery } from "../../../lib/queries";
+import type { VideoMeta } from "../../../lib/types";
+import { FpsPrompt, fpsQuestionOf, type FpsQuestion } from "../shared/FpsPrompt";
+import { FailurePanel } from "../shared/JobStatus";
+import { CalibrateCamera } from "./CalibrateCamera";
+
+const num = (v: VideoMeta[string] | undefined): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** What the user sees when a clip is analysed: the ball, an fps check for slow motion, and the calibration offer. */
+export function AfterAnalysis({ deliveryId, probedMeta, warnings }: { deliveryId: string; probedMeta: VideoMeta | null; warnings: string[] }) {
+  const q = useDelivery(deliveryId);
+  const [calOpen, setCalOpen] = useState(false);
+  if (q.isLoading) return <Skeleton height={120} className="w-full rounded-card" />;
+  if (q.error) return <FailurePanel title="Analysed, but the result did not load" message={errorMessage(q.error)} onRetry={() => q.refetch()} />;
+  const fs = q.data?.fact_sheet;
+  const cal = fs?.calibration;
+  const grade = fs?.capture_check?.grade;
+  const viewLabel = q.data?.card?.view_label ?? null;
+  const usedFps = fs?.audit.fps ?? null;
+  const refusal = fs?.metadata?.refusal ?? null;
+  // The server's question first; otherwise the upload probe's slow-motion tag when the analysis used another rate.
+  const probedFps = probedMeta?.is_probable_slomo_container === true ? num(probedMeta?.quicktime_capture_fps) : null;
+  const fpsQuestion: FpsQuestion | null =
+    fpsQuestionOf(fs) ??
+    (probedFps && usedFps && Math.round(probedFps) !== Math.round(usedFps)
+      ? {
+          message: `The file says it was filmed in slow motion at ${Math.round(probedFps)} fps. What frame rate was it filmed at?`,
+          choices: [Math.round(probedFps)],
+          likely: [Math.round(probedFps)],
+          analysedAt: usedFps,
+        }
+      : null);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-4">
+        <img src={api.deliveries.thumbUrl(deliveryId)} alt="" className="h-20 w-20 shrink-0 rounded-control bg-surface-3 object-cover" loading="lazy" />
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <p className="text-lg text-ink-1">Analysed</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {grade ? <ViewQuality grade={grade} /> : null}
+            {viewLabel ? <Tag>{viewLabel}</Tag> : null}
+            {usedFps ? <Tag>{Math.round(usedFps)} fps</Tag> : null}
+            {cal?.is_metric_calibrated ? <Tag tone="positive">Calibrated</Tag> : null}
+          </div>
+        </div>
+        <LinkButton variant="primary" href={href.ball(deliveryId)} iconAfter={<ArrowRight size={16} strokeWidth={1.75} />}>
+          Open ball
+        </LinkButton>
+      </div>
+      {refusal ? (
+        <FailurePanel title="This clip could not be measured" message={refusal.message} hint={refusal.hint} />
+      ) : fs?.usable === false && fs.unusable_reason ? (
+        <FailurePanel title="This clip could not be measured" message={fs.unusable_reason} />
+      ) : null}
+      {warnings.map((w) => (
+        <p key={w} className="text-sm text-warning">
+          {w}
+        </p>
+      ))}
+      {fpsQuestion ? <FpsPrompt deliveryId={deliveryId} question={fpsQuestion} /> : null}
+      {cal && !cal.is_metric_calibrated && fs?.usable !== false ? (
+        <div className="flex flex-wrap items-start gap-3 rounded-control border border-line-2 bg-surface-3 p-4">
+          <Ruler size={18} strokeWidth={1.75} className="mt-0.5 shrink-0 text-ink-2" aria-hidden />
+          <div className="min-w-[14rem] flex-1">
+            <p className="text-base text-ink-1">This camera is not calibrated yet</p>
+            <p className="mt-0.5 text-sm text-ink-2">
+              Tap 4 or more crease corners or stump bases on a frame. That unlocks real distances and speeds: stride length, release point, run-up speed and, from behind, ball speed and length.
+            </p>
+          </div>
+          <Button variant="secondary" onClick={() => setCalOpen(true)}>
+            Calibrate this camera
+          </Button>
+        </div>
+      ) : null}
+      <CalibrateCamera deliveryId={deliveryId} open={calOpen} onClose={() => setCalOpen(false)} onSaved={() => q.refetch()} />
+    </div>
+  );
+}
