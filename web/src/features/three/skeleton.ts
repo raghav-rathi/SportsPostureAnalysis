@@ -16,6 +16,22 @@ export const SMPL24_JOINTS = [
 export type JointName = (typeof SMPL24_JOINTS)[number];
 export const J = Object.fromEntries(SMPL24_JOINTS.map((n, i) => [n, i])) as Record<JointName, number>;
 
+/** Joint index of each joint's left/right counterpart (itself on the midline). */
+const MIRROR_INDEX = SMPL24_JOINTS.map((n) => (n[0] === "l" || n[0] === "r" ? J[`${n[0] === "l" ? "r" : "l"}${n.slice(1)}` as JointName] : J[n]));
+
+/**
+ * Mirror a pose across the pitch centre line: negate z and swap each left/right joint pair, so a mirrored
+ * left-arm bowler's bowling arm sits on the right-arm indices (and the front and back legs follow).
+ */
+export function mirrorPose(fr: number[][]): number[][] {
+  return swapSides(fr).map((p) => (p ? [p[0], p[1], -p[2]] : p));
+}
+
+/** Swap each left/right joint pair of a per-joint array (pose, sigma). */
+export function swapSides<T>(fr: T[]): T[] {
+  return fr.map((_, i) => fr[MIRROR_INDEX[i] ?? i]);
+}
+
 export type Vec3 = [number, number, number];
 export type Pose = number[][];
 
@@ -131,6 +147,8 @@ export function ffcFrameOf(telemetry: TelemetryV2, ffc: number | null | undefine
 export interface AlignedGhost {
   /** Ghost pose at the primary frame, or null outside the ghost's time range. */
   poseAt: (frame: number) => Pose | null;
+  /** The ghost's own frame nearest the pose shown at the primary frame (for its per-frame noise). */
+  sourceFrameAt: (frame: number) => number | null;
   /** Horizontal offset applied to the ghost (metres). */
   offset: { dx: number; dz: number };
 }
@@ -138,12 +156,12 @@ export interface AlignedGhost {
 /**
  * Aligns a ghost to the primary clip: in time by `time_rel_ffc_ms` (linear interpolation of `ghost.t`, hidden
  * outside its range) and in space at the pelvis at front-foot landing (horizontal only). `mirror` flips the
- * ghost across the pitch centre line before alignment.
+ * ghost across the pitch centre line before alignment. `hold` pins the ghost to one of its own frames.
  */
 export function alignGhost(telemetry: TelemetryV2, ghost: PitchGhostData, ffcFrame: number): AlignedGhost | null {
   const raw = ghost.joints;
   if (!raw || raw.length === 0) return null;
-  const G = ghost.mirror ? raw.map((fr) => fr.map((p) => [p[0], p[1], -p[2]])) : raw;
+  const G = ghost.mirror ? raw.map(mirrorPose) : raw;
   const gT = ghost.t && ghost.t.length === G.length ? ghost.t : null;
   const times = telemetry.time_rel_ffc_ms ?? [];
   const gFfc = gT ? nearestZeroIndex(gT, G.length) : clamp(ffcFrame, 0, G.length - 1);
@@ -152,20 +170,16 @@ export function alignGhost(telemetry: TelemetryV2, ghost: PitchGhostData, ffcFra
   const dx = finite3(ours) && finite3(theirs) ? ours[0] - theirs[0] : 0;
   const dz = finite3(ours) && finite3(theirs) ? ours[2] - theirs[2] : 0;
   const cache = new Map<number, Pose | null>();
+  /** Unlinked compare: one fixed ghost frame whatever the primary frame. */
+  const hold = typeof ghost.hold === "number" && Number.isFinite(ghost.hold) ? clamp(Math.round(ghost.hold), 0, G.length - 1) : null;
 
-  const poseAt = (frame: number): Pose | null => {
-    const hit = cache.get(frame);
-    if (hit !== undefined) return hit;
-    let i0: number;
-    let i1: number;
-    let alpha = 0;
+  /** Ghost frames bracketing the primary frame and the blend between them, or null outside the ghost's range. */
+  const locate = (frame: number): { i0: number; i1: number; alpha: number } | null => {
+    if (hold !== null) return { i0: hold, i1: hold, alpha: 0 };
     if (gT) {
       const t = times[frame];
       const m = gT.length;
-      if (!Number.isFinite(t) || t < gT[0] || t > gT[m - 1]) {
-        cache.set(frame, null);
-        return null;
-      }
+      if (!Number.isFinite(t) || t < gT[0] || t > gT[m - 1]) return null;
       let lo = 0;
       let hi = m - 1;
       while (lo + 1 < hi) {
@@ -173,36 +187,42 @@ export function alignGhost(telemetry: TelemetryV2, ghost: PitchGhostData, ffcFra
         if (gT[mid] <= t) lo = mid;
         else hi = mid;
       }
-      i0 = lo;
-      i1 = hi;
-      const span = gT[i1] - gT[i0];
-      alpha = span > 1e-6 ? clamp((t - gT[i0]) / span, 0, 1) : 0;
-    } else {
-      if (frame < 0 || frame >= G.length) {
-        cache.set(frame, null);
-        return null;
-      }
-      i0 = i1 = frame;
+      const span = gT[hi] - gT[lo];
+      return { i0: lo, i1: hi, alpha: span > 1e-6 ? clamp((t - gT[lo]) / span, 0, 1) : 0 };
     }
-    const A = G[i0];
-    const B = G[i1];
+    return frame < 0 || frame >= G.length ? null : { i0: frame, i1: frame, alpha: 0 };
+  };
+
+  const poseAt = (frame: number): Pose | null => {
+    const hit = cache.get(frame);
+    if (hit !== undefined) return hit;
+    const loc = locate(frame);
     let pose: Pose | null = null;
-    if (A && B && A.length >= 24 && B.length >= 24) {
-      pose = new Array(24);
-      for (let j = 0; j < 24; j++) {
-        const a = A[j];
-        const b = B[j];
-        pose[j] =
-          finite3(a) && finite3(b)
-            ? [a[0] + (b[0] - a[0]) * alpha + dx, a[1] + (b[1] - a[1]) * alpha, a[2] + (b[2] - a[2]) * alpha + dz]
-            : [NaN, NaN, NaN];
+    if (loc) {
+      const { alpha } = loc;
+      const A = G[loc.i0];
+      const B = G[loc.i1];
+      if (A && B && A.length >= 24 && B.length >= 24) {
+        pose = new Array(24);
+        for (let j = 0; j < 24; j++) {
+          const a = A[j];
+          const b = B[j];
+          pose[j] =
+            finite3(a) && finite3(b)
+              ? [a[0] + (b[0] - a[0]) * alpha + dx, a[1] + (b[1] - a[1]) * alpha, a[2] + (b[2] - a[2]) * alpha + dz]
+              : [NaN, NaN, NaN];
+        }
       }
     }
     if (cache.size > 2048) cache.clear();
     cache.set(frame, pose);
     return pose;
   };
-  return { poseAt, offset: { dx, dz } };
+  const sourceFrameAt = (frame: number): number | null => {
+    const loc = locate(frame);
+    return loc ? (loc.alpha < 0.5 ? loc.i0 : loc.i1) : null;
+  };
+  return { poseAt, sourceFrameAt, offset: { dx, dz } };
 }
 
 const RAD = 180 / Math.PI;

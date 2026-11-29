@@ -1,11 +1,11 @@
 /**
  * Workbench feature keys (spec 8.5), scoped to the workbench region through lib/keymap. Transport keys come
- * from `usePlaybackKeys`; R (voice-over) is registered by the Notes tab.
+ * from `usePlaybackKeys`; R (voice-over) is registered by the workbench layout.
  */
 import { useMemo, type RefObject } from "react";
 import { useKeymap, type KeyBinding } from "../../lib/keymap";
 import { usePlaybackKeys } from "../../lib/playback";
-import { TOOLS, TOOL_UNAVAILABLE } from "./stage/tools";
+import { TOOLS, toolUnavailable, type DrawingCaps } from "./stage/tools";
 import type { DrawTool } from "./stage/VideoStage";
 import type { DrawingsApi } from "./stage/useDrawings";
 import { useWorkbench } from "./WorkbenchContext";
@@ -14,7 +14,7 @@ export interface WorkbenchKeyOptions {
   region: RefObject<HTMLElement>;
   tool: DrawTool;
   setTool: (t: DrawTool) => void;
-  caps: { ruler: boolean; plumb: boolean };
+  caps: DrawingCaps;
   pinNew: boolean;
   setPinNew: (v: boolean) => void;
   zoom: number;
@@ -30,7 +30,7 @@ export function useWorkbenchKeys(o: WorkbenchKeyOptions) {
   usePlaybackKeys(o.region, { fallback: true });
   const bindings = useMemo<KeyBinding[]>(() => {
     const pick = (t: DrawTool) => {
-      if (TOOL_UNAVAILABLE[t] && ((t === "ruler" && !o.caps.ruler) || (t === "plumb" && !o.caps.plumb))) return;
+      if (toolUnavailable(t, o.caps)) return;
       o.setTool(t);
     };
     const list: KeyBinding[] = [

@@ -59,8 +59,13 @@ function DeleteBowlerDialog({ bowler, open, onClose }: { bowler: BowlerSummary; 
   const [error, setError] = useState<string | null>(null);
   const remove = useDeleteBowler();
   const matches = typed.trim() === bowler.name;
+  const close = () => {
+    setTyped("");
+    setError(null);
+    onClose();
+  };
   const run = async () => {
-    if (!matches) return;
+    if (!matches || remove.isPending) return;
     setError(null);
     try {
       await remove.mutateAsync({ id: bowler.id, confirmName: bowler.name });
@@ -75,17 +80,14 @@ function DeleteBowlerDialog({ bowler, open, onClose }: { bowler: BowlerSummary; 
   return (
     <Dialog
       open={open}
-      onClose={() => {
-        setTyped("");
-        onClose();
-      }}
+      onClose={close}
       title={`Delete ${bowler.name} for good?`}
       description={`${bowler.delivery_count ?? 0} balls, their notes and drawings, the plan and the workload logs are removed. Export first if you might need them.`}
       size="sm"
       dismissOnOutside={false}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={close}>
             Keep
           </Button>
           <Button variant="danger" disabled={!matches} loading={remove.isPending} onClick={run}>

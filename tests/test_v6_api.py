@@ -363,6 +363,25 @@ def test_plan_focus_drills_logs_retest(v6: TestClient):
     _err(v6.get("/api/bowlers/bwl_nope/plan"), 404)
 
 
+def test_plan_refuses_icc_focus_and_keeps_retest_on_date_only_edit(v6: TestClient):
+    r = v6.post(f"/api/bowlers/{BOWLER}/plan", json={"focus": {"metric_key": "front_knee_br_deg", "delivery_id": SIDE}})
+    focus = r.json()["focus"]
+    for key in ("icc_elbow_legality_verdict", "ICC_elbow_x", "bowling_elbow_legality"):
+        _err(v6.post(f"/api/bowlers/{BOWLER}/plan", json={"focus": {"metric_key": key}}), 422, "refused_metric")
+    assert v6.get(f"/api/bowlers/{BOWLER}/plan").json()["focus"] == focus
+    r = v6.post(f"/api/bowlers/{BOWLER}/plan", json={"retest_delivery_id": SIDE_B4})
+    assert r.json()["retest"]["delivery_id"] == SIDE_B4
+    # Only the retest date changes: the focus ball, frame, set time and recorded retest stay.
+    r = v6.post(f"/api/bowlers/{BOWLER}/plan", json={"focus": {"metric_key": "front_knee_br_deg", "retest_due": "2027-01-15"}})
+    assert r.status_code == 200, r.text
+    plan = r.json()
+    assert plan["focus"] == {**focus, "retest_due": "2027-01-15"}
+    assert plan["retest"]["delivery_id"] == SIDE_B4
+    # A different metric starts a new focus and drops the retest.
+    plan = v6.post(f"/api/bowlers/{BOWLER}/plan", json={"focus": {"metric_key": "trunk_flexion_br_deg"}}).json()
+    assert plan["focus"]["metric_key"] == "trunk_flexion_br_deg" and plan["focus"]["delivery_id"] is None and plan["retest"] is None
+
+
 # ---- bowler, squad --------------------------------------------------------------------------------------------
 
 

@@ -80,8 +80,8 @@ export function FpsPrompt({ deliveryId, question, className }: { deliveryId: str
         ))}
       </div>
       <div className="mt-3 flex flex-wrap items-end gap-3">
-        <NumberStepper label="Frame rate" value={fps} onChange={setFps} min={1} max={1000} step={30} unit="fps" className="w-48" />
-        <Button variant="primary" disabled={!fps} loading={confirm.isPending} onClick={submit}>
+        <NumberStepper label="Frame rate" value={fps} onChange={setFps} min={10} max={1000} step={30} unit="fps" className="w-48" />
+        <Button variant="primary" disabled={!fps || fps < 10} loading={confirm.isPending} onClick={submit}>
           {fps ? `Use ${fps} fps` : "Use this rate"}
         </Button>
       </div>

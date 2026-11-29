@@ -5,7 +5,7 @@ import { usePageMeta } from "../../app/pageMeta";
 import { href, navigate, useRoute } from "../../app/router";
 import { api, errorMessage } from "../../lib/api";
 import { setCurrentBowlerId } from "../../lib/bowler";
-import { formatDate, formatDateLong } from "../../lib/format";
+import { formatDate, formatDateLong, isoLocalDate } from "../../lib/format";
 import { qk, useDeleteSession, useDeleteWorkload, useLogWorkload, usePatchSession, useSessionSummary, useWorkload } from "../../lib/queries";
 import type { SessionSummaryResponse } from "../../lib/types";
 import { VIEW_LABEL } from "../../lib/vocabulary";
@@ -22,7 +22,8 @@ export default function SessionPage() {
   usePageMeta({
     title,
     crumbs: [{ label: "Library", href: href.library() }],
-    documentTitle: q.data ? `${title}, ${formatDate(q.data.session.date || q.data.session.created_at)}` : "Session",
+    // `session.date` is the UTC day; the local day comes from `created_at`.
+    documentTitle: q.data ? `${title}, ${formatDate(q.data.session.created_at)}` : "Session",
   });
 
   if (q.isLoading) return <SessionSkeleton />;
@@ -50,7 +51,7 @@ function SessionView({ data }: { data: SessionSummaryResponse }) {
   const selected = balls.filter((b) => selection.has(b.id));
   const view = typeof data.view === "string" ? (data.view.replace(/_(right|left)$/, "") as keyof typeof VIEW_LABEL) : null;
   const meta = [
-    formatDateLong(s.date || s.created_at),
+    formatDateLong(s.created_at),
     s.bowler_name,
     `${s.balls} ${s.balls === 1 ? "ball" : "balls"}`,
     view ? VIEW_LABEL[view] ?? data.view : null,
@@ -81,7 +82,7 @@ function SessionView({ data }: { data: SessionSummaryResponse }) {
         <>
           <ConsistencyHero data={data} order={order} />
 
-          {data.notes.length || data.excluded.length ? (
+          {data.excluded.length ? (
             <details className="card-surface group px-5 py-3">
               <summary className="flex min-h-target cursor-pointer items-center text-base text-ink-2">
                 {data.excluded.length} {data.excluded.length === 1 ? "ball was" : "balls were"} left out of the session numbers
@@ -98,6 +99,13 @@ function SessionView({ data }: { data: SessionSummaryResponse }) {
               </ul>
               <p className="pb-2 text-caption text-ink-3">Balls are only compared within one camera view, so numbers from different setups are never pooled.</p>
             </details>
+          ) : null}
+          {data.notes.length ? (
+            <ul className="flex flex-col gap-1 text-sm text-ink-3">
+              {data.notes.map((n) => (
+                <li key={n}>{n}</li>
+              ))}
+            </ul>
           ) : null}
 
           <Section
@@ -272,7 +280,8 @@ function WorkloadPrompt({ data }: { data: SessionSummaryResponse }) {
   const n = data.balls.length;
   const marker = `session ${s.id}`;
   const existing = workload.data?.logs.find((l) => l.notes.includes(marker)) ?? null;
-  const day = (s.date || s.created_at).slice(0, 10);
+  // The session's local day: `s.date` is the UTC day, which moves an evening session west of UTC to tomorrow.
+  const day = isoLocalDate(s.created_at);
 
   const count = async () => {
     try {

@@ -146,7 +146,8 @@ function Scene(props: SceneProps) {
         (ghost.style === "outline" ? (
           <GhostOutline tokens={tokens} getPose={getGhostPose} />
         ) : (
-          <GhostWire geo={wireGeo} arm={ghost.arm ?? arm} tokens={tokens} getPose={getGhostPose} />
+          // A mirrored ghost has its left and right joints swapped, so its bowling arm is on the other side.
+          <GhostWire geo={wireGeo} arm={ghost.mirror && ghost.arm ? (ghost.arm === "right" ? "left" : "right") : ghost.arm ?? arm} tokens={tokens} getPose={getGhostPose} />
         ))}
       {showBody && showSigma && showPrimary && <SigmaSpheres getPose={getLivePose} getSigma={getSigma} arm={arm} tokens={tokens} />}
       {showBody && showTrails && <TrailLayer trails={props.trails} tokens={tokens} frameRef={frameRef} reveal={strobe.length === 0} />}

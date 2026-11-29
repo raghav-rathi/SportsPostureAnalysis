@@ -1,9 +1,9 @@
 /**
  * Inspector (spec 8.4): Summary, Metrics, Moments, Ball and Notes. Reads the workbench context; the tab is the
- * `tab` URL query. Only the tab body scrolls. R toggles a voice-over lesson from anywhere on the workbench.
+ * `tab` URL query. Only the tab body scrolls. The R shortcut and the recording reset live in the workbench
+ * layout so a voice-over survives the tablet sheet closing.
  */
-import { useEffect, useId } from "react";
-import { useKeymap } from "../../../lib/keymap";
+import { useId } from "react";
 import { EmptyState, Tabs, cx } from "../../../ui";
 import { FileWarning } from "lucide-react";
 import { useWorkbench, type InspectorTab } from "../WorkbenchContext";
@@ -12,7 +12,7 @@ import { MetricsTab } from "./MetricsTab";
 import { Kinogram, KeyPositions } from "./Moments";
 import { NotesTab } from "./NotesTab";
 import { Block, Note } from "./parts";
-import { resetRecording, toggleLessonRecording, useRecorder } from "./recorder";
+import { useRecorder } from "./recorder";
 import { SummaryTab } from "./SummaryTab";
 
 const TABS: Array<{ value: InspectorTab; label: string }> = [
@@ -28,21 +28,6 @@ export function Inspector({ className }: { className?: string }) {
   const { inspectorTab, setInspectorTab, usable, detail } = wb;
   const rec = useRecorder();
   const idBase = useId();
-
-  // A recording never outlives the ball it belongs to.
-  useEffect(() => () => resetRecording(), [wb.id]);
-
-  useKeymap([
-    {
-      keys: "r",
-      description: rec.phase === "recording" ? "Pause the voice-over" : "Record a voice-over",
-      group: "Notes",
-      run: () => {
-        if (inspectorTab !== "notes") setInspectorTab("notes");
-        toggleLessonRecording();
-      },
-    },
-  ]);
 
   const recordingDot =
     rec.phase === "recording" || rec.phase === "paused" ? (

@@ -118,7 +118,7 @@ function Dashboard({ bowlerId, name, arm, ageBand, sample }: { bowlerId: string;
         <LatestSessionHero
           sessionId={latest.session_id}
           title={session?.title ?? "Session"}
-          date={session?.date ?? latest.created_at}
+          date={latest.created_at}
           balls={sessionBalls}
           ballCount={session?.balls ?? sessionBalls.length}
           focusText={focusText}

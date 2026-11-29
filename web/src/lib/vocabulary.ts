@@ -127,6 +127,9 @@ export const BANNED_WORDS = ["illegal", "chucking", "invalid", "diagnosis", "inj
 export const ICC_ELBOW_SENTENCE =
   "Elbow legality: not assessed. ICC rules need accredited 3D lab testing (at least 250 Hz optical motion capture).";
 
+/** The ICC elbow verdict is permanently refused (AGENTS.md 1.2): never a focus, drill target or chart. */
+export const isRefusedMetric = (key: string) => /^icc_|elbow_legality/i.test(key);
+
 /** Research-aware vocabulary bound to the user's toggle. */
 export function useVocabulary() {
   const research = useResearchView();

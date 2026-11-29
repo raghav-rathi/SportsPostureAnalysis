@@ -91,7 +91,7 @@ interface Pick {
 
 function MarkBounce({ hasBall }: { hasBall: boolean }) {
   const wb = useWorkbench();
-  const { id, setStageTapHandler, setBallOverlay, refresh, events, detail } = wb;
+  const { id, setStageTapHandler, setBallOverlay, refresh, events, detail, mode, setMode } = wb;
   const pb = usePlayback();
   const [marking, setMarking] = useState(false);
   const [pick, setPick] = useState<Pick | null>(null);
@@ -131,6 +131,8 @@ function MarkBounce({ hasBall }: { hasBall: boolean }) {
   }, [setStageTapHandler, setBallOverlay]);
 
   const start = () => {
+    // The bounce is tapped on the video stage.
+    if (mode !== "video" && mode !== "split") setMode("video");
     setMarking(true);
     setPick(null);
     if (events.br !== null && pb.frame <= events.br) pb.seek(Math.min(events.br + 1, pb.numFrames - 1));

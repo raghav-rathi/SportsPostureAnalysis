@@ -1,13 +1,14 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { BookOpen, Film, History, Smartphone, Upload, Video } from "lucide-react";
 import { usePageMeta } from "../../app/pageMeta";
 import { CAPTURE_MODES, href, navigate, useQueryParam, type CaptureMode } from "../../app/router";
-import { Segmented, Skeleton, cx } from "../../ui";
+import { Button, Dialog, Segmented, Skeleton, cx } from "../../ui";
 import { useBreakpoint } from "../../lib/media";
 import { FilmGuide } from "./guide/FilmGuide";
 import { UploadClips } from "./upload/UploadClips";
 import { NetSession } from "./net/NetSession";
 import { TwoPhones } from "./dual/TwoPhones";
+import { captureLeaveMessage } from "./shared/leaveGuard";
 
 // Camera modes are split out so the camera code (and MediaPipe, which LiveCamera imports on demand) stays out of the other modes.
 const LiveCamera = lazy(() => import("./live/LiveCamera"));
@@ -76,7 +77,14 @@ export default function CapturePage() {
   usePageMeta({ title: "New analysis", documentTitle: `${MODES[mode].title} · New analysis` });
 
   // A new history entry per mode, so Back returns to the last one. Leaving the guide drops its section and anchor.
-  const change = (m: CaptureMode) => navigate(href.capture({ mode: m }));
+  const go = (m: CaptureMode) => navigate(href.capture({ mode: m }));
+  // A mode with an unsent recording asks before it is thrown away.
+  const [pending, setPending] = useState<{ mode: CaptureMode; message: string } | null>(null);
+  const change = (m: CaptureMode) => {
+    const message = m === mode ? null : captureLeaveMessage();
+    if (message) setPending({ mode: m, message });
+    else go(m);
+  };
 
   return (
     <div className="space-y-6 pb-8 md:space-y-8">
@@ -90,6 +98,30 @@ export default function CapturePage() {
           <Suspense fallback={<Skeleton height={480} className="w-full rounded-sheet" />}>{mode === "live" ? <LiveCamera /> : <DelayMode />}</Suspense>
         ) : null}
       </div>
+      <Dialog
+        open={!!pending}
+        onClose={() => setPending(null)}
+        size="sm"
+        title="Leave without sending?"
+        description={pending?.message}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPending(null)}>
+              Stay here
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                const m = pending?.mode;
+                setPending(null);
+                if (m) go(m);
+              }}
+            >
+              Discard and leave
+            </Button>
+          </>
+        }
+      />
     </div>
   );
 }

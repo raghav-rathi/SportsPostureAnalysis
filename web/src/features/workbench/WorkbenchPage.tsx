@@ -27,6 +27,8 @@ import { Timeline } from "./timeline/Timeline";
 import { CheckEvents } from "./transport/CheckEvents";
 import { TransportBar } from "./transport/TransportBar";
 import { useWorkbenchKeys } from "./useWorkbenchKeys";
+import { resetRecording, toggleLessonRecording, useRecorder } from "./inspector/recorder";
+import { useKeymap } from "../../lib/keymap";
 import { WorkbenchHeader } from "./WorkbenchHeader";
 import { WorkbenchProvider, eventFramesOf, useWorkbench } from "./WorkbenchContext";
 
@@ -145,10 +147,27 @@ function WorkbenchLayout() {
   const [checking, setChecking] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const caps = useMemo(() => drawingCapabilities(detail.fact_sheet, detail.telemetry), [detail.fact_sheet, detail.telemetry]);
+  const caps = useMemo(() => drawingCapabilities(detail.fact_sheet, detail.telemetry, usable), [detail.fact_sheet, detail.telemetry, usable]);
   const availability = useLayerAvailability();
   const canCheckEvents = !!detail.fact_sheet && !!detail.telemetry;
   const canRetrack = !!detail.telemetry;
+  const rec = useRecorder();
+
+  // A recording never outlives the ball it belongs to. This lives here, not in the Inspector, so closing the
+  // tablet inspector sheet (which unmounts it) keeps a voice-over running.
+  useEffect(() => () => resetRecording(), [id]);
+
+  useKeymap([
+    {
+      keys: "r",
+      description: rec.phase === "recording" ? "Pause the voice-over" : "Record a voice-over",
+      group: "Notes",
+      run: () => {
+        if (wb.inspectorTab !== "notes") wb.setInspectorTab("notes");
+        toggleLessonRecording();
+      },
+    },
+  ]);
 
   // URL `t` changed from outside (a link to a frame of this ball): seek there.
   const [t] = useQueryInt("t");

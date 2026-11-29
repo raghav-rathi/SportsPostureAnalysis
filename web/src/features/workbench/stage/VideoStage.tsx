@@ -30,11 +30,13 @@ import {
   momentChips,
 } from "./overlays";
 import { nearestHandle, newShapeId, paintLoupe, paintShape, shapeDistance, visibleOnFrame, type ShapeEnv } from "./shapes";
+import type { DrawingCaps } from "./tools";
 import {
   ELBOW_GUARDRAIL,
   JI,
   angle2d,
   angle3dAt,
+  bowlingElbowIndex,
   clamp,
   fitAffine,
   isP2,
@@ -81,6 +83,8 @@ export interface VideoStageProps {
   onDrawingCommitted?: (shape: TelestratorShape) => void;
   /** Person boxes in source pixels (bowler re-track mode). */
   trackBoxes?: Array<{ xyxy: [number, number, number, number]; selected?: boolean }> | null;
+  /** Body tracking usable (fact sheet usable): joint taps, snapping and angle readouts. Default true. */
+  bodyAvailable?: boolean;
   ariaLabel?: string;
   className?: string;
 }
@@ -153,6 +157,7 @@ export function VideoStage({
   onSeek,
   onDrawingCommitted,
   trackBoxes,
+  bodyAvailable = true,
   ariaLabel = "Ball video with overlays",
   className,
 }: VideoStageProps) {
@@ -173,7 +178,10 @@ export function VideoStage({
   /** Narrow stages and touch: two smaller angle chips that keep off the controls and the bowler. */
   const compactChips = coarse || (size.w > 1 && size.w < COMPACT_STAGE_PX);
   const [videoState, setVideoState] = useState<"loading" | "ready" | "error">("loading");
+  const [playRefused, setPlayRefused] = useState(false);
   const [selectedJoint, setSelectedJoint] = useState<number | null>(null);
+  /** Whole-shape or handle drag in progress: painted locally, committed once on pointer up. */
+  const movePreviewRef = useRef<TelestratorShape | null>(null);
   const [selectedShape, setSelectedShape] = useState<string | null>(null);
   const [textPrompt, setTextPrompt] = useState<{ pt: P2; screen: P2; value: string } | null>(null);
   const [trailNoisy, setTrailNoisy] = useState(false);
@@ -371,7 +379,7 @@ export function VideoStage({
 
   const nearestJoint = useCallback(
     (screen: P2, maxPx: number, fi: number): number | null => {
-      if (!telemetry) return null;
+      if (!telemetry || !bodyAvailable) return null;
       const g = geo();
       const jp = telemetry.joints2d_px[fi];
       const inFr = telemetry.joint_in_frame?.[fi];
@@ -391,7 +399,7 @@ export function VideoStage({
       }
       return best;
     },
-    [geo, telemetry]
+    [geo, telemetry, bodyAvailable]
   );
 
   // ── Frame image fallback ─────────────────────────────────────────────────
@@ -567,7 +575,7 @@ export function VideoStage({
         );
       }
       // 6. Tapped joint.
-      if (selectedJoint !== null) {
+      if (selectedJoint !== null && bodyAvailable) {
         const jp = telemetry.joints2d_px[rf]?.[selectedJoint];
         if (isP2(jp)) {
           const anchor = g.toS(jp[0], jp[1]);
@@ -620,9 +628,10 @@ export function VideoStage({
       ctx.restore();
     }
     // 8. Drawings.
-    const env: ShapeEnv = { tel: telemetry, frame: rf, arm, toS: g.toS, scale: g.scale, tokens, units, metric, affineAt, verticalAt, paintSource };
+    const env: ShapeEnv = { tel: telemetry, body: bodyAvailable, frame: rf, arm, toS: g.toS, scale: g.scale, tokens, units, metric, affineAt, verticalAt, paintSource };
     if (layers.drawings) {
-      for (const s of drawings) {
+      const mp = movePreviewRef.current;
+      for (const s of mp ? drawings.map((sh) => (sh.id === mp.id ? mp : sh)) : drawings) {
         if (!visibleOnFrame(s, rf)) continue;
         paintShape(ctx, s, env, chips, s.id === selectedShape);
       }
@@ -728,7 +737,7 @@ export function VideoStage({
   drawRef.current = draw;
 
   function snapPoint(v: P2, t: DrawTool, fi: number): { pt: P2; joint: number } {
-    if (!SNAPPING_TOOLS.has(t) || !telemetry) return { pt: v, joint: -1 };
+    if (!SNAPPING_TOOLS.has(t) || !telemetry || !bodyAvailable) return { pt: v, joint: -1 };
     const g = geo();
     const j = nearestJoint(g.toS(v[0], v[1]), SNAP_PX, fi);
     const p = j !== null ? telemetry.joints2d_px[fi]?.[j] : null;
@@ -788,10 +797,11 @@ export function VideoStage({
     pendingSeekRef.current = null;
     lastSyncedRef.current = -1;
     setVideoState("loading");
+    setPlayRefused(false);
   }, [videoUrl]);
 
   const vRate = (analysisFps * rate) / proxyFps;
-  const native = playing && direction > 0 && vRate >= 0.0625 && vRate <= 16 && videoState === "ready";
+  const native = playing && direction > 0 && vRate >= 0.0625 && vRate <= 16 && videoState === "ready" && !playRefused;
   nativeRef.current = native;
 
   useEffect(() => {
@@ -809,8 +819,9 @@ export function VideoStage({
           seekingRef.current = false;
         }
       }
-      v.play().catch(() => {
-        nativeRef.current = false; // autoplay refused: per-frame seeks take over
+      v.play().catch((err: unknown) => {
+        // Autoplay refused (e.g. iOS Low Power Mode): per-frame seeks take over. A pause interrupting play is an AbortError.
+        if (err instanceof DOMException && err.name === "NotAllowedError") setPlayRefused(true);
       });
     } else {
       if (!v.paused) v.pause();
@@ -903,6 +914,7 @@ export function VideoStage({
     const g = geo();
     return {
       tel: telemetry,
+      body: bodyAvailable,
       frame: frameRef.current,
       arm,
       toS: g.toS,
@@ -914,7 +926,7 @@ export function VideoStage({
       verticalAt,
       paintSource: () => undefined,
     };
-  }, [geo, telemetry, arm, tokens, units, metric, affineAt, verticalAt]);
+  }, [geo, telemetry, bodyAvailable, arm, tokens, units, metric, affineAt, verticalAt]);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!interactive) return;
@@ -1047,10 +1059,13 @@ export function VideoStage({
           }
         } else {
           next.points = o.points.map((p) => [p[0] + dv[0], p[1] + dv[1]] as [number, number]);
-          next.snap_joints = undefined; // moved as a whole: no longer anchored
+          // Moved as a whole: no longer anchored, except an angle vertex on the bowling-arm elbow stays on it
+          // so the guardrail keeps refusing a number.
+          const elbow = bowlingElbowIndex(arm);
+          next.snap_joints = o.type === "angle" && o.snap_joints?.[1] === elbow ? o.points.map((_, k) => (k === 1 ? elbow : -1)) : undefined;
         }
         if (!next.snap_joints) delete next.snap_joints;
-        onDrawingsChange(drawings.map((sh) => (sh.id === o.id ? next : sh)));
+        movePreviewRef.current = next;
       }
     }
     drawRef.current();
@@ -1062,6 +1077,13 @@ export function VideoStage({
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag) return;
+    if (drag.kind === "move") {
+      const mp = movePreviewRef.current;
+      movePreviewRef.current = null;
+      if (drag.moved && mp && onDrawingsChange) onDrawingsChange(drawings.map((sh) => (sh.id === mp.id ? mp : sh)));
+      drawRef.current();
+      return;
+    }
     const s = local(e);
     const g = geo();
     if (drag.kind === "tap" && !drag.moved) {
@@ -1274,7 +1296,7 @@ function jointPlainName(idx: number): string {
   return JOINT_PLAIN[SMPL24[idx]] ?? "Joint";
 }
 
-/** Whether the ruler (calibrated metres) and plumb line (calibrated gravity) are available for a clip. */
-export function drawingCapabilities(factSheet: BiomechanicalFactSheet | null, telemetry: TelemetryV2 | null) {
-  return { ruler: !!factSheet?.calibration?.is_metric_calibrated, plumb: gravityCalibrated(factSheet, telemetry) };
+/** Whether the ruler (calibrated metres), plumb line (calibrated gravity) and angle tool (usable body) are available for a clip. */
+export function drawingCapabilities(factSheet: BiomechanicalFactSheet | null, telemetry: TelemetryV2 | null, usable: boolean): DrawingCaps {
+  return { ruler: !!factSheet?.calibration?.is_metric_calibrated, plumb: gravityCalibrated(factSheet, telemetry), angle: usable };
 }

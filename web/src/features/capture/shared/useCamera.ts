@@ -34,6 +34,9 @@ export function useCamera() {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  // Bumped by every open, stop and unmount so a permission prompt that resolves late is thrown away.
+  const openSeq = useRef(0);
+  const unmounted = useRef(false);
 
   const stopTracks = () => {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -41,6 +44,7 @@ export function useCamera() {
   };
 
   const open = useCallback(async (id: string | null) => {
+    const seq = ++openSeq.current;
     setStatus("starting");
     setFailure(null);
     stopTracks();
@@ -56,18 +60,25 @@ export function useCamera() {
           frameRate: { ideal: 60 },
         },
       });
+      if (seq !== openSeq.current || unmounted.current) {
+        s.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = s;
       setStream(s);
       setStatus("live");
       const active = s.getVideoTracks()[0]?.getSettings().deviceId ?? id;
       setDeviceId(active ?? null);
       const all = await navigator.mediaDevices.enumerateDevices();
+      if (seq !== openSeq.current || unmounted.current) return;
       setDevices(all.filter((d) => d.kind === "videoinput"));
       s.getVideoTracks()[0]?.addEventListener("ended", () => {
+        if (streamRef.current !== s) return;
         setStatus("error");
         setFailure({ reason: "The camera stopped.", fix: "It may have been unplugged or taken by another app. Press Start camera again." });
       });
     } catch (err) {
+      if (seq !== openSeq.current || unmounted.current) return;
       setStatus("error");
       setFailure(cameraFailure(err));
     }
@@ -76,12 +87,20 @@ export function useCamera() {
   const start = useCallback(() => open(deviceId), [open, deviceId]);
   const switchTo = useCallback((id: string) => open(id), [open]);
   const stop = useCallback(() => {
+    openSeq.current += 1;
     stopTracks();
     setStream(null);
     setStatus("idle");
   }, []);
 
-  useEffect(() => () => stopTracks(), []);
+  useEffect(() => {
+    unmounted.current = false;
+    return () => {
+      unmounted.current = true;
+      openSeq.current += 1;
+      stopTracks();
+    };
+  }, []);
 
   const settings = stream?.getVideoTracks()[0]?.getSettings() ?? null;
   return { status, stream, failure, devices, deviceId, settings, start, stop, switchTo };

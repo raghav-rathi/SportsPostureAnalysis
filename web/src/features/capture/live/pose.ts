@@ -38,6 +38,13 @@ export function loadPoseLandmarker(): Promise<PoseLandmarker> {
   return loading;
 }
 
+/** Closes the shared instance; the next `loadPoseLandmarker()` builds a fresh one. */
+export function releasePoseLandmarker(): void {
+  const current = loading;
+  loading = null;
+  current?.then((lm) => lm.close()).catch(() => {});
+}
+
 // BlazePose landmark indices.
 const NOSE = 0;
 const L_SHOULDER = 11;

@@ -10,7 +10,7 @@ import { Button, Checkbox, EmptyState, IconButton, Kbd, ProgressBar, Skeleton, T
 import { useWorkbench } from "../WorkbenchContext";
 import { relLabel } from "./model";
 import { Block, Note } from "./parts";
-import { formatClock, pauseRecording, recordingSupport, resetRecording, resumeRecording, startRecording, stopRecording, useRecorder, type RecordingKind } from "./recorder";
+import { formatClock, pauseRecording, recordingSupport, resetRecording, resumeRecording, startLessonSoon, startRecording, stopRecording, useRecorder, type RecordingKind } from "./recorder";
 
 export function NotesTab() {
   return (
@@ -94,7 +94,7 @@ function Recorder() {
     if (kind === "lesson" && mode !== "video" && mode !== "split") {
       setMode("video");
       // Wait for the video stage to mount before capturing it.
-      window.setTimeout(() => void startRecording("lesson"), 400);
+      startLessonSoon(400);
       return;
     }
     void startRecording(kind);
@@ -276,7 +276,14 @@ function NotesList() {
           action:
             media[n.id] || n.tag === "voiceover"
               ? undefined
-              : { label: "Undo", onClick: () => add.mutate({ body: n.body, tag: n.tag, frame_idx: n.frame_idx, timestamp_s: n.timestamp_s }) },
+              : {
+                  label: "Undo",
+                  onClick: () =>
+                    add.mutate(
+                      { body: n.body, tag: n.tag, frame_idx: n.frame_idx, timestamp_s: n.timestamp_s },
+                      { onError: (err) => toast({ title: "Could not restore the note", description: errorMessage(err), tone: "error" }) }
+                    ),
+                },
         }),
       onError: (err) => toast({ title: "Could not delete the note", description: errorMessage(err), tone: "error" }),
     });

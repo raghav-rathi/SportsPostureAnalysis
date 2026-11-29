@@ -155,9 +155,11 @@ function NumbersView({ a, b, refModel, aId, bId }: { a: DeliveryDetail; b: Deliv
       <Section title="Phase durations" description={refModel ? "Ball A against the reference model's phase timing." : "How long each phase took on each ball."} level={3}>
         {phases.length ? <PhaseTable phases={phases} research={research} /> : <p className="text-ink-3">The shared events were not detected on both clips, so phases cannot be compared.</p>}
       </Section>
-      {bId ? (
+      {bId === aId ? (
+        <p className="text-ink-3">A and B are the same ball. Pick a different ball for B to compare measured values.</p>
+      ) : bId ? (
         <Section title="Measured differences" description="A change counts only when it is bigger than the noise on both balls." level={3}>
-          {cmp.isError ? <ErrorState compact error={cmp.error} onRetry={() => cmp.refetch()} /> : !cmp.data ? <Skeleton height={240} /> : <DeltaTable data={cmp.data} />}
+          {cmp.isError ? <ErrorState compact error={cmp.error} onRetry={() => cmp.refetch()} /> : !cmp.data ? <Skeleton height={240} /> : <DeltaTable data={cmp.data} a={a} b={b} />}
         </Section>
       ) : (
         <p className="text-ink-3">A reference model has no measured values with ranges, so only phase timing is compared.</p>
@@ -166,10 +168,12 @@ function NumbersView({ a, b, refModel, aId, bId }: { a: DeliveryDetail; b: Deliv
   );
 }
 
-function DeltaTable({ data }: { data: CompareResponse }) {
-  const rows = data.extended_rows?.length
-    ? data.extended_rows.map((r) => ({ key: r.metric_key, title: r.title, unit: r.unit, a: r.a, b: r.b, change: r.change, plain: r.difference_plain }))
-    : data.rows.map((r) => ({ key: r.checkpoint_id, title: r.title, unit: "", a: r.a, b: r.b, change: r.change, plain: r.difference_plain }));
+function DeltaTable({ data, a, b }: { data: CompareResponse; a: DeliveryDetail; b: DeliveryDetail | null }) {
+  // Checkpoint rows first (the summary above is built from them), then the extended rows they don't cover.
+  const cpUnit = new Map([...(b?.story?.checkpoints ?? []), ...(a.story?.checkpoints ?? [])].map((c) => [c.id, c.unit]));
+  const checkpointRows = data.rows.map((r) => ({ key: `cp:${r.checkpoint_id}`, title: r.title, unit: cpUnit.get(r.checkpoint_id) ?? "", a: r.a, b: r.b, change: r.change, plain: r.difference_plain }));
+  const extendedRows = (data.extended_rows ?? []).map((r) => ({ key: r.metric_key, title: r.title, unit: r.unit, a: r.a, b: r.b, change: r.change, plain: r.difference_plain }));
+  const rows = [...checkpointRows, ...extendedRows];
   return (
     <div className="flex flex-col gap-2">
       <p className="text-ink-2">{data.summary}</p>

@@ -1,7 +1,7 @@
-import { useCallback, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { cx } from "../cx";
-import { useLayer, usePresence } from "./layers";
+import { focusableIn, useLayer, usePresence } from "./layers";
 import { useAnchoredPosition, type Placement } from "./position";
 
 export interface TriggerProps {
@@ -46,6 +46,13 @@ export function Popover({ trigger, children, label, placement = "bottom-start", 
   const close = useCallback(() => setOpen(false), [setOpen]);
 
   useLayer({ open, onDismiss: close, element: panelRef, trigger: triggerRef });
+
+  // Move focus into the panel on open (first control, else the panel), unless a child already took it (autoFocus).
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!open || !mounted || !panel || panel.contains(document.activeElement)) return;
+    (focusableIn(panel)[0] ?? panel).focus({ preventScroll: true });
+  }, [open, mounted]);
 
   return (
     <>

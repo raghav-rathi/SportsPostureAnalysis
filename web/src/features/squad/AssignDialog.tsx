@@ -3,8 +3,8 @@ import { errorMessage } from "../../lib/api";
 import { isoLocalDate } from "../../lib/format";
 import { useDictionary, useDrills, usePlan, useUpdatePlan } from "../../lib/queries";
 import type { PlanUpdateRequest } from "../../lib/types";
-import { PHASE_LABEL } from "../../lib/vocabulary";
-import { Button, Checkbox, Combobox, Dialog, Input, Skeleton, toast } from "../../ui";
+import { isRefusedMetric, PHASE_LABEL } from "../../lib/vocabulary";
+import { Button, Checkbox, Combobox, Dialog, ErrorState, Input, Skeleton, toast } from "../../ui";
 
 const MAX_DRILLS = 12;
 
@@ -29,11 +29,13 @@ export function AssignDialog({ bowlerId, bowlerName, open, onClose }: { bowlerId
 
   const options = useMemo(
     () =>
-      (dict.data ?? []).map((e) => ({
-        value: e.key,
-        label: e.plain_label || e.label,
-        group: PHASE_LABEL[e.phase] ?? e.phase,
-      })),
+      (dict.data ?? [])
+        .filter((e) => !isRefusedMetric(e.key))
+        .map((e) => ({
+          value: e.key,
+          label: e.plain_label || e.label,
+          group: PHASE_LABEL[e.phase] ?? e.phase,
+        })),
     [dict.data]
   );
   const drillGroups = useMemo(() => {
@@ -44,8 +46,12 @@ export function AssignDialog({ bowlerId, bowlerName, open, onClose }: { bowlerId
 
   const save = async () => {
     const before = plan.data;
+    // Saving replaces the drills, so it waits for the plan (a failed load must not wipe them).
+    if (!before) return;
     const body: PlanUpdateRequest = { assigned_by: "coach", drill_ids: drillIds };
-    const focusChanged = (before?.focus?.metric_key ?? null) !== metric || (before?.focus?.retest_due ?? "") !== retest;
+    const focusChanged = (before.focus?.metric_key ?? null) !== metric || (before.focus?.retest_due ?? "") !== retest;
+    // No ball or frame is sent: with the same metric the backend changes only the retest date and keeps the
+    // focus ball and any recorded retest; a new metric starts a new focus.
     if (focusChanged) body.focus = metric ? { metric_key: metric, retest_due: retest || null } : null;
     try {
       await update.mutateAsync(body);
@@ -71,13 +77,15 @@ export function AssignDialog({ bowlerId, bowlerName, open, onClose }: { bowlerId
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" loading={update.isPending} disabled={plan.isLoading} onClick={save}>
+          <Button variant="primary" loading={update.isPending} disabled={!plan.data || plan.isError} onClick={save}>
             Save plan
           </Button>
         </>
       }
     >
-      {plan.isLoading || dict.isLoading ? (
+      {plan.isError ? (
+        <ErrorState error={plan.error} onRetry={() => plan.refetch()} compact />
+      ) : !plan.data || dict.isLoading ? (
         <Skeleton lines={5} />
       ) : (
         <div className="flex flex-col gap-5">

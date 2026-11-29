@@ -3,22 +3,29 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../../lib/api";
 import { cx } from "../../../ui";
 
+/** Small LRU: the 1280 px frame JPEGs of every ball visited would otherwise stay in memory for the session. */
+const CACHE_MAX = 48;
 const cache = new Map<string, Promise<HTMLImageElement>>();
 
 /** Load a same-origin image once per URL (canvas-safe, so the kinogram and share card can export PNGs). */
 export function loadImage(url: string): Promise<HTMLImageElement> {
   let p = cache.get(url);
-  if (!p) {
-    p = new Promise<HTMLImageElement>((resolve, reject) => {
-      const img = new Image();
-      img.decoding = "async";
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error("Could not load that frame."));
-      img.src = url;
-    });
-    p.catch(() => cache.delete(url));
+  if (p) {
+    // Refresh its place in the LRU order.
+    cache.delete(url);
     cache.set(url, p);
+    return p;
   }
+  p = new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.decoding = "async";
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Could not load that frame."));
+    img.src = url;
+  });
+  p.catch(() => cache.delete(url));
+  cache.set(url, p);
+  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value as string);
   return p;
 }
 

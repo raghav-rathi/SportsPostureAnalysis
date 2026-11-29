@@ -388,7 +388,10 @@ def robustness_notices(fs: BiomechanicalFactSheet) -> List[StoryNotice]:
         out.append(StoryNotice(id=f"refusal_{ref.get('code')}", title=str(ref["message"]), body=str(ref.get("hint") or "")))
     block = (fs.metadata or {}).get("limiters_blocked")
     if isinstance(block, str) and block and fs.events.is_complete_delivery and fs.usable:
-        out.append(StoryNotice(id="drills_withheld", title="No drills from this ball", body=block))
+        # The stored reason is a standalone sentence that starts with the title; under the title, show only the cause.
+        title = "No drills from this ball"
+        body = block[len(title) + 2:] if block.startswith(f"{title}: ") else block
+        out.append(StoryNotice(id="drills_withheld", title=title, body=body[:1].upper() + body[1:]))
     return out
 
 

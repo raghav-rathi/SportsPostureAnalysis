@@ -43,7 +43,7 @@ export function ChartsDrawer({ open, onOpenChange }: ChartsDrawerProps) {
                 if (!open) onOpenChange(true);
               }}
               className={cx(
-                "h-7 rounded-chip px-2.5 text-sm font-medium transition-colors duration-fast ease-std",
+                "h-7 rounded-chip px-2.5 text-sm font-medium transition-colors duration-fast ease-std coarse:min-h-target",
                 open && tab === t.value ? "bg-surface-4 text-ink-1" : "text-ink-3 hover:text-ink-1"
               )}
             >
@@ -56,7 +56,7 @@ export function ChartsDrawer({ open, onOpenChange }: ChartsDrawerProps) {
           onClick={() => onOpenChange(!open)}
           aria-expanded={open}
           aria-label={open ? "Hide charts" : "Show charts"}
-          className="ml-auto grid h-7 w-7 place-items-center rounded-chip text-ink-3 hover:bg-surface-3 hover:text-ink-1"
+          className="ml-auto grid h-7 w-7 place-items-center rounded-chip text-ink-3 hover:bg-surface-3 hover:text-ink-1 coarse:min-h-target coarse:min-w-target"
         >
           {open ? <ChevronDown size={16} strokeWidth={1.75} /> : <ChevronUp size={16} strokeWidth={1.75} />}
         </button>
@@ -173,7 +173,7 @@ function AnglesChart() {
               type="button"
               aria-pressed={on}
               onClick={() => setShown(on ? visible.filter((k) => k !== c.key) : [...visible, c.key])}
-              className={cx("inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-caption", on ? "border-line-3 text-ink-1" : "border-line-1 text-ink-3")}
+              className={cx("inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-caption coarse:min-h-target", on ? "border-line-3 text-ink-1" : "border-line-1 text-ink-3")}
             >
               <span className="h-2 w-2 rounded-full" style={{ background: `var(--data-${c.colour})` }} />
               {c.label}

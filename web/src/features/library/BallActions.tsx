@@ -186,6 +186,8 @@ export function ExportDialog({ open, onClose, balls }: { open: boolean; onClose:
   useEffect(() => {
     setBundle(null);
     setError(null);
+    if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    urlRef.current = null;
   }, [idsKey, open]);
   useEffect(
     () => () => {

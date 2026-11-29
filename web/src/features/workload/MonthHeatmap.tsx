@@ -46,14 +46,16 @@ export function MonthHeatmap({ logs, dayLimit }: { logs: WorkloadLog[]; dayLimit
           </div>
         }
       />
-      <div role="grid" aria-label={`Balls per day in ${label}`} className="grid grid-cols-7 gap-1.5">
+      <div aria-hidden className="grid grid-cols-7 gap-1.5">
         {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
-          <div key={d} role="columnheader" className="pb-1 text-center text-caption text-ink-3">
+          <div key={d} className="pb-1 text-center text-caption text-ink-3">
             {d}
           </div>
         ))}
+      </div>
+      <ol aria-label={`Balls per day in ${label}`} className="grid grid-cols-7 gap-1.5">
         {Array.from({ length: lead }, (_, i) => (
-          <div key={`lead-${i}`} aria-hidden />
+          <li key={`lead-${i}`} aria-hidden />
         ))}
         {cells.map((d, i) => {
           const v = byDate.get(d);
@@ -61,10 +63,8 @@ export function MonthHeatmap({ logs, dayLimit }: { logs: WorkloadLog[]; dayLimit
           const future = d > today;
           const step = balls > 0 ? STEPS[Math.min(STEPS.length - 1, Math.floor((balls / peak) * STEPS.length))] : null;
           return (
-            <div
+            <li
               key={d}
-              role="gridcell"
-              aria-label={`${i + 1} ${label}: ${future ? "still to come" : balls ? `${balls} balls${v?.pain ? ", pain reported" : ""}` : "rest day"}`}
               className={cx(
                 "relative flex h-11 flex-col justify-between rounded-chip p-1.5 text-caption sm:h-14",
                 future ? "border border-dashed border-line-1 text-ink-4" : step ?? "bg-surface-1 text-ink-3",
@@ -73,12 +73,19 @@ export function MonthHeatmap({ logs, dayLimit }: { logs: WorkloadLog[]; dayLimit
                 v?.pain && "outline outline-2 outline-offset-[-2px] outline-warning"
               )}
             >
-              <span className="tabular leading-none">{i + 1}</span>
-              {balls > 0 ? <span className="hidden self-end font-semibold tabular leading-none sm:block">{balls}</span> : null}
-            </div>
+              <span className="sr-only">{`${i + 1} ${label}: ${future ? "still to come" : balls ? `${balls} balls${v?.pain ? ", pain reported" : ""}` : "rest day"}`}</span>
+              <span aria-hidden className="tabular leading-none">
+                {i + 1}
+              </span>
+              {balls > 0 ? (
+                <span aria-hidden className="hidden self-end font-semibold tabular leading-none sm:block">
+                  {balls}
+                </span>
+              ) : null}
+            </li>
           );
         })}
-      </div>
+      </ol>
       <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-caption text-ink-3">
         <span className="inline-flex items-center gap-1.5">
           Fewer

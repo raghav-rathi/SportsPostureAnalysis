@@ -4,14 +4,14 @@
  */
 import { Cloud, CloudOff, Eraser, Loader, Pin, PinOff, Redo2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { Button, IconButton, Kbd, Tooltip, cx } from "../../../ui";
-import { TOOLS, TOOL_UNAVAILABLE } from "./tools";
+import { TOOLS, toolUnavailable, type DrawingCaps } from "./tools";
 import type { DrawTool } from "./VideoStage";
 import type { DrawingsApi, SaveState } from "./useDrawings";
 
 export interface ToolDockProps {
   tool: DrawTool;
   onTool: (t: DrawTool) => void;
-  caps: { ruler: boolean; plumb: boolean };
+  caps: DrawingCaps;
   drawingsApi: DrawingsApi;
   frame: number;
   pinNew: boolean;
@@ -56,7 +56,7 @@ export function ToolDock({ tool, onTool, caps, drawingsApi, frame, pinNew, onPin
   const frameCount = drawingsApi.drawings.filter((s) => s.frame === frame && !s.pinned_all_frames).length;
 
   const toolButton = (t: (typeof TOOLS)[number]) => {
-    const unavailable = (t.id === "ruler" && !caps.ruler) || (t.id === "plumb" && !caps.plumb) ? TOOL_UNAVAILABLE[t.id] : null;
+    const unavailable = toolUnavailable(t.id, caps);
     const active = tool === t.id;
     const btn = (
       <button

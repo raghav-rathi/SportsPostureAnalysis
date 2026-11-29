@@ -11,8 +11,10 @@ export type PlanRole = "bowler" | "coach";
 export const roleStore = persistedStore<PlanRole>("spa.v6.train.role", "bowler", (raw) => (raw === "coach" ? "coach" : "bowler"));
 
 /**
- * This week's plan (spec 7.7): planned bowling days checked against the workload guideline, the assigned
- * drills (with who assigned them) and the sets logged this week.
+ * This week's plan (spec 7.7): planned bowling days shown as plain counts beside the governing-body day rules
+ * the backend sends for this age band (ECB, and Cricket Australia for under-13 to under-19), the assigned
+ * drills (with who assigned them) and the sets logged this week. The planned week is not judged here: status
+ * words come only from the backend, which checks the logged days on the Workload page.
  */
 export function WeekPlan({
   bowlerId,
@@ -36,12 +38,17 @@ export function WeekPlan({
   const bowled = new Map((workload?.daily_series_28d ?? []).map((d) => [d.date, d.balls]));
   const plannedThisWeek = week.filter((d) => planned.has(d));
   let pairs = 0;
-  for (let i = 1; i < week.length; i++) if (planned.has(week[i]) && planned.has(week[i - 1])) pairs += 1;
-  const maxDays = workload?.max_days_per_week ?? null;
-  const junior = !!workload && !workload.adult_note;
-  const checks: Array<{ ok: boolean; text: string }> = [];
-  if (maxDays !== null) checks.push({ ok: plannedThisWeek.length <= maxDays, text: `${plannedThisWeek.length} of at most ${maxDays} bowling days` });
-  if (junior) checks.push({ ok: pairs <= 1, text: pairs === 0 ? "No back-to-back days" : `${pairs} pair${pairs > 1 ? "s" : ""} of back-to-back days (the ECB allows 1)` });
+  let run = 0;
+  let longestRun = 0;
+  for (let i = 0; i < week.length; i++) {
+    run = planned.has(week[i]) ? run + 1 : 0;
+    longestRun = Math.max(longestRun, run);
+    if (run >= 2) pairs += 1;
+  }
+  const dayRules = (workload?.rules ?? []).filter((r) => r.id === "ecb_days" || r.id === "ca_training_days");
+  const plannedText = plannedThisWeek.length
+    ? `Planned: ${plannedThisWeek.length} bowling day${plannedThisWeek.length === 1 ? "" : "s"}, ${pairs} back-to-back pair${pairs === 1 ? "" : "s"}, longest run ${longestRun} day${longestRun === 1 ? "" : "s"}`
+    : "Planned: no bowling days";
   const byId = new Map(drills.map((d) => [d.id, d]));
   const weekLogs = plan.logs.filter((l) => l.date >= week[0] && l.date <= week[6]);
 
@@ -89,16 +96,21 @@ export function WeekPlan({
           );
         })}
       </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {checks.map((c) => (
-          <Tag key={c.text} tone={c.ok ? "positive" : "warning"}>
-            {c.ok ? "Within: " : "Over: "}
-            {c.text}
-          </Tag>
-        ))}
-        {!junior && workload ? <span className="text-sm text-ink-3">No published day limits for adults, so the plan is not checked against one.</span> : null}
-        <a href={href.workload()} className="text-sm text-ink-2 underline underline-offset-2 hover:text-ink-1">
-          See the guidance
+      <div className="mt-3 flex flex-col gap-2">
+        <p className="text-sm tabular text-ink-1">{plannedText}</p>
+        {dayRules.length ? (
+          <ul className="flex flex-col gap-1">
+            {dayRules.map((r) => (
+              <li key={r.id} className="text-sm text-ink-2">
+                <span className="font-medium text-ink-1">{r.source.body}:</span> {r.limit_text}
+              </li>
+            ))}
+          </ul>
+        ) : workload ? (
+          <p className="text-sm text-ink-3">No published day limits for this age group, so there is no day rule to set the plan beside.</p>
+        ) : null}
+        <a href={href.workload()} className="self-start text-sm text-ink-2 underline underline-offset-2 hover:text-ink-1">
+          See the guidance and how the logged days compare
         </a>
       </div>
 

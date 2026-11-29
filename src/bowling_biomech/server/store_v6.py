@@ -402,6 +402,13 @@ def clear_focus(db: "StudioDatabase", bowler_id: str) -> None:
         con.execute("DELETE FROM v6_plan_focus WHERE bowler_id = ?", (bowler_id,))
 
 
+def set_focus_retest_due(db: "StudioDatabase", bowler_id: str, retest_due: Optional[str]) -> None:
+    """Change only the retest date; the focus ball, frame, set time and any recorded retest stay."""
+    due = retest_due or (datetime.now(timezone.utc).date() + timedelta(days=14)).isoformat()
+    with db._conn() as con:
+        con.execute("UPDATE v6_plan_focus SET retest_due = ? WHERE bowler_id = ?", (due, bowler_id))
+
+
 def set_retest(db: "StudioDatabase", bowler_id: str, delivery_id: Optional[str]) -> None:
     with db._conn() as con:
         con.execute("UPDATE v6_plan_focus SET retest_delivery_id = ? WHERE bowler_id = ?", (delivery_id, bowler_id))

@@ -22,6 +22,8 @@ export interface PitchGhostData {
   arm?: "right" | "left";
   mirror: boolean;
   disclaimer?: string;
+  /** Show this ghost frame whatever the primary frame (compare, B stepped on its own). */
+  hold?: number;
 }
 
 export type PitchGhost = PitchGhostData & { style?: "wireframe" | "outline"; visible?: boolean };

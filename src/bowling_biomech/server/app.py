@@ -94,7 +94,7 @@ from .security import (
     allowed_origins_from_env,
     load_or_create_install_token,
 )
-from .store_v6 import bowler_profile, pop_note_media, purge_expired
+from .store_v6 import bowler_profile, pop_note_media, purge_expired, update_bowler_profile
 from .uploads import ReceivedUpload, ensure_free_space, receive_multipart_upload, validate_video_file
 from .video_proxy import (
     FrameOutOfRange,
@@ -335,6 +335,7 @@ class CreateBowlerRequest(_Strict):
     name: str = Field(..., min_length=1, max_length=120)
     bowling_arm: Arm = "right"
     age_band: str = Field(default="adult", max_length=32)
+    height_m: Optional[float] = Field(default=None, ge=0.9, le=2.3)
 
 
 class UploadForm(_Strict):
@@ -1493,6 +1494,9 @@ def create_app(
         if not clean_name:
             raise api_error(422, "invalid_input", "The bowler's name cannot be empty.", "Type a name.")
         bowler = db.create_bowler(clean_name, bowling_arm=req.bowling_arm, age_band=req.age_band.strip().lower() or "adult")
+        if req.height_m is not None:
+            # Saved in the same request, so a client never has to retry a follow-up PATCH (a retry would duplicate the bowler).
+            update_bowler_profile(db, bowler["id"], {"height_m": float(req.height_m)})
         return {"bowler": {**bowler, "delivery_count": 0, "last_delivery_at": None}}
 
     @app.get("/api/bowlers/{bowler_id}/progress")

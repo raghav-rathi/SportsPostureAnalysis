@@ -340,17 +340,23 @@ export function uploadWithProgress<T>(
 ): Promise<T> {
   const attempt = (token: string) =>
     new Promise<{ status: number; text: string; type: string }>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(networkError(new DOMException("aborted", "AbortError")));
+        return;
+      }
       const xhr = new XMLHttpRequest();
+      const onAbort = () => xhr.abort();
       xhr.open("POST", path);
       xhr.setRequestHeader(TOKEN_HEADER, token);
       xhr.setRequestHeader("Accept", "application/json");
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
       };
+      xhr.onloadend = () => signal?.removeEventListener("abort", onAbort);
       xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText, type: xhr.getResponseHeader("content-type") ?? "" });
       xhr.onerror = () => reject(networkError(new TypeError("network")));
       xhr.onabort = () => reject(networkError(new DOMException("aborted", "AbortError")));
-      signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+      signal?.addEventListener("abort", onAbort, { once: true });
       xhr.send(form);
     });
 
@@ -439,14 +445,8 @@ export const api = {
   bowlers: {
     list: () => request<{ bowlers: BowlerSummary[] }>("/api/bowlers"),
     get: (id: string) => request<{ bowler: BowlerProfile }>(`/api/bowlers/${enc(id)}`),
-    /** POST accepts name, arm and age band only; a height is saved with a follow-up PATCH of the profile. */
-    create: async ({ height_m, ...body }: BowlerCreateRequest) => {
-      const res = await post<{ bowler: BowlerSummary }>("/api/bowlers", body);
-      if (height_m !== null && height_m !== undefined) {
-        await patch<{ bowler: BowlerProfile }>(`/api/bowlers/${enc(res.bowler.id)}`, { height_m });
-      }
-      return res;
-    },
+    /** Name, arm, age band and an optional height in one request. */
+    create: (body: BowlerCreateRequest) => post<{ bowler: BowlerSummary }>("/api/bowlers", body),
     update: (id: string, body: BowlerPatchRequest) => patch<{ bowler: BowlerProfile }>(`/api/bowlers/${enc(id)}`, body),
     /** Deleting a bowler needs their exact name as confirmation. */
     remove: (id: string, confirmName: string) => del<{ deleted: boolean }>(`/api/bowlers/${enc(id)}`, { confirm: confirmName }),

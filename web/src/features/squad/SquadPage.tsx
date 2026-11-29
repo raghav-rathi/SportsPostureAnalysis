@@ -123,7 +123,7 @@ function BowlerCard({ entry, sample, onAssign }: { entry: SquadEntry; sample: bo
           <dd className="mt-0.5 text-ink-1">
             {entry.last_session ? (
               <a href={href.session(entry.last_session.id)} className="hover:underline">
-                {formatDate(entry.last_session.date)}, {entry.last_session.balls} {entry.last_session.balls === 1 ? "ball" : "balls"}
+                {formatDate(entry.last_session.created_at)}, {entry.last_session.balls} {entry.last_session.balls === 1 ? "ball" : "balls"}
               </a>
             ) : (
               <span className="text-ink-3">None yet</span>

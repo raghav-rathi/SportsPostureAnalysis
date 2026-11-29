@@ -24,6 +24,13 @@ export interface CheckEventsProps {
 }
 
 const isEventKey = (k: string): k is EventKey => (EVENT_ORDER as string[]).includes(k);
+/** Event pairs that must be on different frames (server rule `event_order`). */
+const STRICT_PAIRS: Array<[EventKey, EventKey]> = [
+  ["bfc", "ffc"],
+  ["uah", "br"],
+  ["ffc", "br"],
+];
+const frameText = (f: number | null | undefined) => (typeof f === "number" ? String(Math.round(f)) : "none");
 
 export function CheckEvents({ region, onClose, className }: CheckEventsProps) {
   const wb = useWorkbench();
@@ -93,10 +100,19 @@ export function CheckEvents({ region, onClose, className }: CheckEventsProps) {
     for (let i = 1; i < seq.length; i++) {
       if (seq[i].f < seq[i - 1].f) return `${eventLabel(seq[i].k, research, true)} comes before ${eventLabel(seq[i - 1].k, research)}.`;
     }
+    // The server also rejects these pairs on the same frame.
+    for (const [a, b] of STRICT_PAIRS) {
+      const fa = seq.find((x) => x.k === a)?.f;
+      const fb = seq.find((x) => x.k === b)?.f;
+      if (fa !== undefined && fa === fb) return `${eventLabel(a, research, true)} and ${eventLabel(b, research)} cannot be on the same frame.`;
+    }
     return null;
   }, [proposed, resets, research]);
 
+  const savingRef = useRef(false);
   const save = async () => {
+    if (savingRef.current || edit.isPending) return;
+    savingRef.current = true;
     try {
       await edit.mutateAsync(changes);
       await wb.refresh();
@@ -104,6 +120,8 @@ export function CheckEvents({ region, onClose, className }: CheckEventsProps) {
       onClose();
     } catch (err) {
       toast({ title: "Could not save your event edits", description: errorMessage(err), tone: "error" });
+    } finally {
+      savingRef.current = false;
     }
   };
 
@@ -243,7 +261,7 @@ export function CheckEvents({ region, onClose, className }: CheckEventsProps) {
               <li key={h.id} className="flex items-baseline justify-between gap-3 text-sm">
                 <span className="text-ink-2">
                   {isEventKey(h.event) ? eventLabel(h.event, research, true) : h.event}:{" "}
-                  <span className="tabular font-mono">{h.reset ? "reset to detected" : `frame ${h.old ?? "none"} → ${h.new ?? "none"}`}</span>
+                  <span className="tabular font-mono">{h.reset ? "reset to detected" : `frame ${frameText(h.old)} → ${frameText(h.new)}`}</span>
                 </span>
                 <span className="shrink-0 text-caption text-ink-3">
                   {h.who ? `${h.who}, ` : ""}

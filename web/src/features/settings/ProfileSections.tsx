@@ -51,7 +51,9 @@ function ProfileForm({ profile }: { profile: BowlerProfile }) {
   if (name.trim() !== profile.name) patch.name = name.trim();
   if (arm !== profile.bowling_arm) patch.bowling_arm = arm;
   if (ageBand !== profile.age_band) patch.age_band = ageBand;
-  if (heightM !== profile.height_m && !heightInvalid) patch.height_m = heightM;
+  // Compared in whole centimetres, as shown, so a stored 1.755 m does not start the form dirty.
+  if (!heightInvalid && (heightM === null ? profile.height_m !== null : profile.height_m === null || Math.round(heightM * 100) !== Math.round(profile.height_m * 100)))
+    patch.height_m = heightM;
   if (growth !== profile.growth_spurt) patch.growth_spurt = growth;
   const dirty = Object.keys(patch).length > 0;
   const bandOptions: Array<{ value: string; label: string }> = AGE_BANDS.map((b) => ({ value: b, label: AGE_BAND_LABEL[b] }));

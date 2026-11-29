@@ -4,7 +4,7 @@ import { href, useRoute } from "../../app/router";
 import { useDictionary } from "../../lib/queries";
 import { useResearchView } from "../../lib/prefs";
 import type { MetricDictionaryEntry } from "../../lib/types";
-import { PHASE_LABEL, VIEW_LABEL } from "../../lib/vocabulary";
+import { ICC_ELBOW_SENTENCE, isRefusedMetric, PHASE_LABEL, VIEW_LABEL } from "../../lib/vocabulary";
 import { EmptyState, ErrorState, LinkButton, Skeleton, Tag } from "../../ui";
 
 const MATCH_WORD: Record<string, string> = {
@@ -52,6 +52,8 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 function Entry({ entry: e }: { entry: MetricDictionaryEntry }) {
   const research = useResearchView();
   const ref = e.reference;
+  // The ICC elbow verdict is permanently refused: no number, frame rate or Progress chart can unlock it.
+  const refused = isRefusedMetric(e.key);
   return (
     <article className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-6 [overflow-wrap:anywhere]">
       <header className="flex flex-col gap-3">
@@ -63,11 +65,15 @@ function Entry({ entry: e }: { entry: MetricDictionaryEntry }) {
         <h2 className="text-headline text-ink-1">{e.plain_label}</h2>
         {e.label !== e.plain_label ? <p className="text-base text-ink-3">Also called: {e.label}</p> : null}
         <p className="text-lg text-ink-2">{e.definition}</p>
-        <div>
-          <LinkButton href={href.progress({ metric: e.key })} variant="secondary" size="sm" icon={<LineChart size={16} strokeWidth={1.75} />}>
-            See it in Progress
-          </LinkButton>
-        </div>
+        {refused ? (
+          <p className="rounded-control border border-line-1 bg-surface-1 p-4 text-base text-ink-1">{ICC_ELBOW_SENTENCE}</p>
+        ) : (
+          <div>
+            <LinkButton href={href.progress({ metric: e.key })} variant="secondary" size="sm" icon={<LineChart size={16} strokeWidth={1.75} />}>
+              See it in Progress
+            </LinkButton>
+          </div>
+        )}
       </header>
 
       <dl className="flex flex-col">
@@ -77,7 +83,7 @@ function Entry({ entry: e }: { entry: MetricDictionaryEntry }) {
             {e.views.length ? e.views.map((v) => <Tag key={v}>{VIEW_LABEL[v] ?? v}</Tag>) : <span className="text-ink-3">None from a single phone.</span>}
           </div>
         </Row>
-        {e.min_fps ? <Row label="Frame rate">At least {Math.round(e.min_fps)} fps for a number to be shown.</Row> : null}
+        {e.min_fps && !refused ? <Row label="Frame rate">At least {Math.round(e.min_fps)} fps for a number to be shown.</Row> : null}
         <Row label="How the range is worked out">{e.interval_method}</Row>
         {e.accuracy_floor ? <Row label="Accuracy floor">{e.accuracy_floor}</Row> : null}
         {e.suppression_rules.length ? (

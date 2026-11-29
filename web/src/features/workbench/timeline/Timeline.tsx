@@ -96,6 +96,16 @@ export function Timeline({ id, aspect, research, filmstrip = true, className }: 
     else if (e.key === "End") pb.seek(hi);
     else if (e.key === "PageDown") pb.step(-10);
     else if (e.key === "PageUp") pb.step(10);
+    // The keymap skips focused sliders, so the transport keys the slider doesn't use are handled here.
+    else if (e.altKey || e.ctrlKey || e.metaKey) return;
+    else if (e.key === " ") pb.togglePlay();
+    else if (e.key === "j" || e.key === "J") pb.shuttle(-1);
+    else if (e.key === "k" || e.key === "K") pb.shuttle(0);
+    else if (e.key === "l" || e.key === "L") pb.shuttle(1);
+    else if (e.key === "[") pb.prevEvent();
+    else if (e.key === "]") pb.nextEvent();
+    else if (e.key === "i" || e.key === "I") pb.loopIn();
+    else if (e.key === "o" || e.key === "O") pb.loopOut();
     else return;
     e.preventDefault();
   };

@@ -738,6 +738,7 @@ export interface HealthResponse {
     queue_depth?: number;
   };
   mcc_landmark_keys: string[];
+  storage?: { free_mb: number; min_free_mb: number; max_upload_mb: number };
 }
 
 export interface BootstrapResponse {
@@ -831,6 +832,9 @@ export interface DeliveryDetail {
   note_media?: Record<string, NoteMedia>;
 }
 
+/** The analysis parts of a ball, shared by the full detail and the public share payload. */
+export type BallPayload = Pick<DeliveryDetail, "fact_sheet" | "story" | "telemetry">;
+
 export interface DeliveryPatchRequest {
   label?: string;
   tags?: Partial<BallTags>;
@@ -901,7 +905,8 @@ export interface BaselineMetric {
   key: string;
   label: string;
   unit: string;
-  this: { value: number | null; ci_low: number | null; ci_high: number | null };
+  /** `bound` and `bound_value` mark a one-sided reading ("at least 168°"). */
+  this: { value: number | null; ci_low: number | null; ci_high: number | null; bound?: "lower" | "upper" | null; bound_value?: number | null };
   baseline: { mean: number | null; se: number | null; n: number };
   change: ChangeResult;
 }
@@ -1300,7 +1305,8 @@ export type WeekStatus = "under" | "within" | "over" | "unknown";
 
 export interface SquadEntry {
   bowler: BowlerProfile;
-  last_session: { id: string; date: string; balls: number } | null;
+  /** `date` is the UTC day; show the local day from `created_at`. */
+  last_session: { id: string; date: string; created_at: string; balls: number } | null;
   week: { balls: number; bowling_days: number; status: WeekStatus; note: string };
   focus: PlanFocus | null;
   trends: Array<{ metric_key: string; verdict: ChangeVerdict }>;

@@ -139,24 +139,35 @@ const V5_MODE_TO_V6: Record<string, CaptureMode> = {
   dual: "dual",
 };
 
-/** The v6 hash for an old v5 hash, or null when the hash is already v6. */
+/** `decodeURIComponent` that returns null for a malformed `%` sequence instead of throwing. */
+function safeDecode(s: string): string | null {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return null;
+  }
+}
+
+/** The v6 hash for an old v5 hash, or null when the hash is already v6. A malformed id goes to the library. */
 export function redirectV5(location: AppLocation): string | null {
   const parts = location.path.split("/").filter(Boolean);
   const q = location.query;
   const bowler = q.get("bowler");
   switch (parts[0]) {
     case "d": {
-      const id = parts[1];
+      const id = parts[1] ? safeDecode(parts[1]) : null;
       if (!id) return href.library();
       const tab = parts[2];
-      if (tab === "card") return href.report(decodeURIComponent(id));
+      if (tab === "card") return href.report(id);
       const f = q.get("f");
       const t = f !== null && f !== "" && Number.isFinite(Number(f)) ? Math.max(0, Math.round(Number(f))) : undefined;
       const v6Tab = tab ? V5_TAB_TO_V6[tab] : undefined;
-      return href.ball(decodeURIComponent(id), { t, tab: v6Tab && v6Tab !== "summary" ? v6Tab : undefined });
+      return href.ball(id, { t, tab: v6Tab && v6Tab !== "summary" ? v6Tab : undefined });
     }
-    case "card":
-      return parts[1] ? href.report(decodeURIComponent(parts[1])) : href.library();
+    case "card": {
+      const id = parts[1] ? safeDecode(parts[1]) : null;
+      return id ? href.report(id) : href.library();
+    }
     case "deliveries":
       if (bowler) setCurrentBowlerId(bowler);
       return href.library();

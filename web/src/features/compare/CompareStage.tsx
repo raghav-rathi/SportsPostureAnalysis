@@ -10,7 +10,7 @@ import type { Archetype, BowlingArm, DeliveryDetail, EventKey } from "../../lib/
 import { EVENT_ORDER, eventChip, eventLabel } from "../../lib/vocabulary";
 import { IconButton, Segmented, Slider, Switch, Tag, Toggle, cx, useMeasure } from "../../ui";
 import { PitchViewerLoading } from "../three/PitchViewerLoading";
-import { alignGhost, computeDiffHeat, ffcFrameOf } from "../three/skeleton";
+import { alignGhost, computeDiffHeat, ffcFrameOf, swapSides } from "../three/skeleton";
 import { DEFAULT_LAYERS, eventFramesOf, type WorkbenchLayers } from "../workbench/WorkbenchContext";
 import { VideoStage } from "../workbench/stage/VideoStage";
 import { buildTimeMap, frameAtTime, paceAt, phaseRatios, timingFromArchetype, timingFromTelemetry, type ClipTiming, type PhaseRatio, type SyncMode } from "./timeWarp";
@@ -133,7 +133,7 @@ export function CompareStage({
       ) : mode === "overlay" && b ? (
         <Overlay a={a} b={b} armA={armA} armB={armB} bFrame={bFrame} mirror={mirror} ta={ta} tb={tb!} mapAToB={map!.aToB} />
       ) : (
-        <ThreeD a={a} b={b} refModel={refModel} armA={armA} armB={armB} bFrame={bFrame} map={map} tb={tb} label={bLabel} />
+        <ThreeD a={a} b={b} refModel={refModel} armA={armA} armB={armB} bFrame={bFrame} linked={linked} map={map} tb={tb} label={bLabel} />
       )}
 
       <Transport
@@ -362,6 +362,7 @@ function ThreeD({
   armA,
   armB,
   bFrame,
+  linked,
   map,
   tb,
   label,
@@ -372,6 +373,8 @@ function ThreeD({
   armA: BowlingArm;
   armB: BowlingArm;
   bFrame: number;
+  /** False: B is stepped on its own, so the ghost holds B's frame instead of following A's clock. */
+  linked: boolean;
   map: ReturnType<typeof buildTimeMap> | null;
   tb: ClipTiming | null;
   label: string;
@@ -383,7 +386,9 @@ function ThreeD({
   const A = a.telemetry!;
   const eventsA = eventFramesOf(a);
 
-  // B's times expressed on A's clock, so the viewer's time lookup applies the sync or the warp.
+  // B's times expressed on A's clock, so the viewer's time lookup applies the sync or the warp. Unlinked, the
+  // ghost holds B's own stepped frame.
+  const hold = linked ? undefined : bFrame;
   const ghost = useMemo(() => {
     if (!map || !tb) return null;
     const joints = b?.telemetry?.joints3d_world_m ?? refModel?.joints3d_world_m ?? null;
@@ -396,16 +401,22 @@ function ThreeD({
       mirror: armA !== armB,
       disclaimer: refModel?.disclaimer,
       style: "wireframe" as const,
+      hold,
     };
-  }, [map, tb, b, refModel, label, armA, armB]);
+  }, [map, tb, b, refModel, label, armA, armB, hold]);
+  const viewerGhost = useMemo(() => (ghost ? { ...ghost, visible: showB } : undefined), [ghost, showB]);
   const aligned = useMemo(() => (ghost ? alignGhost(A, ghost, ffcFrameOf(A, eventsA.ffc)) : null), [ghost, A, eventsA.ffc]);
+  const diffOn = diff && showA && showB;
   const diffHeat = useMemo(() => {
-    if (!diff || !aligned) return null;
+    if (!diffOn || !aligned || !ghost) return null;
     const poseA = A.joints3d_world_m[pb.frame];
     const poseB = aligned.poseAt(pb.frame);
-    const sigmaB = b?.telemetry?.joint_uncertainties_m?.[bFrame] ?? null;
+    // Noise from the same B frame as the pose, with sides swapped like the pose when mirrored.
+    const src = aligned.sourceFrameAt(pb.frame);
+    const rawSigmaB = src !== null ? (b?.telemetry?.joint_uncertainties_m?.[src] ?? null) : null;
+    const sigmaB = rawSigmaB && ghost.mirror ? swapSides(rawSigmaB) : rawSigmaB;
     return computeDiffHeat(armA, poseA, poseB, A.joint_uncertainties_m?.[pb.frame], sigmaB);
-  }, [diff, aligned, A, pb.frame, b, bFrame, armA]);
+  }, [diffOn, aligned, ghost, A, pb.frame, b, armA]);
   const calibrated = !!(A.is_crease_calibrated ?? a.fact_sheet?.calibration?.is_metric_calibrated);
 
   return (
@@ -418,7 +429,7 @@ function ThreeD({
             calibrated={calibrated}
             eventFrames={eventsA}
             showPrimary={showA}
-            ghost={ghost ? { ...ghost, visible: showB } : undefined}
+            ghost={viewerGhost}
             diffHeat={diffHeat}
             height="100%"
           />
@@ -434,10 +445,10 @@ function ThreeD({
         <Toggle size="sm" pressed={showB} onPressedChange={setShowB} icon={<span className="h-2.5 w-2.5 rounded-full border-2 border-dashed border-data-ghost" />}>
           {refModel ? "Reference ghost" : "B ghost"}
         </Toggle>
-        <Toggle size="sm" pressed={diff} onPressedChange={setDiff} disabled={!showA || !showB}>
+        <Toggle size="sm" pressed={diffOn} onPressedChange={setDiff} disabled={!showA || !showB}>
           Difference
         </Toggle>
-        {diff ? <span className="text-sm text-ink-3">Segments are coloured only where the angle difference is larger than the measurement noise.</span> : null}
+        {diffOn ? <span className="text-sm text-ink-3">Segments are coloured only where the angle difference is larger than the measurement noise.</span> : null}
       </div>
     </div>
   );
@@ -553,7 +564,9 @@ function Legend({
   const text = !linked
     ? "Unlinked: B is stepped on its own. Link again to return to the sync."
     : sync === "warp"
-      ? `Time-warped: B is stretched or squeezed between ${(map?.knots ?? []).map((k) => ev(k.key)).join(", ")}, so both reach each of those moments together. Within a phase B keeps its own timing; its pace between phases is changed.`
+      ? (map?.knots.length ?? 0) < 2
+        ? "Time-warp needs at least two moments found on both clips, so B runs in its own real time here."
+        : `Time-warped: B is stretched or squeezed between ${(map?.knots ?? []).map((k) => ev(k.key)).join(", ")}, so both reach each of those moments together. Within a phase B keeps its own timing; its pace between phases is changed.`
       : `Synced at ${ev(sync)}: both clips show ${ev(sync)} at the same moment. Before and after it both run in real time, so other moments can drift apart.`;
   const modeText =
     mode === "overlay"

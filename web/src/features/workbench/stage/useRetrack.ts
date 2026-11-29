@@ -17,12 +17,15 @@ export interface RetrackState {
   onTap: (videoPx: [number, number], frame: number) => void;
   busy: boolean;
   progressText: string | null;
+  /** Cache-buster for the video and frame URLs: the last finished re-track job (it rewrites the proxy), or "". */
+  mediaVersion: string;
 }
 
 export function useRetrack(id: string, telemetry: TelemetryV2 | null, refresh: () => Promise<void>): RetrackState {
   const [active, setActive] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [mediaVersion, setMediaVersion] = useState("");
   const job = useJob(jobId);
 
   useEffect(() => {
@@ -30,6 +33,7 @@ export function useRetrack(id: string, telemetry: TelemetryV2 | null, refresh: (
     if (!j || !jobId) return;
     if (j.status === "done") {
       setJobId(null);
+      setMediaVersion(jobId);
       void refresh().then(() => toast({ title: "Bowler re-tracked", description: "The analysis now follows the person you tapped.", tone: "success" }));
     } else if (j.status === "failed" || j.status === "cancelled") {
       setJobId(null);
@@ -87,5 +91,6 @@ export function useRetrack(id: string, telemetry: TelemetryV2 | null, refresh: (
     onTap,
     busy: sending || !!jobId,
     progressText,
+    mediaVersion,
   };
 }

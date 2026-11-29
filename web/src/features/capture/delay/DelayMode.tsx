@@ -170,7 +170,9 @@ export default function DelayMode() {
   }, [live, paused, keepS]);
 
   useEffect(() => {
-    if (!live) buffer.current.clear();
+    if (live) return;
+    buffer.current.clear();
+    setStats({ spanS: 0, bytes: 0, frames: 0 });
   }, [live]);
 
   const nowFn = useRef(() => (paused ? pausedAt.current : performance.now() / 1000));

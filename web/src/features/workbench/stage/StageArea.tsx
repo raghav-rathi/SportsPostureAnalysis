@@ -19,6 +19,7 @@ import { UnusablePanel } from "./UnusablePanel";
 import { VideoStage, drawingCapabilities, type DrawTool } from "./VideoStage";
 import type { DrawingsApi } from "./useDrawings";
 import type { RetrackState } from "./useRetrack";
+import { useRecorder } from "../inspector/recorder";
 
 const PitchViewer = lazy(() => import("../../three/PitchViewer"));
 
@@ -58,8 +59,10 @@ export function StageArea({ variant, tool, setTool, drawingsApi, pinNew, setPinN
   const [measureRef, { width, height: stageH }] = useSize<HTMLDivElement>();
   const phone = variant === "phone";
   const availability = useLayerAvailability();
-  const caps = useMemo(() => drawingCapabilities(fs, tel), [fs, tel]);
-  const frameImageUrl = useCallback((f: number) => api.deliveries.frameUrl(wb.id, f, 960), [wb.id]);
+  const caps = useMemo(() => drawingCapabilities(fs, tel, usable), [fs, tel, usable]);
+  // A finished re-track rewrites the proxy video and frames at the same URLs, so bust the browser cache.
+  const v = retrack.mediaVersion ? `v=${encodeURIComponent(retrack.mediaVersion)}` : "";
+  const frameImageUrl = useCallback((f: number) => `${api.deliveries.frameUrl(wb.id, f, 960)}${v ? `&${v}` : ""}`, [wb.id, v]);
   const aspect = tel ? tel.width / Math.max(1, tel.height) : 16 / 9;
   const calibrated = !!tel?.is_crease_calibrated;
 
@@ -72,11 +75,15 @@ export function StageArea({ variant, tool, setTool, drawingsApi, pinNew, setPinN
     [usable, layers]
   );
 
+  // A lesson records this stage canvas: switching view would remount it and freeze the recording.
+  const rec = useRecorder();
+  const locked = (rec.phase === "starting" || rec.phase === "recording" || rec.phase === "paused") && rec.kind === "lesson";
+  const lockOf = (m: StageMode) => locked && m !== mode;
   const modeOptions = [
-    { value: "video" as StageMode, label: phone ? "" : "Video", ariaLabel: "Video", icon: <Clapperboard size={16} strokeWidth={1.75} /> },
-    { value: "split" as StageMode, label: phone ? "" : "Video+3D", ariaLabel: "Video and 3D", icon: <Columns2 size={16} strokeWidth={1.75} />, disabled: !usable },
-    { value: "3d" as StageMode, label: phone ? "" : "3D", ariaLabel: "3D", icon: <Box size={16} strokeWidth={1.75} />, disabled: !usable },
-    { value: "moments" as StageMode, label: phone ? "" : "Moments", ariaLabel: "Moments", icon: <LayoutGrid size={16} strokeWidth={1.75} />, disabled: !usable },
+    { value: "video" as StageMode, label: phone ? "" : "Video", ariaLabel: "Video", icon: <Clapperboard size={16} strokeWidth={1.75} />, disabled: lockOf("video") },
+    { value: "split" as StageMode, label: phone ? "" : "Video+3D", ariaLabel: "Video and 3D", icon: <Columns2 size={16} strokeWidth={1.75} />, disabled: !usable || lockOf("split") },
+    { value: "3d" as StageMode, label: phone ? "" : "3D", ariaLabel: "3D", icon: <Box size={16} strokeWidth={1.75} />, disabled: !usable || lockOf("3d") },
+    { value: "moments" as StageMode, label: phone ? "" : "Moments", ariaLabel: "Moments", icon: <LayoutGrid size={16} strokeWidth={1.75} />, disabled: !usable || lockOf("moments") },
   ];
 
   const tapHandler = retrack.active ? retrack.onTap : wb.stageTapHandler ?? undefined;
@@ -84,7 +91,7 @@ export function StageArea({ variant, tool, setTool, drawingsApi, pinNew, setPinN
     <VideoStage
       telemetry={tel}
       factSheet={fs}
-      videoUrl={api.deliveries.videoUrl(wb.id)}
+      videoUrl={`${api.deliveries.videoUrl(wb.id)}${v ? `?${v}` : ""}`}
       frameImageUrl={frameImageUrl}
       arm={wb.arm}
       layers={effectiveLayers}
@@ -99,6 +106,7 @@ export function StageArea({ variant, tool, setTool, drawingsApi, pinNew, setPinN
       zoom={zoom}
       onZoomChange={setZoom}
       trackBoxes={retrack.active ? retrack.boxesAt(frame) : null}
+      bodyAvailable={usable}
       onDrawingCommitted={(s) => (s.type === "text" ? setTool("select") : undefined)}
       ariaLabel={`${detail.delivery.label || "Ball"} video, frame ${frame}`}
     />

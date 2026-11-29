@@ -5,16 +5,18 @@ import { Button, Card, IconButton, LinkButton, ProgressBar, Segmented, Select, S
 import { href } from "../../../app/router";
 import { ApiError, api, batchJobResult, errorMessage, uploadJobResult, type UploadViewHint } from "../../../lib/api";
 import { useCurrentBowler } from "../../../lib/bowler";
+import { useHealth } from "../../../lib/queries";
 import type { BowlerSummary } from "../../../lib/types";
-import { CLIP_STEPS, PITCH_OPTIONS, VIEW_HINT_OPTIONS, bowlerPitch, formatClock } from "../shared/constants";
+import { CLIP_STEPS, PITCH_OPTIONS, VIEW_HINT_OPTIONS, bowlerPitch, formatBytes, formatClock } from "../shared/constants";
 import { CameraPicker, CameraStart } from "../shared/CameraControls";
 import { chime, unlockAudio } from "../shared/chime";
 import { FailurePanel, JobStatus } from "../shared/JobStatus";
 import { BowlerSelect, WithBowler } from "../shared/NeedBowler";
 import { useCamera, useMeasuredFps } from "../shared/useCamera";
+import { useCaptureLeaveGuard } from "../shared/leaveGuard";
 import { AfterAnalysis } from "../upload/AfterAnalysis";
 import { MOTION_REGION, MotionMeter } from "./motion";
-import { FILL_MAX, FILL_MIN, POSE_HOSTS, framingFrom, loadPoseLandmarker, type Framing } from "./pose";
+import { FILL_MAX, FILL_MIN, POSE_HOSTS, framingFrom, loadPoseLandmarker, releasePoseLandmarker, type Framing } from "./pose";
 import { requestOrientationPermission, useDeviceLevel } from "./useDeviceLevel";
 import { recorderSupported, useRecorder, type Recording } from "./useRecorder";
 
@@ -32,6 +34,14 @@ const MOTION_K: Record<Sensitivity, number> = { low: 16, medium: 10, high: 6 };
 const POSE_SPEED = 3;
 const POSE_ARM_WINDOW_S = 1.5;
 const LEVEL_OK_DEG = 1.5;
+/** Set explicitly so file size is predictable: about 60 MB a minute for a clip, 30 MB a minute hands-free. */
+const BITRATE: Record<RecMode, number> = { single: 8_000_000, handsfree: 4_000_000 };
+/** Used until the studio reports its own upload limit. */
+const DEFAULT_MAX_UPLOAD_MB = 512;
+/** Stop this far under the server limit, leaving room for the form fields and the last chunk. */
+const LIMIT_SHARE = 0.9;
+
+type Take = Recording & { url: string; marks: number[]; kind: RecMode };
 
 type Submit =
   | { kind: "idle" }
@@ -60,7 +70,15 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
   const live = cam.status === "live";
   const fps = useMeasuredFps(videoEl, live);
   const roll = useDeviceLevel(live);
-  const recorder = useRecorder();
+  const recorder = useRecorder((r) => {
+    if (!r) return;
+    chime("captured", cfg.current.muted);
+    flashCaptured();
+    setTake({ ...r, url: URL.createObjectURL(r.blob), marks: marksRef.current, kind: cfg.current.recMode });
+  });
+  const health = useHealth();
+  const maxUploadMb = health.data?.storage?.max_upload_mb ?? DEFAULT_MAX_UPLOAD_MB;
+  const maxBytes = maxUploadMb * 1024 * 1024 * LIMIT_SHARE;
 
   const [recMode, setRecMode] = useState<RecMode>("single");
   const [trigger, setTrigger] = useState<Trigger>("motion");
@@ -79,8 +97,17 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
   const [assistTry, setAssistTry] = useState(0);
   const [clock, setClock] = useState(0);
   const [flash, setFlash] = useState(false);
-  const [take, setTake] = useState<(Recording & { url: string; marks: number[] }) | null>(null);
+  const [take, setTake] = useState<Take | null>(null);
+  const takeRef = useRef(take);
+  takeRef.current = take;
   const [submit, setSubmit] = useState<Submit>({ kind: "idle" });
+  useCaptureLeaveGuard(
+    recorder.recording
+      ? "A recording is still running. Leaving stops it and throws it away."
+      : take && submit.kind !== "job"
+        ? "This recording has not been sent. Leaving throws it away."
+        : null
+  );
 
   const landmarker = useRef<PoseLandmarker | null>(null);
   const meter = useRef<MotionMeter | null>(null);
@@ -115,7 +142,8 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
 
   useEffect(
     () => () => {
-      landmarker.current?.close();
+      releasePoseLandmarker();
+      if (takeRef.current) URL.revokeObjectURL(takeRef.current.url);
       landmarker.current = null;
       abort.current?.abort();
     },
@@ -202,21 +230,16 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
     setClock(0);
     loop.current.lastMark = -999;
     loop.current.armedAt = -999;
-    recorder.start(cam.stream);
+    recorder.start(cam.stream, { videoBitsPerSecond: BITRATE[recMode], maxBytes });
   };
 
-  const stopRecording = useCallback(async () => {
-    const r = await recorder.stop();
-    if (!r) return;
-    chime("captured", cfg.current.muted);
-    flashCaptured();
-    setTake({ ...r, url: URL.createObjectURL(r.blob), marks: marksRef.current });
-  }, [recorder.stop, flashCaptured]);
-
+  const stopRecording = recorder.stop;
   // Single clips stop on their own after SINGLE_MAX_S.
   useEffect(() => {
-    if (recorder.recording && recMode === "single" && clock >= SINGLE_MAX_S) void stopRecording();
+    if (recorder.recording && recMode === "single" && clock >= SINGLE_MAX_S) stopRecording();
   }, [clock, recMode, recorder.recording, stopRecording]);
+  // Hands-free: minutes until the size cap, from the bytes written so far.
+  const minutesLeft = recorder.recording && clock > 5 && recorder.bytes > 0 ? Math.max(0, Math.floor(((maxBytes - recorder.bytes) / (recorder.bytes / clock)) / 60)) : null;
 
   const discard = () => {
     if (take) URL.revokeObjectURL(take.url);
@@ -231,7 +254,7 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
     abort.current = ctrl;
     setSubmit({ kind: "uploading", progress: 0 });
     const onProgress = (progress: number) => setSubmit({ kind: "uploading", progress });
-    const handsfree = take.marks.length > 0 && recMode === "handsfree";
+    const handsfree = take.marks.length > 0 && take.kind === "handsfree";
     try {
       const res = handsfree
         ? await api.uploads.liveSession(
@@ -316,6 +339,7 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
         {recorder.recording ? (
           <span className="tabular flex items-center gap-1.5 rounded-full bg-scrim px-2.5 py-1 text-caption text-ink-1">
             <span className="h-2 w-2 rounded-full bg-negative motion-safe:animate-pulse" aria-hidden /> {formatClock(clock)}
+            {recorder.bytes ? ` · ${formatBytes(recorder.bytes)} of ${maxUploadMb} MB` : ""}
           </span>
         ) : null}
       </div>
@@ -357,9 +381,12 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
             <Square size={22} strokeWidth={0} className="fill-negative" aria-hidden />
           </button>
           {recMode === "handsfree" ? (
-            <p className="tabular min-w-[7rem] text-base text-ink-2">
-              {marks.length} {marks.length === 1 ? "ball" : "balls"} marked
-            </p>
+            <div className="min-w-[7rem]">
+              <p className="tabular text-base text-ink-2">
+                {marks.length} {marks.length === 1 ? "ball" : "balls"} marked
+              </p>
+              {minutesLeft !== null && minutesLeft <= 60 ? <p className="tabular text-sm text-ink-3">About {minutesLeft} min left before it stops</p> : null}
+            </div>
           ) : (
             <p className="tabular min-w-[7rem] text-sm text-ink-3">Stops at {SINGLE_MAX_S} s</p>
           )}
@@ -394,15 +421,23 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
           <Card className="space-y-4">
             <div className="flex flex-wrap items-start gap-3">
               <div className="min-w-0 flex-1">
-                <h2 className="text-title text-ink-1">{take.marks.length && recMode === "handsfree" ? `${take.marks.length} balls marked` : "Clip recorded"}</h2>
-                <p className="tabular text-sm text-ink-3">{formatClock(take.durationS)} long</p>
+                <h2 className="text-title text-ink-1">{take.marks.length && take.kind === "handsfree" ? `${take.marks.length} balls marked` : "Clip recorded"}</h2>
+                <p className="tabular text-sm text-ink-3">
+                  {formatClock(take.durationS)} long, {formatBytes(take.blob.size)}
+                </p>
+                {take.reason === "limit" ? (
+                  <p className="text-sm text-warning">
+                    The recording stopped on its own because it was close to the {maxUploadMb} MB upload limit. Send this part, then record again for the rest of the spell.
+                  </p>
+                ) : null}
+                {take.reason === "camera" ? <p className="text-sm text-warning">The camera stopped, so the recording ended. What was recorded before that is kept here.</p> : null}
               </div>
               {submit.kind === "idle" || submit.kind === "error" ? (
                 <IconButton aria-label="Discard this recording" icon={<Trash2 size={16} strokeWidth={1.75} />} onClick={discard} />
               ) : null}
             </div>
             <video src={take.url} controls playsInline className="aspect-video w-full rounded-control bg-video object-contain" aria-label="Recorded clip" />
-            {recMode === "handsfree" ? (
+            {take.kind === "handsfree" ? (
               take.marks.length ? (
                 <div>
                   <p className="text-sm text-ink-3">Each mark becomes a ball: the studio cuts 3 s before to 1.5 s after it.</p>
@@ -428,7 +463,7 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
             {submit.kind === "idle" || submit.kind === "error" ? (
               <div className="flex flex-wrap gap-2">
                 <Button variant="primary" onClick={send}>
-                  {recMode === "handsfree" && take.marks.length ? `Analyse ${take.marks.length} ${take.marks.length === 1 ? "ball" : "balls"}` : "Analyse this clip"}
+                  {take.kind === "handsfree" && take.marks.length ? `Analyse ${take.marks.length} ${take.marks.length === 1 ? "ball" : "balls"}` : "Analyse this clip"}
                 </Button>
                 <Button variant="ghost" onClick={discard}>
                   Record again
@@ -499,8 +534,8 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
             value={recMode}
             onChange={setRecMode}
             options={[
-              { value: "single", label: "Single clip" },
-              { value: "handsfree", label: "Hands-free" },
+              { value: "single", label: "Single clip", disabled: recorder.recording || !!take },
+              { value: "handsfree", label: "Hands-free", disabled: recorder.recording || !!take },
             ]}
           />
           <p className="text-sm text-ink-3">
@@ -591,7 +626,7 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
             onChange={(on) => {
               setAssistOn(on);
               if (!on) {
-                landmarker.current?.close();
+                releasePoseLandmarker();
                 landmarker.current = null;
                 setAssist({ state: "off" });
                 setFraming(null);

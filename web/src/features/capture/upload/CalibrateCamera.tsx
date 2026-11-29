@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, Crosshair, RotateCcw, Undo2 } from "lucide-react";
 import { Button, Dialog, ErrorState, LinkButton, Skeleton, Slider, cssVar, cx } from "../../../ui";
 import { api, errorMessage } from "../../../lib/api";
-import { useDelivery, useHealth, useRecompute } from "../../../lib/queries";
+import { qk, useDelivery, useHealth, useRecompute } from "../../../lib/queries";
 import { href } from "../../../app/router";
-import type { CalibrationPreviewResponse, JobAccepted, RecomputeResponse } from "../../../lib/types";
+import type { CalibrationPreviewResponse, Job, JobAccepted, RecomputeResponse } from "../../../lib/types";
 import { FailurePanel, JobStatus } from "../shared/JobStatus";
 
 /**
@@ -77,6 +78,8 @@ export function CalibrateCamera({ deliveryId, open, onClose, onSaved }: Calibrat
   const [saved, setSaved] = useState<RecomputeResponse | null>(null);
   const [refit, setRefit] = useState<JobAccepted | null>(null);
   const [refitErr, setRefitErr] = useState<unknown>(null);
+  const [refitting, setRefitting] = useState(false);
+  const qc = useQueryClient();
   const [loupe, setLoupe] = useState<{ x: number; y: number; cx: number; cy: number } | null>(null);
   const pressed = useRef(false);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -156,13 +159,27 @@ export function CalibrateCamera({ deliveryId, open, onClose, onSaved }: Calibrat
   };
 
   const startRefit = async () => {
+    if (refitting) return;
     setRefitErr(null);
+    setRefitting(true);
     try {
       setRefit(await api.deliveries.retrackBowler(deliveryId));
     } catch (e) {
       setRefitErr(e);
+    } finally {
+      setRefitting(false);
     }
   };
+
+  // The refit rewrites the ball, so its cached detail and baseline are out of date once the job is done.
+  const onRefitSettled = useCallback(
+    (job: Job) => {
+      if (job.status !== "done") return;
+      qc.invalidateQueries({ queryKey: qk.deliveries.detail(deliveryId) });
+      qc.invalidateQueries({ queryKey: ["deliveries", "baseline", deliveryId] });
+    },
+    [qc, deliveryId]
+  );
 
   const wire = preview?.mcc_wireframe_2d ?? {};
   const imgBox = imgRef.current?.getBoundingClientRect();
@@ -195,11 +212,11 @@ export function CalibrateCamera({ deliveryId, open, onClose, onSaved }: Calibrat
                 The camera lens worked out from your taps does not match the one the 3D body was fitted with. Distances that need both stay hidden until the body is fitted again with this camera.
               </p>
               {refit ? (
-                <JobStatus jobId={refit.job_id} onRetry={startRefit}>
+                <JobStatus jobId={refit.job_id} onSettled={onRefitSettled} onRetry={() => void startRefit()}>
                   {() => <p className="text-base text-ink-1">Fitted again. Open the ball to see the new measurements.</p>}
                 </JobStatus>
               ) : gpuReady ? (
-                <Button variant="secondary" onClick={startRefit}>
+                <Button variant="secondary" loading={refitting} onClick={() => void startRefit()}>
                   Fit the body again on the GPU
                 </Button>
               ) : (

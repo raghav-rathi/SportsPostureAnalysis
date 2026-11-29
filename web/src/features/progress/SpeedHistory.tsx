@@ -1,12 +1,19 @@
+import { useEffect } from "react";
+import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import { Gauge } from "lucide-react";
 import { href } from "../../app/router";
+import { api } from "../../lib/api";
 import { displayUnit, formatDate } from "../../lib/format";
 import { useJuniorBests, useUnits } from "../../lib/prefs";
-import { useLibrary } from "../../lib/queries";
-import type { BowlerSummary } from "../../lib/types";
+import type { BowlerSummary, LibraryResponse } from "../../lib/types";
 import { ageBandShort } from "../../lib/vocabulary";
 import { Card, CardHeader, ErrorState, IntervalDots, MetricValue, Refusal, Skeleton } from "../../ui";
 import { isYoungJunior } from "./BowlerGate";
+
+/** The library caps a page at 200 balls. */
+const PAGE = 200;
+/** All-time history stops after this many pages (1000 balls); the chart then says it shows the newest. */
+const MAX_PAGES = 5;
 
 /**
  * Ball speed over time, and the personal best only where more is clearly better (spec 7.6). For U11 to U15
@@ -15,12 +22,29 @@ import { isYoungJunior } from "./BowlerGate";
 export function SpeedHistory({ bowler, cutoff }: { bowler: BowlerSummary; cutoff: number | null }) {
   const units = useUnits();
   const optIn = useJuniorBests();
-  const q = useLibrary({ bowler_id: bowler.id, has_speed: true, limit: 200, sort: "oldest" });
+  // Newest first, so the latest balls always load; older pages follow until the date range is covered.
+  const q = useInfiniteQuery({
+    queryKey: ["library", "speed-history", bowler.id],
+    queryFn: ({ pageParam }) => api.library({ bowler_id: bowler.id, has_speed: true, sort: "newest", cursor: pageParam, limit: PAGE }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last: LibraryResponse) => last.next_cursor,
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+  });
+  const pages = q.data?.pages ?? [];
+  const loaded = pages.flatMap((p) => p.items);
+  const oldest = loaded.length ? Date.parse(loaded[loaded.length - 1].created_at) : null;
+  const needMore = !!q.hasNextPage && pages.length < MAX_PAGES && (cutoff === null || oldest === null || oldest >= cutoff);
+  const { fetchNextPage, isFetchingNextPage } = q;
+  useEffect(() => {
+    if (needMore && !isFetchingNextPage) void fetchNextPage();
+  }, [needMore, isFetchingNextPage, fetchNextPage]);
+  const truncated = !!q.hasNextPage && pages.length >= MAX_PAGES && (cutoff === null || oldest === null || oldest >= cutoff);
   const du = displayUnit("km/h", units);
   const junior = isYoungJunior(bowler.age_band);
   const showBest = !junior || optIn;
 
-  const balls = (q.data?.items ?? [])
+  const balls = loaded
     .filter((b) => b.speed_kmh && (cutoff === null || Date.parse(b.created_at) >= cutoff))
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
   const best = balls.reduce<(typeof balls)[number] | null>((m, b) => (!m || (b.speed_kmh?.value ?? 0) > (m.speed_kmh?.value ?? 0) ? b : m), null);
@@ -42,7 +66,7 @@ export function SpeedHistory({ bowler, cutoff }: { bowler: BowlerSummary; cutoff
         <div className="flex flex-col gap-5">
           {showBest && best?.speed_kmh ? (
             <div className="flex flex-wrap items-end justify-between gap-4 rounded-control bg-surface-1 p-4">
-              <MetricValue variant="tile" metric={{ ...best.speed_kmh, unit: "km/h" }} label="Best measured" countUp={false} />
+              <MetricValue variant="tile" metric={{ ...best.speed_kmh, unit: "km/h" }} label={truncated ? `Best of the newest ${balls.length}` : "Best measured"} countUp={false} />
               <a href={href.ball(best.id, { tab: "ball" })} className="text-sm text-ink-2 underline-offset-2 hover:text-ink-1 hover:underline">
                 {best.label || "That ball"}, {formatDate(best.created_at)}
               </a>
@@ -78,6 +102,7 @@ export function SpeedHistory({ bowler, cutoff }: { bowler: BowlerSummary; cutoff
               href: href.ball(b.id, { tab: "ball" }),
             }))}
           />
+          {truncated ? <p className="text-caption text-ink-3">Showing the newest {balls.length} balls with a measured speed.</p> : null}
         </div>
       )}
     </Card>

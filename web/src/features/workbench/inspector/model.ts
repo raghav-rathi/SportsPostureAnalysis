@@ -8,7 +8,7 @@ import type {
   BallView,
   CaptureCheck,
   CaptureCheckGrade,
-  DeliveryDetail,
+  BallPayload,
   EventKey,
   MetricDictionaryEntry,
   MetricEstimate,
@@ -25,7 +25,7 @@ export function isListedMetricKey(key: string): boolean {
 }
 
 /** metrics, v5_metrics and v6_metrics merged (later wins for the same key), plus the ball metrics. */
-export function mergedMetrics(detail: DeliveryDetail): MetricEstimate[] {
+export function mergedMetrics(detail: BallPayload): MetricEstimate[] {
   const fs = detail.fact_sheet;
   if (!fs) return [];
   const out: Record<string, MetricEstimate> = { ...fs.metrics, ...(fs.v5_metrics ?? {}), ...(fs.v6_metrics ?? {}) };
@@ -39,7 +39,7 @@ export function mergedMetrics(detail: DeliveryDetail): MetricEstimate[] {
     .map(([k, m]) => ({ ...m, key: m.key || k }));
 }
 
-export function metricMap(detail: DeliveryDetail): Record<string, MetricEstimate> {
+export function metricMap(detail: BallPayload): Record<string, MetricEstimate> {
   const map: Record<string, MetricEstimate> = {};
   for (const m of mergedMetrics(detail)) map[m.key] = m;
   return map;
@@ -138,7 +138,7 @@ export interface CaptureSummary {
  * The capture card reads `fact_sheet.capture_check`. Payloads without it (older analyses) fall back to the
  * story's capture block, translated into the same shape: the backend's grade and its own reasons.
  */
-export function captureSummary(detail: DeliveryDetail): CaptureSummary | null {
+export function captureSummary(detail: BallPayload): CaptureSummary | null {
   const fs = detail.fact_sheet;
   const story = detail.story;
   const fps = fs?.audit?.fps ?? story?.capture.fps ?? 0;
@@ -196,7 +196,7 @@ export interface FocusInfo {
  * The one focus is the backend's top takeaway when it is a focus or watch item (a measured metric whose
  * interval clears a sourced threshold). Anything else means nothing clearly needs work.
  */
-export function focusOf(detail: DeliveryDetail): FocusInfo | null {
+export function focusOf(detail: BallPayload): FocusInfo | null {
   const t = detail.story?.top_takeaway;
   if (!t || (t.kind !== "focus" && t.kind !== "watch")) return null;
   const cp = detail.story?.checkpoints.find((c) => c.id === t.checkpoint_id);
@@ -211,14 +211,14 @@ export function focusOf(detail: DeliveryDetail): FocusInfo | null {
 }
 
 /** The closest call when there is no focus (an uncertain or capture takeaway), for context only. */
-export function closestCall(detail: DeliveryDetail): { title: string; explanation: string; whatToTry: string } | null {
+export function closestCall(detail: BallPayload): { title: string; explanation: string; whatToTry: string } | null {
   const t = detail.story?.top_takeaway;
   if (!t || t.kind === "focus" || t.kind === "watch") return null;
   return { title: t.title, explanation: t.plain_explanation, whatToTry: t.what_to_try };
 }
 
 /** Three to six key numbers: the focus metric, metrics with a backend verdict, then the rest of the measured ones. */
-export function keyMetrics(detail: DeliveryDetail, focusKey: string | null, max = 6): MetricEstimate[] {
+export function keyMetrics(detail: BallPayload, focusKey: string | null, max = 6): MetricEstimate[] {
   const all = mergedMetrics(detail).filter(isMeasured);
   const story = detail.story;
   const priority = new Map<string, number>();

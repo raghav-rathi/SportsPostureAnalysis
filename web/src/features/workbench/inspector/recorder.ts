@@ -28,6 +28,9 @@ let chunks: Blob[] = [];
 let activeMs = 0;
 let resumedAt = 0;
 let ticker = 0;
+/** Bumped by resetRecording so a start still waiting on the mic prompt knows it was cancelled. */
+let generation = 0;
+let startTimer = 0;
 
 const VIDEO_TYPES = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm", "video/mp4"];
 const AUDIO_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
@@ -68,6 +71,7 @@ export async function startRecording(kind: RecordingKind): Promise<void> {
   const unsupported = recordingSupport(kind);
   if (unsupported) return set({ phase: "error", kind, message: unsupported });
   set({ phase: "starting", kind });
+  const gen = generation;
 
   let canvasStream: MediaStream | null = null;
   if (kind === "lesson") {
@@ -80,8 +84,14 @@ export async function startRecording(kind: RecordingKind): Promise<void> {
   try {
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
   } catch (err) {
+    if (gen !== generation) return;
     stopTracks();
     return set({ phase: "error", kind, message: micError(err) });
+  }
+  if (gen !== generation) {
+    // Cancelled (or the ball changed) while the permission prompt was open.
+    mic.getTracks().forEach((t) => t.stop());
+    return;
   }
   streams.push(mic);
   const tracks = [...(canvasStream?.getVideoTracks() ?? []), ...mic.getAudioTracks()];
@@ -142,8 +152,16 @@ export function stopRecording() {
   recorder.stop();
 }
 
-/** Drop a finished or failed recording, or abandon a live one (leaving the ball). */
+/** Start a lesson after a delay (to let the video stage mount). resetRecording cancels it. */
+export function startLessonSoon(delayMs: number) {
+  window.clearTimeout(startTimer);
+  startTimer = window.setTimeout(() => void startRecording("lesson"), delayMs);
+}
+
+/** Drop a finished or failed recording, or abandon a live or starting one (leaving the ball). */
 export function resetRecording() {
+  generation++;
+  window.clearTimeout(startTimer);
   if (recorder && recorder.state !== "inactive") {
     recorder.onstop = null;
     recorder.stop();

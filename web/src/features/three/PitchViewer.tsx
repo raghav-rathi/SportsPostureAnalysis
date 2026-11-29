@@ -1,10 +1,11 @@
+/// <reference types="vite/client" />
 /**
  * 3D pitch viewer (spec 8.3, contract 15.2): a studio mannequin on a to-scale pitch (or a studio floor when
  * the clip is not calibrated), six camera presets, a ghost, trails, sigma spheres, strobe poses and event
  * markers. Renders on demand. Lazy-load the default export:
  * `const PitchViewer = lazy(() => import("../three/PitchViewer"))`, with `PitchViewerLoading` as fallback.
  */
-import { Component, type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Component, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas } from "@react-three/fiber";
 import { NeutralToneMapping, Vector3 } from "three";
 import { Box, Camera, ChevronDown, RotateCcw, TriangleAlert } from "lucide-react";
@@ -56,13 +57,19 @@ const CANVAS_CAMERA = { fov: DEFAULT_FOV, near: 0.05, far: 600, position: [6, 1.
 const CANVAS_GL = { antialias: true, powerPreference: "high-performance" as const };
 const CANVAS_DPR: [number, number] = [1, 2];
 
+/** Probed once per page: each probe creates a WebGL context, and browsers cap live contexts at about 16. */
+let webglSupport: boolean | null = null;
 function hasWebGL(): boolean {
+  if (webglSupport !== null) return webglSupport;
   try {
     const c = document.createElement("canvas");
-    return !!(c.getContext("webgl2") ?? c.getContext("webgl"));
+    const ctx = c.getContext("webgl2") ?? c.getContext("webgl");
+    ctx?.getExtension("WEBGL_lose_context")?.loseContext();
+    webglSupport = !!ctx;
   } catch {
-    return false;
+    webglSupport = false;
   }
+  return webglSupport;
 }
 
 class WebGLBoundary extends Component<{ onRetry: () => void; children: ReactNode }, { failed: boolean }> {
@@ -165,6 +172,8 @@ export function PitchViewer({
   const [canvasKey, setCanvasKey] = useState(0);
   const [contextLost, setContextLost] = useState(false);
   const webgl = useMemo(hasWebGL, []);
+  // The dev-only renderer handle must not keep the last scene alive after this viewer unmounts.
+  useEffect(() => () => void delete (window as unknown as { __r3f?: unknown }).__r3f, []);
   const cancelRef = useRef(0);
   const labelRefs = useRef<Partial<Record<MarkerKey, HTMLDivElement | null>>>({});
 
@@ -235,7 +244,7 @@ export function PitchViewer({
                 gl.toneMapping = NeutralToneMapping;
                 gl.toneMappingExposure = 1;
                 invalidateRef.current = invalidate;
-                (window as unknown as { __r3f: unknown }).__r3f = { gl, invalidate, scene, camera, get };
+                if (import.meta.env.DEV) (window as unknown as { __r3f: unknown }).__r3f = { gl, invalidate, scene, camera, get };
                 gl.domElement.addEventListener("webglcontextlost", (ev) => {
                   ev.preventDefault();
                   setContextLost(true);

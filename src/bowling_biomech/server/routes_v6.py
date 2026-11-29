@@ -87,6 +87,18 @@ _MEDIA_SUFFIXES = {s: "a WebM or MP4 recording" for s in (".webm", ".mp4", ".m4a
 # ---------------------------------------------------------------------------------------------------------------
 
 
+def _refused_focus_key(key: str) -> bool:
+    """The ICC elbow verdict is permanently refused (AGENTS.md 1.2): never a focus, drill target or chart."""
+    k = key.lower()
+    return k.startswith("icc_") or "elbow_legality" in k
+
+
+def _shown_focus(db: Any, bowler_id: str) -> Optional[Dict[str, Any]]:
+    """The stored focus, hidden when it is a refused key (one saved before the plan route refused them)."""
+    focus = store.get_focus(db, bowler_id)
+    return None if focus and _refused_focus_key(focus["metric_key"]) else focus
+
+
 def same_setup(rec_a: Dict[str, Any], fs_a: BiomechanicalFactSheet, rec_b: Dict[str, Any], fs_b: BiomechanicalFactSheet) -> bool:
     """Same session and same camera view class: the shared accuracy floor cancels in a change between them."""
     return rec_a.get("session_id") == rec_b.get("session_id") and fs_a.calibration.view_class == fs_b.calibration.view_class
@@ -110,10 +122,19 @@ def add_compare_changes(
     fs_b: BiomechanicalFactSheet,
     story_b: Any,
 ) -> Dict[str, Any]:
-    """`GET /api/compare`: give every row a `change` of B relative to A under the real-change rule."""
+    """`GET /api/compare`: give every row a `change` of B relative to A under the real-change rule. A metric counts
+    only when it is measured (value and range, not suppressed) on a usable, complete ball, so a row never reads
+    "Changed" beside "Not measured in both clips"."""
     same = same_setup(rec_a, fs_a, rec_b, fs_b)
-    m_a, m_b = all_metrics(fs_a), all_metrics(fs_b)
-    cp_key = {cp.id: cp.metric_key for cp in list(story_a.checkpoints) + list(story_b.checkpoints)}
+
+    def measured(fs: BiomechanicalFactSheet) -> Dict[str, MetricEstimate]:
+        if fs.usable is False or (fs.events is not None and fs.events.is_complete_delivery is False):
+            return {}
+        return {k: m for k, m in all_metrics(fs).items() if _measured(m)}
+
+    m_a, m_b = measured(fs_a), measured(fs_b)
+    # A's checkpoint keys win: B's story must not re-point a checkpoint the table reads from A.
+    cp_key = {cp.id: cp.metric_key for cp in list(story_b.checkpoints) + list(story_a.checkpoints)}
     for row in compare.get("rows") or []:
         k = cp_key.get(row.get("checkpoint_id"))
         row["change"] = metric_change(m_b.get(k) if k else None, m_a.get(k) if k else None, same)
@@ -443,7 +464,7 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                     "key": k,
                     "label": _metric_label(m),
                     "unit": m.unit,
-                    "this": {"value": m.value, "ci_low": m.ci_low, "ci_high": m.ci_high},
+                    "this": {"value": m.value, "ci_low": m.ci_low, "ci_high": m.ci_high, "bound": m.bound, "bound_value": m.bound_value},
                     "baseline": {"mean": round(mean, 4), "se": round(se, 4), "n": len(vals)},
                     "change": metric_change(m, base_est, same),
                 }
@@ -927,7 +948,7 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
     # ---- plan -------------------------------------------------------------------------------------------------
     def _plan(request: Request, bowler_id: str) -> Dict[str, Any]:
         db = _st(request).db
-        focus = store.get_focus(db, bowler_id)
+        focus = _shown_focus(db, bowler_id)
         retest = None
         if focus and focus.get("retest_delivery_id"):
             change = metric_change(None, None, False)
@@ -968,18 +989,32 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                 store.clear_focus(db, bowler_id)
             else:
                 f = req.focus
+                if _refused_focus_key(f.metric_key):
+                    raise api_error(
+                        422,
+                        "refused_metric",
+                        "The ICC elbow verdict is never given from video, so it cannot be a focus.",
+                        "Pick a measured body or ball metric instead.",
+                    )
                 known = {e["key"] for e in metric_dictionary()}
                 if f.metric_key not in known:
                     raise api_error(422, "unknown_metric", f"'{f.metric_key}' is not a metric this app measures.", "Pick a metric from the dictionary (GET /api/metrics/dictionary).")
-                frame = f.frame
-                if f.delivery_id:
-                    rec = _bowler_delivery(request, bowler_id, f.delivery_id)
-                    m = all_metrics(_fs(rec)).get(f.metric_key)
-                    if not _measured(m):
-                        raise api_error(422, "metric_not_measured", "That metric was not measured on this ball, so it cannot be the focus.", "Pick a ball where the metric has a value and range.")
-                    if frame is None:
-                        frame = m.moment_frame  # type: ignore[union-attr]
-                store.set_focus(db, bowler_id, f.metric_key, f.delivery_id, frame, f.retest_due.isoformat() if f.retest_due else None)
+                sent = f.model_fields_set
+                current = store.get_focus(db, bowler_id)
+                if current and current["metric_key"] == f.metric_key and not ({"delivery_id", "frame"} & sent):
+                    # Same focus with only the retest date sent: keep the focus ball, frame, set time and recorded retest.
+                    if "retest_due" in sent:
+                        store.set_focus_retest_due(db, bowler_id, f.retest_due.isoformat() if f.retest_due else None)
+                else:
+                    frame = f.frame
+                    if f.delivery_id:
+                        rec = _bowler_delivery(request, bowler_id, f.delivery_id)
+                        m = all_metrics(_fs(rec)).get(f.metric_key)
+                        if not _measured(m):
+                            raise api_error(422, "metric_not_measured", "That metric was not measured on this ball, so it cannot be the focus.", "Pick a ball where the metric has a value and range.")
+                        if frame is None:
+                            frame = m.moment_frame  # type: ignore[union-attr]
+                    store.set_focus(db, bowler_id, f.metric_key, f.delivery_id, frame, f.retest_due.isoformat() if f.retest_due else None)
         if "drill_ids" in fields and req.drill_ids is not None:
             for d in req.drill_ids:
                 if get_drill(d) is None:
@@ -1049,11 +1084,11 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
             if latest is not None:
                 rows, _, _ = _baseline_for(request, latest, BiomechanicalFactSheet.model_validate_json(latest["fact_sheet_json"]), 10)
                 trends = [{"metric_key": r["key"], "verdict": r["change"]["verdict"]} for r in rows[:SQUAD_TREND_KEYS]]
-            focus = store.get_focus(db, b["id"])
+            focus = _shown_focus(db, b["id"])
             out.append(
                 {
                     "bowler": prof,
-                    "last_session": {"id": last["id"], "date": _date_of(last["created_at"]), "balls": int(last["delivery_count"])} if last else None,
+                    "last_session": {"id": last["id"], "date": _date_of(last["created_at"]), "created_at": last["created_at"], "balls": int(last["delivery_count"])} if last else None,
                     "week": week_status(prof, logs, ref_date=today),
                     "focus": {k: focus[k] for k in ("metric_key", "delivery_id", "frame", "set_at", "retest_due")} if focus else None,
                     "trends": trends,

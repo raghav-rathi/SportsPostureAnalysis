@@ -11,7 +11,7 @@ import { usePlaybackControls } from "../../lib/playback";
 import { useResearchView, useUnits } from "../../lib/prefs";
 import { persistedStore } from "../../lib/storage";
 import { formatMetric } from "../../lib/format";
-import type { DeliveryDetail, MetricEstimate } from "../../lib/types";
+import type { BallPayload, DeliveryDetail, MetricEstimate } from "../../lib/types";
 
 export interface WorkbenchLayers {
   skeleton: boolean;
@@ -116,7 +116,7 @@ export function useWorkbenchOptional(): WorkbenchContextValue | null {
 }
 
 /** Every metric the fact sheet carries, v6 over v5 over base for the same key. */
-export function allMetrics(detail: DeliveryDetail): Record<string, MetricEstimate> {
+export function allMetrics(detail: BallPayload): Record<string, MetricEstimate> {
   const fs = detail.fact_sheet;
   if (!fs) return {};
   const out: Record<string, MetricEstimate> = { ...fs.metrics, ...(fs.v5_metrics ?? {}), ...(fs.v6_metrics ?? {}) };
@@ -129,7 +129,7 @@ export function allMetrics(detail: DeliveryDetail): Record<string, MetricEstimat
 }
 
 /** Analysis-frame event indices from the fact sheet (null when the event is missing). */
-export function eventFramesOf(detail: DeliveryDetail): EventFramesMap {
+export function eventFramesOf(detail: BallPayload): EventFramesMap {
   const ev = detail.fact_sheet?.events;
   const n = detail.telemetry?.num_frames ?? 0;
   const f = (e: { frame_idx: number } | null | undefined) =>
@@ -138,7 +138,7 @@ export function eventFramesOf(detail: DeliveryDetail): EventFramesMap {
 }
 
 /** Usable for metrics and overlays: analysed, telemetry present, not flagged unusable, complete ball. */
-export function isUsable(detail: DeliveryDetail): boolean {
+export function isUsable(detail: BallPayload): boolean {
   const fs = detail.fact_sheet;
   if (!fs || !detail.telemetry) return false;
   if (fs.usable === false) return false;

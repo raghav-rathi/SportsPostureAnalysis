@@ -1,11 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Crosshair, PlayCircle, RotateCcw, Video } from "lucide-react";
 import { href } from "../../app/router";
 import { errorMessage } from "../../lib/api";
 import { formatDate, formatDateLong, isoLocalDate } from "../../lib/format";
 import { useUpdatePlan } from "../../lib/queries";
 import type { MetricDictionaryEntry, PlanResponse, ProgressResponse, VerdictStatus } from "../../lib/types";
-import { viewTitle, VIEW_LABEL } from "../../lib/vocabulary";
+import { isRefusedMetric, viewTitle, VIEW_LABEL } from "../../lib/vocabulary";
 import { Button, Card, ChangeBadge, EmptyState, Input, LinkButton, MetricValue, Select, StatusBadge, toast } from "../../ui";
 
 const CANDIDATE_STATUSES: VerdictStatus[] = ["focus", "watch"];
@@ -32,7 +32,7 @@ export function focusCandidates(progress: ProgressResponse | undefined, dict: Ma
   const recent = new Set(progress.deliveries.slice(0, 12).map((d) => d.id));
   const out: FocusCandidate[] = [];
   for (const s of progress.series) {
-    if (s.metric_key.startsWith("icc_")) continue;
+    if (isRefusedMetric(s.metric_key)) continue;
     const p = s.points.find((pt) => recent.has(pt.delivery_id) && pt.verdict && CANDIDATE_STATUSES.includes(pt.verdict.status));
     if (!p || !p.verdict || p.value === null || p.ci_low === null || p.ci_high === null) continue;
     const d = dict.get(s.metric_key);
@@ -70,9 +70,17 @@ export function FocusCard({
   const candidates = useMemo(() => focusCandidates(progress, dict), [progress, dict]);
   const f = plan.focus;
 
-  const setFocus = (c: { metric_key: string; delivery_id: string | null; frame?: number | null; retest_due?: string | null }, msg: string) =>
+  /** `retestDeliveryId` restores a recorded retest on Undo; the backend applies it after the focus. */
+  const setFocus = (
+    c: { metric_key: string; delivery_id: string | null; frame?: number | null; retest_due?: string | null },
+    msg: string,
+    retestDeliveryId?: string | null
+  ) =>
     update.mutate(
-      { focus: { metric_key: c.metric_key, delivery_id: c.delivery_id, frame: c.frame ?? null, retest_due: c.retest_due ?? inDays(14) } },
+      {
+        focus: { metric_key: c.metric_key, delivery_id: c.delivery_id, frame: c.frame ?? null, retest_due: c.retest_due ?? inDays(14) },
+        ...(retestDeliveryId ? { retest_delivery_id: retestDeliveryId } : {}),
+      },
       { onSuccess: () => toast({ title: msg, tone: "success" }), onError: (e) => toast({ title: "Could not set the focus", description: errorMessage(e), tone: "error" }) }
     );
 
@@ -153,7 +161,11 @@ export function FocusCard({
                   onSuccess: () =>
                     toast({
                       title: "Focus cleared",
-                      action: { label: "Undo", onClick: () => setFocus({ metric_key: f.metric_key, delivery_id: f.delivery_id, frame: f.frame, retest_due: f.retest_due }, "Focus restored") },
+                      action: {
+                        label: "Undo",
+                        onClick: () =>
+                          setFocus({ metric_key: f.metric_key, delivery_id: f.delivery_id, frame: f.frame, retest_due: f.retest_due }, "Focus restored", plan.retest?.delivery_id),
+                      },
                     }),
                   onError: (e) => toast({ title: "Could not clear the focus", description: errorMessage(e), tone: "error" }),
                 }
@@ -200,6 +212,22 @@ function Retest({
   const f = plan.focus!;
   const update = useUpdatePlan(bowlerId);
   const [pick, setPick] = useState("");
+  const [due, setDue] = useState(f.retest_due ?? "");
+  useEffect(() => setDue(f.retest_due ?? ""), [f.retest_due]);
+  /** Commit on blur or Enter (a date input fires change per typed segment). Only the date is sent, so the
+   * focus ball and any recorded retest stay. */
+  const commitDue = () => {
+    if (due === (f.retest_due ?? "") || update.isPending) return;
+    update.mutate(
+      { focus: { metric_key: f.metric_key, retest_due: due || null } },
+      {
+        onError: (err) => {
+          setDue(f.retest_due ?? "");
+          toast({ title: "Could not change the date", description: errorMessage(err), tone: "error" });
+        },
+      }
+    );
+  };
   const options = (progress?.deliveries ?? []).filter((x) => x.id !== f.delivery_id && (!focusView || x.view === focusView) && (!focusCreated || x.created_at >= focusCreated));
   const retestBall = plan.retest ? progress?.deliveries.find((x) => x.id === plan.retest!.delivery_id) : null;
 
@@ -210,14 +238,13 @@ function Retest({
         <Input
           label="Retest by"
           type="date"
-          value={f.retest_due ?? ""}
+          value={due}
           min={isoLocalDate()}
-          onChange={(e) =>
-            update.mutate(
-              { focus: { metric_key: f.metric_key, delivery_id: f.delivery_id, frame: f.frame, retest_due: e.target.value || null } },
-              { onError: (err) => toast({ title: "Could not change the date", description: errorMessage(err), tone: "error" }) }
-            )
-          }
+          onChange={(e) => setDue(e.target.value)}
+          onBlur={commitDue}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commitDue();
+          }}
           containerClassName="w-44"
         />
       </div>

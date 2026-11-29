@@ -20,12 +20,24 @@ export function MetricsTab() {
   const groups = useMemo(() => groupByPhase(mergedMetrics(detail), dict), [detail, dict]);
   const measured = groups.reduce((n, g) => n + g.metrics.filter(isMeasured).length, 0);
   const total = groups.reduce((n, g) => n + g.metrics.length, 0);
+  const floorSet = groups.reduce((n, g) => n + g.metrics.filter((m) => isMeasured(m) && floorDominates(m)).length, 0);
 
   return (
     <div className="flex flex-col gap-6">
-      <p className="text-sm text-ink-3">
-        <span className="tabular text-ink-1">{measured}</span> of <span className="tabular">{total}</span> measured on this ball. Each range is where the true value likely sits.
-      </p>
+      <div className="flex flex-col gap-2">
+        <p className="text-sm text-ink-3">
+          <span className="tabular text-ink-1">{measured}</span> of <span className="tabular">{total}</span> measured on this ball. Each range is where the true value likely sits.
+        </p>
+        {floorSet > 0 ? (
+          <p className="text-sm text-ink-3">
+            On <span className="tabular text-ink-1">{floorSet}</span> of them, most of the range is the known accuracy limit of phone video, not this clip.
+            Comparisons between your own balls from the same session use the smaller clip-only range.{" "}
+            <a href={href.help("honesty")} className="font-medium text-accent-line underline-offset-4 hover:underline">
+              Why
+            </a>
+          </p>
+        ) : null}
+      </div>
       {groups.map((g) => (
         <section key={g.phase} aria-labelledby={`ph-${g.phase}`} className="flex flex-col">
           <h3 id={`ph-${g.phase}`} className="sticky top-0 z-[1] -mx-1 bg-surface-1/95 px-1 py-2 text-label text-ink-3 backdrop-blur">
@@ -146,6 +158,13 @@ function MetricRow({ m, entry, research }: { m: MetricEstimate; entry?: MetricDi
       {view ? <span className="sr-only">Filmed {view}</span> : null}
     </li>
   );
+}
+
+/** True when the shared literature accuracy floor, rather than this clip's own error, sets most of the interval width. */
+function floorDominates(m: MetricEstimate): boolean {
+  const floor = m.sigma_floor;
+  const clip = m.sigma_random;
+  return typeof floor === "number" && typeof clip === "number" && floor > 0 && floor > clip;
 }
 
 function Sigma({ name, value }: { name: string; value: number }) {

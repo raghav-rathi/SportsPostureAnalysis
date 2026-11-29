@@ -63,11 +63,12 @@ export default function LibraryPage() {
   const bowlerList = bowlers.data ?? [];
   const bowlerName = useMemo(() => new Map(bowlerList.map((b) => [b.id, b.name])), [bowlerList]);
 
-  // Search writes to the URL after a short pause.
+  // Search writes to the URL after a short pause. The URL holds the trimmed text, so a trailing space the user
+  // is still typing is kept in the input.
   const [search, setSearch] = useState(f.q);
-  useEffect(() => setSearch(f.q), [f.q]);
+  useEffect(() => setSearch((cur) => (cur.trim() === f.q ? cur : f.q)), [f.q]);
   useEffect(() => {
-    if (search === f.q) return;
+    if (search.trim() === f.q) return;
     const t = window.setTimeout(() => setQuery({ q: search.trim() || null }), 250);
     return () => window.clearTimeout(t);
   }, [search, f.q]);
@@ -239,7 +240,7 @@ function SessionHeader({ session, balls, bowler, headingId }: { session: Library
   const fps = session?.fps ?? first.fps;
   const count = session?.balls ?? balls.length;
   const meta = [
-    formatDateLong(session?.date ?? first.created_at),
+    formatDateLong(first.created_at),
     bowler,
     `${count} ${count === 1 ? "ball" : "balls"}`,
     VIEW_LABEL[view] ?? view,

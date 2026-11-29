@@ -43,4 +43,18 @@ export const TOOLS: ToolDef[] = [
 export const TOOL_UNAVAILABLE: Partial<Record<DrawTool, string>> = {
   ruler: "Needs a calibrated pitch. Film with the stumps and creases in view, then confirm the calibration.",
   plumb: "Needs calibrated gravity. Film with the stumps in view so true vertical is known.",
+  angle: "Joint angles stay hidden because the bowler could not be tracked on this clip.",
 };
+
+export interface DrawingCaps {
+  ruler: boolean;
+  plumb: boolean;
+  /** Body tracking usable: joint snapping and angle readouts. */
+  angle: boolean;
+}
+
+/** Why a tool cannot be used on this clip, or null when it can. */
+export function toolUnavailable(t: DrawTool, caps: DrawingCaps): string | null {
+  if ((t === "ruler" && !caps.ruler) || (t === "plumb" && !caps.plumb) || (t === "angle" && !caps.angle)) return TOOL_UNAVAILABLE[t] ?? null;
+  return null;
+}

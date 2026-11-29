@@ -75,8 +75,9 @@ export function formatBytes(n: number): string {
 
 export function formatClock(s: number): string {
   if (!Number.isFinite(s) || s < 0) s = 0;
-  const m = Math.floor(s / 60);
-  const sec = s - m * 60;
+  const tenths = Math.round(s * 10);
+  const m = Math.floor(tenths / 600);
+  const sec = (tenths - m * 600) / 10;
   return `${m}:${sec.toFixed(1).padStart(4, "0")}`;
 }
 

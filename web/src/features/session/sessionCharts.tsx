@@ -222,7 +222,12 @@ export function DriftMultiples({ drift, order }: { drift: SessionDrift[]; order:
       d.unit
     );
     const tag = DRIFT_TAG[d.trend.verdict];
-    const slope = d.trend.verdict === "real_drift" && d.trend.slope_per_ball !== null ? `${fmt.delta(d.trend.slope_per_ball, d.unit)} per ball` : null;
+    // The slope is a number, so it carries its interval; without one it is not shown.
+    const slopeText =
+      d.trend.verdict === "real_drift" && d.trend.slope_per_ball !== null
+        ? fmt.metric({ value: d.trend.slope_per_ball, ci_low: d.trend.ci_low, ci_high: d.trend.ci_high, unit: d.unit })
+        : null;
+    const slope = slopeText ? `${d.trend.slope_per_ball! > 0 ? "+" : ""}${slopeText.valueWithUnit} per ball, ${slopeText.interval}` : null;
     return {
       id: d.metric_key,
       title: names(d.metric_key, d.label),

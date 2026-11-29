@@ -43,7 +43,7 @@ export function Switch({ checked, onChange, label, description, disabled, classN
         >
           <span
             className={cx(
-              "absolute top-[3px] h-4 w-4 rounded-full transition-transform duration-base ease-std",
+              "absolute left-0 top-[3px] h-4 w-4 rounded-full transition-transform duration-base ease-std",
               checked ? "translate-x-[19px] bg-accent-ink" : "translate-x-[3px] bg-ink-2"
             )}
           />

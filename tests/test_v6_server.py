@@ -451,6 +451,9 @@ def test_recompute_reset_clears_overrides_and_echoes_merge(studio_client: TestCl
 def test_other_endpoints_validate_inputs(studio_client: TestClient) -> None:
     assert studio_client.get("/api/archetypes?arm=xyz").status_code == 422
     assert studio_client.post("/api/bowlers", json={"name": "A", "bowling_arm": "both"}).status_code == 422
+    assert studio_client.post("/api/bowlers", json={"name": "A", "height_m": 3.1}).status_code == 422
+    tall = studio_client.post("/api/bowlers", json={"name": "Height On Create", "height_m": 1.84}).json()["bowler"]
+    assert studio_client.get(f"/api/bowlers/{tall['id']}").json()["bowler"]["height_m"] == pytest.approx(1.84)
     assert studio_client.post("/api/sessions", json={"title": "x", "bowler_name": "b", "age_band": "a" * 500}).status_code == 422
     future = studio_client.post("/api/bowlers/bwl_demo/workload", json={"log_date": "2099-01-01", "deliveries_count": 5})
     assert future.status_code == 422

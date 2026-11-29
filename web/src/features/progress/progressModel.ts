@@ -4,14 +4,12 @@
  */
 import { sigmaFromInterval, type IntervalLike } from "../../lib/stats";
 import type { BallView, ProgressPoint, ProgressResponse, ProgressSeries } from "../../lib/types";
+import { isRefusedMetric } from "../../lib/vocabulary";
 
 export type RangeKey = "30d" | "90d" | "365d" | "all";
 export const RANGES: RangeKey[] = ["30d", "90d", "365d", "all"];
 export const RANGE_LABEL: Record<RangeKey, string> = { "30d": "30 days", "90d": "90 days", "365d": "12 months", all: "All time" };
 const RANGE_DAYS: Record<RangeKey, number | null> = { "30d": 30, "90d": 90, "365d": 365, all: null };
-
-/** Never shown: the ICC elbow verdict (`icc_elbow_legality_verdict`) is permanently refused (AGENTS.md). */
-const HIDDEN_PREFIX = "icc_";
 
 /** Order of the overview panels; the first eligible ones in the chosen view are shown. */
 export const KEY_METRICS = [
@@ -45,8 +43,9 @@ export interface MeasuredPoint {
   order: number;
 }
 
+/** Never shown: the ICC elbow verdict is permanently refused (AGENTS.md 1.2). */
 export function visibleSeries(series: ProgressSeries[]): ProgressSeries[] {
-  return series.filter((s) => !s.metric_key.startsWith(HIDDEN_PREFIX));
+  return series.filter((s) => !isRefusedMetric(s.metric_key));
 }
 
 export function cutoffFor(range: RangeKey, now = Date.now()): number | null {

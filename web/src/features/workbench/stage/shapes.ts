@@ -26,6 +26,8 @@ import {
 export interface ShapeEnv {
   tel: TelemetryV2 | null;
   frame: number;
+  /** Body tracking usable: false hides every joint-derived number. */
+  body: boolean;
   arm: "right" | "left";
   toS: ToS;
   /** Stage px per source px (zoom included). */
@@ -84,14 +86,27 @@ function arrowHead(ctx: CanvasRenderingContext2D, a: P2, b: P2, size: number) {
 /** Points snapped to joints: index list for the shape (-1 = free). */
 const snapAt = (s: TelestratorShape, k: number) => (typeof s.snap_joints?.[k] === "number" ? s.snap_joints![k] : -1);
 
+/** Stage px around the bowling-arm elbow inside which an angle vertex is refused a number. */
+const ELBOW_GUARD_PX = 22;
+
 /** Readout lines for one drawing, or null when the drawing carries no number or label. */
 export function shapeReadout(s: TelestratorShape, pts: P2[], env: ShapeEnv): string[] | null {
-  const { tel, frame, units } = env;
+  const { frame, units } = env;
+  const tel = env.body ? env.tel : null;
   switch (s.type) {
     case "angle": {
       if (pts.length < 3) return null;
-      const vertexJoint = snapAt(s, 1);
-      if (vertexJoint === bowlingElbowIndex(env.arm)) return [...ELBOW_GUARDRAIL];
+      // No joint angles at all on an unusable clip.
+      if (!env.body) return s.label ? [s.label] : null;
+      const elbow = bowlingElbowIndex(env.arm);
+      if (snapAt(s, 1) === elbow) return [...ELBOW_GUARDRAIL];
+      // A free vertex on or near the bowling elbow (snapped or not, in frame or not) is refused too.
+      const e = env.tel?.joints2d_px[frame]?.[elbow];
+      if (isP2(e)) {
+        const [ex, ey] = env.toS(e[0], e[1]);
+        const [vx, vy] = env.toS(pts[1][0], pts[1][1]);
+        if (Math.hypot(ex - vx, ey - vy) <= ELBOW_GUARD_PX) return [...ELBOW_GUARDRAIL];
+      }
       const drawn = angle2d(pts[0], pts[1], pts[2]);
       const lines = [`${formatNumber(drawn, 0)}° drawn`];
       const tri: [number, number, number] = [snapAt(s, 0), snapAt(s, 1), snapAt(s, 2)];
