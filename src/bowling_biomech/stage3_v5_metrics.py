@@ -1,13 +1,27 @@
-"""Studio v5 Deep Biomechanical Analysis Engine (Modules 1-6) & 4-Source Uncertainty Propagator.
+"""Studio v5 Deep Biomechanical Analysis Engine (Modules 1-6) with analytical uncertainty propagation.
 
-Implements peer-reviewed fast-bowling analysis modules on top of Stage 3 SMPL-24 + ISB `bml_movi_87`
-trajectories while preserving 0.0% regression on the canonical 22-metric AR(1) metrology benchmark:
-  - Module 1: Proximal-to-Distal Kinematic Sequence Engine (Putnam, 1993; Ferdinands et al., 2013)
-  - Module 2: 14-Segment Anthropometric 3D COM & Braking Impulse Analyzer (de Leva, 1996; King et al., 2016)
-  - Module 3: Head Stability & Coronal Fall-Away Analyzer (Glazier, 2010)
-  - Module 4: Lead (Non-Bowling) Arm Pull-Down Mechanics (Portus et al., 2004; Ferdinands et al., 2010)
-  - Module 5: Crease Alignment, Foot-Plant Geometry & 3D Release-Point Tunnel (Bartlett et al., 1996; Phillips et al., 2012)
-  - Module 6: Delivery Tempo & Rhythm Fingerprint (Felton et al., 2019)
+Modules on top of Stage 3 SMPL-24 (and optional ISB `bml_movi_87`) trajectories:
+  - Module 1: Kinematic sequence (Putnam 1993; Ferdinands et al. 2013). Pelvis and thorax angular velocity are
+    true 3D segment angular velocities about each segment's own long axis, from full segment frames; the upper
+    arm uses the 3D swing rate of the humerus direction; "hand speed about the shoulder" is the swing rate of the
+    shoulder-to-hand line (N10). Only the categorical order is reported, from non-overlapping peak-time
+    confidence sets (spec 11.5); the millisecond gaps between peaks are always withheld (`SEQUENCE_LAG_REASON`).
+  - Module 2: 14-segment de Leva (1996) whole-body centre of mass and braking (trunk row CERV->MIDH, N28).
+  - Module 3: Head position over the front foot.
+  - Module 4: Lead (non-bowling) arm.
+  - Module 5: Crease and release geometry. The front-heel crease margin uses the planted heel cast onto the
+    calibrated pitch plane when available (N15).
+  - Module 6: Phase timing (Felton et al. 2019).
+
+Uncertainty (N31): no fitted fudge factors. Each metric's clip-specific sigma combines pose, event timing,
+calibration and scale terms that are derived in place (comments give the derivation), then Stage 4 adds the
+literature accuracy floor in quadrature (`apply_accuracy_floor`) and caps the grade (`grade_for_sigma`).
+  - Derivatives use the quadratic Savitzky-Golay noise gain (`savgol_derivative_noise_gain`), an upper bound for
+    positively correlated pose errors, so no correlation time is assumed.
+  - Differences between two instants use zero error correlation, which is conservative for positively
+    correlated errors.
+  - The centre-of-mass covariance takes the fully correlated bound (Var of a weighted mean <= (sum w sigma)^2,
+    by the triangle inequality); monocular pose errors are dominated by a shared root depth and scale.
 
 Every scalar output obeys AGENTS.md §1.2 Guardrail #3: wrapped in `MetricEstimate` with full
 `(value, ci_low, ci_high, sigma_total, observability)` or explicit `suppressed=True` + `suppression_reason`.
@@ -17,12 +31,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from scipy.signal import savgol_filter
 
-from .constants import JOINT_IDX, MCC_POPPING_CREASE_M
+from .constants import (
+    FELTON_2019_CITATION,
+    FELTON_2019_FEMALE_BFC_FFC_MS,
+    FELTON_2019_FEMALE_FFC_BR_MS,
+    FELTON_2019_MALE_BFC_FFC_MS,
+    FELTON_2019_MALE_FFC_BR_MS,
+    JOINT_IDX,
+    MCC_POPPING_CREASE_M,
+)
 from .schemas import (
     BowlingArm,
     CameraViewClass,
@@ -45,20 +66,41 @@ from .schemas import (
 )
 from .stage2_event_spotting import smooth_trajectory
 from .stage2_isb_anatomy import BML_MOVI_87_IDX, ISBAnatomyResult
-from .stage3_kinematics import KinematicsResult, _interp_frame
-from .stage4_uncertainty import _fd_grad, _view_grade_from_geometry, _world_cov_for_joint
+from .stage3_kinematics import (
+    KinematicsResult,
+    _interp_frame,
+    angular_rate_noise_gain,
+    chord_swing_rate_dps,
+    joint_world_cov,
+    savgol_derivative,
+    savgol_derivative_noise_gain,
+    segment_long_axis_angular_velocity_dps,
+)
+from .stage4_uncertainty import (
+    _fd_grad,
+    _view_grade_from_geometry,
+    apply_accuracy_floor,
+    grade_for_sigma,
+    split_covariance,
+    uncertainty_fields,
+)
+
+if TYPE_CHECKING:  # imported for type hints only (stage3_release_profile imports this module)
+    from .stage3_release_profile import GroundPlaneFeet
 
 
 # ---------------------------------------------------------------------------
-# Module 2: Exact 14-Segment de Leva (1996) Body Segment Parameters
+# Module 2: 14-Segment de Leva (1996) Body Segment Parameters
 # ---------------------------------------------------------------------------
 # Segment tuples: (prox_spec, dist_spec, male_mass, male_com_lambda, female_mass, female_com_lambda)
-# Endpoints are dictionaries of {smpl_joint_name: weight} summing to 1.0!
+# Endpoints are dictionaries of {smpl_joint_name: weight} summing to 1.0. CM fractions are measured from the
+# proximal endpoint (de Leva 1996, J Biomech 29(9):1223-1230, Table 4).
 _DE_LEVA_14_SEGMENTS: List[Tuple[Dict[str, float], Dict[str, float], float, float, float, float]] = [
     # 1. Head + Neck: neck -> vertex (approximated as head + 0.45 * (head - neck) = 1.45*head - 0.45*neck)
     ({"neck": 1.0}, {"head": 1.45, "neck": -0.45}, 0.0694, 0.5002, 0.0668, 0.4841),
-    # 2. Trunk: neck -> mid-hip (0.5*lhip + 0.5*rhip)
-    ({"neck": 1.0}, {"lhip": 0.5, "rhip": 0.5}, 0.4346, 0.4310, 0.4257, 0.3782),
+    # 2. Trunk: CERV (SMPL neck) -> MIDH (mid-hip). de Leva Table 4 CERV->MIDH row: CM at 51.38% (male) and
+    #    49.64% (female) from CERV. The earlier 43.10% / 37.82% belonged to a different endpoint row (N28).
+    ({"neck": 1.0}, {"lhip": 0.5, "rhip": 0.5}, 0.4346, 0.5138, 0.4257, 0.4964),
     # 3-4. Left / Right Upper Arm
     ({"lsho": 1.0}, {"lelb": 1.0}, 0.0271, 0.5772, 0.0255, 0.5754),
     ({"rsho": 1.0}, {"relb": 1.0}, 0.0271, 0.5772, 0.0255, 0.5754),
@@ -78,6 +120,51 @@ _DE_LEVA_14_SEGMENTS: List[Tuple[Dict[str, float], Dict[str, float], float, floa
     ({"lank": 1.0}, {"ltoe": 1.0}, 0.0137, 0.4415, 0.0129, 0.4014),
     ({"rank": 1.0}, {"rtoe": 1.0}, 0.0137, 0.4415, 0.0129, 0.4014),
 ]
+
+# Relative scale error assumed for metre values from the pose model's own metric scale when no pitch
+# calibration fixes the scale: the 5% limb-length bias used as a stress level in the v6 science audit (N4).
+# It is an assumption, not a validated figure, and is reported as such in the interval basis.
+UNCALIBRATED_SCALE_REL = 0.05
+# Horizontal heel-behind-ankle offset used when only the ankle is known (m) and its 1-sigma. Repo estimate for
+# an adult shoe (about 0.18 x a 0.27 m foot); carried with a 2 cm sigma.
+HEEL_BEHIND_ANKLE_M = 0.045
+HEEL_BEHIND_ANKLE_SIGMA_M = 0.02
+NO_REFERENCE_TEXT = "No verified reference range for this exact definition; shown as a measurement only."
+
+# The peak-to-peak gaps are never reported. A peak's time error depends on the pose error spectrum in the band
+# of the peak's own width (about 50 to 150 ms): white noise is mostly removed by the smoothing, while error
+# correlated over that span moves the peak almost unattenuated, and a broad or double-humped curve lets the
+# maximum jump between humps. A per-joint sigma does not give that spectrum, so no derived millisecond interval
+# is defensible (the v6 benchmark had 45% coverage for the hips-to-chest gap with a linearised sigma). The order
+# is still called when the peak-time confidence sets (`_peak_time_confidence_frames`) do not overlap.
+SEQUENCE_LAG_REASON = "Timing between body segments can't be measured to the millisecond from video"
+# Order chain for the verdict and the matching peak metric keys.
+SEQUENCE_ORDER: Tuple[str, ...] = ("pelvis", "thorax", "bowling_arm")
+SEQUENCE_PEAK_KEYS: Dict[str, str] = {
+    "pelvis": "seq_pelvis_peak_dps",
+    "thorax": "seq_thorax_peak_dps",
+    "bowling_arm": "seq_arm_peak_dps",
+    "wrist_whip": "seq_wrist_whip_peak_dps",
+}
+SEQUENCE_VERDICT_TEXT: Dict[str, Tuple[str, str]] = {
+    "proximal_to_distal": (
+        "Hips, then chest, then arm",
+        "Hips peaked first, then the chest, then the arm, and their timing ranges do not overlap.",
+    ),
+    "out_of_order": (
+        "Peaks out of order",
+        "The peaks were clearly separated but not in hips, chest, arm order; their timing ranges do not overlap.",
+    ),
+    "order_not_resolvable": (
+        "Order not resolvable",
+        "The timing ranges of the hip, chest and arm peaks overlap, or a peak fell at the edge of the searched "
+        "time window, so the order cannot be called.",
+    ),
+    "unmeasurable": (
+        "Needs slow motion or a second camera",
+        "Peak timing of hips, chest and arm needs 120 to 240 fps from a diagonal or two-camera setup.",
+    ),
+}
 
 
 def get_de_leva_smpl24_weights(sex: str = "male") -> np.ndarray:
@@ -111,12 +198,12 @@ V5_PHYSICAL_CI_BOUNDS: Dict[str, Tuple[Optional[float], Optional[float]]] = {
     "seq_pelvis_to_thorax_lag_ms": (-250.0, 250.0),
     "seq_thorax_to_arm_lag_ms": (-250.0, 250.0),
     "seq_arm_to_wrist_lag_ms": (-150.0, 150.0),
-    "seq_whip_gain_arm_over_thorax": (0.4, 6.5),
+    "seq_whip_gain_arm_over_thorax": (0.0, 20.0),
     "seq_pelvis_braking_decel_pct": (0.0, 100.0),
     "com_ffc_speed_mps": (0.0, 12.0),
     "com_br_speed_mps": (0.0, 12.0),
     "com_braking_delta_vx_mps": (-3.0, 8.0),
-    "com_braking_efficiency_pct": (-25.0, 95.0),
+    "com_braking_efficiency_pct": (-25.0, 100.0),
     "com_vertical_sink_pct_stature": (-15.0, 35.0),
     "front_leg_plant_angle_ffc_deg": (-15.0, 65.0),
     "head_coronal_angle_br_deg": (-45.0, 85.0),
@@ -156,18 +243,12 @@ def _clamp_v5_ci(key: str, lo: float, hi: float) -> Tuple[float, float]:
     return lo, hi
 
 
-def _savgol_1d(arr: np.ndarray, fps: float, span_s: float = 0.055, deriv: int = 1) -> Tuple[np.ndarray, float]:
-    n = len(arr)
-    win = max(5, 2 * int(round(0.5 * span_s * fps)) + 1)
-    if win > n:
-        win = n if (n % 2 == 1) else max(3, n - 1)
-    if win >= 5 and n >= win:
-        out = savgol_filter(arr, window_length=win, polyorder=2, deriv=deriv, delta=1.0 / max(fps, 1.0))
-        eff_span = float(win - 1) / max(fps, 1.0)
-        return out, eff_span
-    if deriv == 1:
-        return np.gradient(arr) * max(fps, 1.0), 2.0 / max(fps, 1.0)
-    return np.gradient(np.gradient(arr) * max(fps, 1.0)) * max(fps, 1.0), 2.0 / max(fps, 1.0)
+def _outside_v5_bounds(key: str, value: float) -> bool:
+    bounds = V5_PHYSICAL_CI_BOUNDS.get(key)
+    if bounds is None:
+        return False
+    lo_b, hi_b = bounds
+    return (lo_b is not None and value < lo_b) or (hi_b is not None and value > hi_b)
 
 
 def _subframe_peak(series: np.ndarray, idx_lo: int, idx_hi: int) -> Tuple[float, float, int]:
@@ -190,6 +271,72 @@ def _subframe_peak(series: np.ndarray, idx_lo: int, idx_hi: int) -> Tuple[float,
             f_pk = float(k) + delta
             val = y1 - 0.25 * (y0 - y2) * delta
     return val, f_pk, k
+
+
+def _peak_window_sensitivity(series: np.ndarray, lo: int, hi: int, d_lo: float, d_hi: float) -> float:
+    """Largest change of the window peak when the window edges move by their event-timing sigmas (frames)."""
+    base = _subframe_peak(series, lo, hi)[0]
+    out = 0.0
+    for dl in (-d_lo, d_lo):
+        for dh in (-d_hi, d_hi):
+            lo2 = int(round(lo + dl))
+            hi2 = max(lo2, int(round(hi + dh)))
+            out = max(out, abs(_subframe_peak(series, lo2, hi2)[0] - base))
+    return out
+
+
+def _peak_time_confidence_frames(
+    series: np.ndarray, lo: int, hi: int, sigma_omega: float, d_lo: float, d_hi: float
+) -> Optional[Tuple[float, float]]:
+    """95% confidence set (first, last frame) for the time of a velocity peak, or None when the peak is not
+    located inside the search window.
+
+    A frame t stays a plausible peak time unless its value is significantly below the maximum:
+    w_max - w(t) > 1.96 * sqrt(2) * sigma_omega. sqrt(2) * sigma_omega is the noise of a difference of two
+    instants taken as uncorrelated, which is conservative for positively correlated pose errors, and no
+    correlation time or curve shape is assumed. The hull of the plausible frames is widened by half a frame each
+    side (frame quantisation). The window edges move with the event-timing sigmas (frames `d_lo`, `d_hi`), so the
+    set is computed over the window widened by 1.96 of those sigmas; a set touching the widened edge means the
+    maximum may lie outside the window, and the peak is then not located.
+    """
+    n = len(series)
+    a = max(int(lo) - int(math.ceil(1.96 * max(d_lo, 0.0))), 0)
+    b = min(int(hi) + int(math.ceil(1.96 * max(d_hi, 0.0))), n - 1)
+    if b - a < 2:
+        return None
+    seg = np.asarray(series[a : b + 1], dtype=np.float64)
+    if not np.all(np.isfinite(seg)):
+        return None
+    thr = float(np.max(seg)) - 1.96 * math.sqrt(2.0) * max(sigma_omega, 0.0)
+    idx = np.nonzero(seg >= thr)[0] + a
+    if int(idx[0]) <= a or int(idx[-1]) >= b:
+        return None
+    return float(idx[0]) - 0.5, float(idx[-1]) + 0.5
+
+
+def peak_order_verdict(peaks: Sequence[SequenceSegmentPeak]) -> SequenceVerdict:
+    """Hips, chest, arm order from the peak-time 95% intervals `peak_time_rel_ffc_ms +- 1.96 * timing_sigma_ms`.
+
+    Spec 11.5: the order is called only where the intervals do not overlap. `unmeasurable` when a peak is
+    suppressed; `order_not_resolvable` when a peak was not located in its window (no timing sigma) or a pair
+    overlaps without any pair being clearly reversed.
+    """
+    by_seg = {p.segment: p for p in peaks}
+    chain = [by_seg.get(s) for s in SEQUENCE_ORDER]
+    if any(p is None or p.peak_dps.suppressed or p.peak_time_rel_ffc_ms is None for p in chain):
+        return "unmeasurable"
+    if any(p.timing_sigma_ms is None for p in chain):  # type: ignore[union-attr]
+        return "order_not_resolvable"
+    iv = [
+        (float(p.peak_time_rel_ffc_ms) - 1.96 * float(p.timing_sigma_ms), float(p.peak_time_rel_ffc_ms) + 1.96 * float(p.timing_sigma_ms))  # type: ignore[union-attr, arg-type]
+        for p in chain
+    ]
+    pairs = list(zip(iv[:-1], iv[1:]))
+    if all(first[1] < second[0] for first, second in pairs):
+        return "proximal_to_distal"
+    if any(second[1] < first[0] for first, second in pairs):
+        return "out_of_order"
+    return "order_not_resolvable"
 
 
 @dataclass
@@ -216,12 +363,18 @@ def extract_and_quantify_v5_biomechanics(
     workload: Optional[WorkloadContext] = None,
     isb: Optional[ISBAnatomyResult] = None,
     markers_world_87: Optional[np.ndarray] = None,
-    unc_scale_factor: float = 1.0,
     interval_type: IntervalType = "analytical_uncertainty",
     dual_baseline_sin: Optional[float] = None,
     cov_world_fused: Optional[np.ndarray] = None,
+    planted_feet: Optional["GroundPlaneFeet"] = None,
 ) -> V5DeepBiomechBundle:
-    """Compute and uncertainty-gate all Studio v5 deep biomechanical modules (Modules 1-6)."""
+    """Compute and uncertainty-gate all Studio v5 deep biomechanical modules (Modules 1-6).
+
+    `planted_feet` (from `stage3_release_profile.cast_planted_feet`) supplies the front heel cast onto the
+    calibrated pitch plane; the crease margin then no longer depends on the pose model's absolute depth.
+    `isb` is accepted for interface stability; the kinematic sequence now uses SMPL segment frames.
+    """
+    del isb  # segment angular velocities come from 3D segment frames (N10), not ISB yaw projections
     sex = workload.sex if workload is not None else "male"
     is_female = str(sex).lower().startswith("f")
     j = kin.joints_world_smoothed
@@ -236,18 +389,20 @@ def extract_and_quantify_v5_biomechanics(
     b_sin = float(dual_baseline_sin) if dual_baseline_sin is not None else (1.0 if is_dual else 0.0)
     is_dual_orth = is_dual and (b_sin >= 0.45)
     R_w2c = np.asarray(cal.rotation_matrix_R, dtype=np.float64).reshape(3, 3)
-    blur_mult = {"crisp": 1.0, "moderate_blur": 1.18, "severe_blur": 1.50}.get(audit.blur_grade, 1.15)
     unc_arr = kin.joint_uncertainties_array if kin.joint_uncertainties_array is not None else np.full((n, 24), 0.035)
-    gaps = kin.interp_gap_frames if kin.interp_gap_frames is not None else np.zeros(n, dtype=np.int32)
+    focal_rel = float(cal.focal_sigma_rel or 0.0)
+    # Scale error of metre values: the calibration's focal uncertainty when metric-calibrated, otherwise the
+    # pose model's own metric scale with the assumed UNCALIBRATED_SCALE_REL.
+    scale_rel = focal_rel if cal.is_metric_calibrated else UNCALIBRATED_SCALE_REL
+    heading_rad = math.radians(max(float(cal.heading_sigma_deg), 0.0))
+    gravity_rad = math.radians(max(float(cal.gravity_sigma_deg), 0.0))
 
     az = abs(cal.azimuth_deg) % 360.0
     az = 360.0 - az if az > 180.0 else az
     sin_side = abs(math.sin(math.radians(az)))
     cos_rear = abs(math.cos(math.radians(az)))
 
-    # Reconstruct joint visibility mask from frame bounds / kinematics
     f_hip_i = JOINT_IDX["lhip" if is_right else "rhip"]
-    f_kne_i = JOINT_IDX["lkne" if is_right else "rkne"]
     f_ank_i = JOINT_IDX["lank" if is_right else "rank"]
     r_ank_i = JOINT_IDX["rank" if is_right else "lank"]
     b_sho_i = JOINT_IDX["rsho" if is_right else "lsho"]
@@ -257,6 +412,7 @@ def extract_and_quantify_v5_biomechanics(
     nb_sho_i = JOINT_IDX["lsho" if is_right else "rsho"]
     nb_elb_i = JOINT_IDX["lelb" if is_right else "relb"]
     pelv_i, neck_i, head_i = JOINT_IDX["pelv"], JOINT_IDX["neck"], JOINT_IDX["head"]
+    spi1_i, spi2_i = JOINT_IDX["spi1"], JOINT_IDX["spi2"]
     lhip_i, rhip_i = JOINT_IDX["lhip"], JOINT_IDX["rhip"]
     lsho_i, rsho_i = JOINT_IDX["lsho"], JOINT_IDX["rsho"]
 
@@ -264,20 +420,36 @@ def extract_and_quantify_v5_biomechanics(
     i_bfc = int(np.clip(round(bfc_f), 0, n - 1))
     i_ffc = int(np.clip(round(ffc_f), i_bfc, n - 1))
     i_br = int(np.clip(round(br_f), i_ffc, n - 1))
+    s_bfc_s = float(events.bfc.timing_uncertainty_ms) / 1000.0
+    s_ffc_s = float(events.ffc.timing_uncertainty_ms) / 1000.0
+    s_br_s = float(events.br.timing_uncertainty_ms) / 1000.0
+    frames_idx = np.arange(n, dtype=np.float64)
+
+    def _touches_long_gap(anchors: Tuple[str, ...]) -> bool:
+        lg = kin.long_gap_mask
+        if lg is None:
+            return False
+        ev_map = {"bfc": events.bfc, "ffc": events.ffc, "br": events.br}
+        return any(
+            bool(np.any(lg[max(0, ev_map[a].frame_idx - 1) : min(n, ev_map[a].frame_idx + 2)])) for a in anchors if a in ev_map
+        )
+
+    def _at(series: np.ndarray, f_fl: float) -> float:
+        return float(np.interp(f_fl, frames_idx, series))
+
+    def _rate(series: np.ndarray, f_fl: float) -> float:
+        """|d series / dt| at a fractional frame (per second)."""
+        return abs(_at(np.gradient(np.asarray(series, dtype=np.float64)) * fps, f_fl))
 
     def _cov(ji: int, f_fl: float) -> np.ndarray:
         idx = int(np.clip(round(f_fl), 0, n - 1))
         if cov_world_fused is not None and cov_world_fused.shape[:2] == (n, 24):
             return cov_world_fused[idx, ji]
-        u_val = float(_interp_frame(unc_arr[:, ji], f_fl))
-        return _world_cov_for_joint(R_w2c, u_val, unc_scale_factor, blur_mult, int(gaps[idx]), is_dual_orth)
+        return joint_world_cov(R_w2c, float(_interp_frame(unc_arr[:, ji], f_fl)), is_dual_orth)
 
     def _cov_epi(ji: int, f_fl: float) -> np.ndarray:
-        idx = int(np.clip(round(f_fl), 0, n - 1))
-        if cov_world_fused is not None and cov_world_fused.shape[:2] == (n, 24):
-            return cov_world_fused[idx, ji]
-        u_val = float(_interp_frame(unc_arr[:, ji], f_fl))
-        return _world_cov_for_joint(R_w2c, u_val, unc_scale_factor, blur_mult, int(gaps[idx]), True)
+        # Isotropic (image-plane-like) part of the joint covariance; the remainder is the depth excess.
+        return split_covariance(_cov(ji, f_fl))[0]
 
     def _pt(ji: int, f_fl: float) -> np.ndarray:
         return _interp_frame(j[:, ji], f_fl)
@@ -291,24 +463,14 @@ def extract_and_quantify_v5_biomechanics(
             v += float(g[k_i] @ c_mat @ g[k_i])
         return max(v, 0.0)
 
+    def _var_diff_fn(func: Callable[[np.ndarray], float], j_ids: List[int], f1: float, f2: float, epi: bool = False) -> float:
+        # Errors at the two instants are taken as uncorrelated: conservative for positively correlated errors.
+        return _var_fn(func, j_ids, f1, epi) + _var_fn(func, j_ids, f2, epi)
+
     def _psd_sqrt(C: np.ndarray) -> np.ndarray:
         sym = 0.5 * (C + C.T)
         ev_c, evec = np.linalg.eigh(sym)
         return (evec * np.sqrt(np.maximum(ev_c, 0.0))) @ evec.T
-
-    def _var_diff_fn(func: Callable[[np.ndarray], float], j_ids: List[int], f1: float, f2: float, epi: bool = False) -> float:
-        pts1 = np.stack([_pt(ji, f1) for ji in j_ids], axis=0)
-        pts2 = np.stack([_pt(ji, f2) for ji in j_ids], axis=0)
-        g1 = _fd_grad(func, pts1)
-        g2 = _fd_grad(func, pts2)
-        rho = math.exp(-abs(f2 - f1) / (fps * 0.08))
-        v = 0.0
-        for k_i, ji in enumerate(j_ids):
-            c1 = _cov_epi(ji, f1) if epi else _cov(ji, f1)
-            c2 = _cov_epi(ji, f2) if epi else _cov(ji, f2)
-            c12 = _psd_sqrt(c1) @ _psd_sqrt(c2)
-            v += float(g1[k_i] @ c1 @ g1[k_i] + g2[k_i] @ c2 @ g2[k_i] - 2.0 * rho * (g1[k_i] @ c12 @ g2[k_i]))
-        return max(v, 0.0)
 
     def _make_est(
         key: str,
@@ -331,7 +493,9 @@ def extract_and_quantify_v5_biomechanics(
         extra_suppress: Optional[str] = None,
     ) -> MetricEstimate:
         sig_proj = math.sqrt(max(sig_pose**2 - sig_epi**2, 0.0))
-        sig_tot = math.sqrt(sig_pose**2 + sig_temp**2 + sig_cal**2 + sig_scale**2)
+        # Clip-specific analytical sigma decides suppression; the literature floor is added afterwards.
+        sig_clip = math.sqrt(sig_pose**2 + sig_temp**2 + sig_cal**2 + sig_scale**2)
+        sig_tot = apply_accuracy_floor(key, sig_clip)[0]
         view_grade = _view_grade_from_geometry(
             plane_type=plane_type,
             az_deg=cal.azimuth_deg,
@@ -343,92 +507,71 @@ def extract_and_quantify_v5_biomechanics(
         ev_map = {"bfc": events.bfc, "ffc": events.ffc, "br": events.br}
         min_conf = min(ev_map[a].confidence for a in anchors if a in ev_map) if anchors else 1.0
 
-        suppressed = False
         reason: Optional[str] = None
-        obs = view_grade
-
         if not events.is_complete_delivery:
-            obs = ObservabilityGrade.UNMEASURABLE
-            suppressed = True
             reason = "Suppressed: clip did not contain a verified high-speed overhead ball release."
         elif raw_val is None or not math.isfinite(raw_val):
-            obs = ObservabilityGrade.UNMEASURABLE
-            suppressed = True
             reason = "Suppressed: required anatomical landmarks were missing or non-finite."
         elif extra_suppress is not None:
-            obs = ObservabilityGrade.UNMEASURABLE
-            suppressed = True
             reason = extra_suppress
         elif min_conf < 0.30:
-            obs = ObservabilityGrade.UNMEASURABLE
-            suppressed = True
             reason = f"Suppressed: anchor event detection confidence too low ({min_conf:.2f}; required foot cropped or boundary hit)."
         elif not in_frame_ok:
-            obs = ObservabilityGrade.UNMEASURABLE
-            suppressed = True
             reason = "Suppressed: required anatomical landmarks stepped outside the camera frame."
+        elif _touches_long_gap(anchors):
+            reason = "The bowler was not tracked around this moment (the pose was filled in across a long gap)."
         elif max_j_unc > 0.165:
-            obs = ObservabilityGrade.UNMEASURABLE
-            suppressed = True
             reason = f"Suppressed: high 3D joint localization uncertainty ({max_j_unc:.2f} m) due to occlusion or blur."
         elif view_grade == ObservabilityGrade.UNMEASURABLE:
-            suppressed = True
             needed = (
                 "side-on (~90 deg)" if plane_type in ("sagittal", "velocity_high", "metric_scale")
                 else ("behind-the-bowler (~0 deg)" if plane_type == "coronal" else "45 deg open-side or dual-phone")
             )
             reason = f"Suppressed: camera angle ({cal.azimuth_deg:.0f} deg) cannot reliably resolve {plane_type} kinematics; film from a {needed} view."
-        elif sig_tot > sup_thresh:
-            obs = ObservabilityGrade.UNMEASURABLE
-            suppressed = True
-            reason = f"Suppressed: total 1-sigma uncertainty (+-{sig_tot:.1f} {unit}) exceeds reliability limit ({sup_thresh:.1f} {unit})."
-        elif sig_tot > 0.82 * sup_thresh:
-            obs = ObservabilityGrade.LOW
-        elif sig_tot > 0.65 * sup_thresh and obs == ObservabilityGrade.HIGH:
-            obs = ObservabilityGrade.MODERATE
-
-        if suppressed or raw_val is None:
-            return MetricEstimate(
-                key=key,
-                label=label,
-                unit=unit,
-                value=None,
-                ci_low=None,
-                ci_high=None,
-                interval_type=interval_type,
-                sigma_total=round(sig_tot, 2),
-                sigma_projective=round(sig_proj, 2),
-                sigma_temporal=round(sig_temp, 2),
-                sigma_epistemic=round(sig_epi, 2),
-                sigma_calibration=round(sig_cal, 2),
-                observability=ObservabilityGrade.UNMEASURABLE,
-                suppressed=True,
-                suppression_reason=reason,
-                definition_note=def_note,
-                empirical_reference=ref_text,
-                literature_source=source,
+        elif sig_clip > sup_thresh:
+            reason = f"Suppressed: total 1-sigma uncertainty (+-{sig_clip:.1f} {unit}) exceeds reliability limit ({sup_thresh:.1f} {unit})."
+        elif _outside_v5_bounds(key, float(raw_val)):
+            reason = (
+                f"Suppressed: the measured value ({float(raw_val):.2f} {unit}) is outside the physically possible range, "
+                "so the pose is not reliable at this instant."
             )
 
-        ci_lo, ci_hi = _clamp_v5_ci(key, float(raw_val) - 1.96 * sig_tot, float(raw_val) + 1.96 * sig_tot)
-        return MetricEstimate(
+        common = dict(
             key=key,
             label=label,
             unit=unit,
-            value=round(float(raw_val), 2),
-            ci_low=round(ci_lo, 2),
-            ci_high=round(ci_hi, 2),
             interval_type=interval_type,
-            sigma_total=round(sig_tot, 2),
+            **uncertainty_fields(key, sig_clip),
             sigma_projective=round(sig_proj, 2),
             sigma_temporal=round(sig_temp, 2),
             sigma_epistemic=round(sig_epi, 2),
             sigma_calibration=round(sig_cal, 2),
-            observability=obs,
-            suppressed=False,
-            suppression_reason=None,
             definition_note=def_note,
             empirical_reference=ref_text,
             literature_source=source,
+        )
+        if reason is not None or raw_val is None:
+            return MetricEstimate(
+                value=None,
+                ci_low=None,
+                ci_high=None,
+                observability=ObservabilityGrade.UNMEASURABLE,
+                suppressed=True,
+                suppression_reason=reason,
+                **common,
+            )
+
+        v = float(raw_val)
+        ci_lo, ci_hi = _clamp_v5_ci(key, v - 1.96 * sig_tot, v + 1.96 * sig_tot)
+        v_r = round(v, 2)
+        return MetricEstimate(
+            value=v_r,
+            ci_low=min(round(ci_lo, 2), v_r),
+            ci_high=max(round(ci_hi, 2), v_r),
+            observability=grade_for_sigma(key, sig_tot, view_grade, audit.blur_grade, unit),
+            suppressed=False,
+            suppression_reason=None,
+            **common,
         )
 
     v5_metrics: Dict[str, MetricEstimate] = {}
@@ -438,295 +581,260 @@ def extract_and_quantify_v5_biomechanics(
     stride_vis = in_fr.get("stride_length_pct_stature", True)
 
     # =========================================================================
-    # MODULE 1: Proximal-to-Distal Kinematic Sequence Engine
+    # MODULE 1: Kinematic sequence from true 3D segment angular velocities (N10)
     # =========================================================================
-    use_isb_pelv = (
-        isb is not None
-        and len(isb.pelvis_yaw_isb_deg) == n
-        and "pelvis_alignment_bfc_isb_deg" in isb.metrics
-        and (not isb.metrics["pelvis_alignment_bfc_isb_deg"].suppressed)
+    j_trunk = smooth_trajectory(j, fps=fps, cutoff_hz=min(10.0, 0.30 * fps))
+    mid_hip = 0.5 * (j_trunk[:, lhip_i] + j_trunk[:, rhip_i])
+    # Pelvis frame: lateral = right hip - left hip, superior = mid-hip -> lowest spine joint.
+    _, pelv_long, span_ax = segment_long_axis_angular_velocity_dps(
+        j_trunk[:, rhip_i] - j_trunk[:, lhip_i], j_trunk[:, spi1_i] - mid_hip, fps, window_s=0.055
     )
-    use_isb_thor = (
-        isb is not None
-        and len(isb.thorax_yaw_isb_deg) == n
-        and "thorax_alignment_bfc_isb_deg" in isb.metrics
-        and (not isb.metrics["thorax_alignment_bfc_isb_deg"].suppressed)
+    # Thorax frame: lateral = right shoulder - left shoulder, superior = mid-thorax spine joint -> neck.
+    _, thor_long, _ = segment_long_axis_angular_velocity_dps(
+        j_trunk[:, rsho_i] - j_trunk[:, lsho_i], j_trunk[:, neck_i] - j_trunk[:, spi2_i], fps, window_s=0.055
     )
-    pelv_yaw_src = isb.pelvis_yaw_isb_deg if use_isb_pelv and isb is not None else kin.series["pelvis_yaw_deg"]
-    thor_yaw_src = isb.thorax_yaw_isb_deg if use_isb_thor and isb is not None else kin.series["shoulder_yaw_deg"]
-
-    pelvis_omega_dps, span_ax = _savgol_1d(pelv_yaw_src, fps=fps, span_s=0.055, deriv=1)
-    thorax_omega_dps, _ = _savgol_1d(thor_yaw_src, fps=fps, span_s=0.055, deriv=1)
-    pelvis_alpha_dps2, _ = _savgol_1d(pelvis_omega_dps, fps=fps, span_s=0.055, deriv=1)
-    thorax_alpha_dps2, _ = _savgol_1d(thorax_omega_dps, fps=fps, span_s=0.055, deriv=1)
-
+    # Positive = turning from side-on toward front-on for this bowling arm.
+    pelvis_omega_dps = sign_arm * pelv_long
+    thorax_omega_dps = sign_arm * thor_long
     arm_omega_dps = np.asarray(kin.series["bowling_arm_omega_dps"], dtype=np.float64)
-    arm_alpha_dps2, _ = _savgol_1d(arm_omega_dps, fps=fps, span_s=0.050, deriv=1)
-
-    # Body-centric distal lever d_dist = b_han - b_sho (100% invariant to camera pan & scale in deg/s!)
-    j_fast = smooth_trajectory(j, fps=fps, cutoff_hz=min(20.0, 0.42 * fps))
-    d_dist = j_fast[:, b_han_i] - j_fast[:, b_sho_i]
-    d_vel = np.column_stack([_savgol_1d(d_dist[:, ax_i], fps=fps, span_s=0.050, deriv=1)[0] for ax_i in range(3)])
+    span_arm = max(kin.savgol_window_s, 2.0 / fps)
+    # Hand speed about the shoulder: 3D swing rate of the shoulder -> hand line. Differences only, so whole-body
+    # translation cancels; an uncompensated camera rotation still adds directly.
+    hand_omega_dps, span_hand = chord_swing_rate_dps(j[:, b_sho_i], j[:, b_han_i], fps, window_s=0.05)
+    d_hand = j[:, b_han_i] - j[:, b_sho_i]
+    d_vel, _ = savgol_derivative(d_hand, fps, 0.05)
     wrist_rel_speed_mps = np.linalg.norm(d_vel, axis=1)
-    d_norm_sq = np.maximum(np.sum(d_dist * d_dist, axis=1), 0.22 * 0.22)
-    wrist_whip_dps = np.degrees(np.linalg.norm(np.cross(d_dist, d_vel), axis=1) / d_norm_sq)
-    wrist_alpha_dps2, _ = _savgol_1d(wrist_whip_dps, fps=fps, span_s=0.050, deriv=1)
 
-    # Search propulsive uncoiling window [FFC - 45 ms, BR + 15 ms] (avoids mid-bound counter-rotation wiggles near BFC)
+    # Search propulsive uncoiling window [FFC - 45 ms, BR + 15 ms] (avoids counter-rotation wiggles near BFC)
     i_seq_prox_lo = int(np.clip(max(i_bfc + 1, round(ffc_f - 0.045 * fps)), 0, n - 1))
     i_seq_prox_hi = int(np.clip(math.ceil(br_f + 0.015 * fps), i_seq_prox_lo, n - 1))
     i_seq_dist_lo = i_ffc
     i_seq_dist_hi = int(np.clip(math.ceil(br_f + 0.020 * fps), i_seq_dist_lo, n - 1))
 
-    pk_pelv, f_pk_pelv, k_pelv = _subframe_peak(pelvis_omega_dps, i_seq_prox_lo, i_seq_prox_hi)
-    pk_thor, f_pk_thor, k_thor = _subframe_peak(thorax_omega_dps, i_seq_prox_lo, i_seq_prox_hi)
-    pk_arm, f_pk_arm, k_arm = _subframe_peak(arm_omega_dps, i_seq_dist_lo, i_seq_dist_hi)
-    pk_wri, f_pk_wri, k_wri = _subframe_peak(wrist_whip_dps, i_seq_dist_lo, i_seq_dist_hi)
+    pk_pelv, f_pk_pelv, _ = _subframe_peak(pelvis_omega_dps, i_seq_prox_lo, i_seq_prox_hi)
+    pk_thor, f_pk_thor, _ = _subframe_peak(thorax_omega_dps, i_seq_prox_lo, i_seq_prox_hi)
+    pk_arm, f_pk_arm, _ = _subframe_peak(arm_omega_dps, i_seq_dist_lo, i_seq_dist_hi)
+    pk_wri, f_pk_wri, _ = _subframe_peak(hand_omega_dps, i_seq_dist_lo, i_seq_dist_hi)
 
     seq_gate_msg: Optional[str] = None
     if audit.timebase_unreliable:
         seq_gate_msg = f"Suppressed: video timebase is unreliable ({audit.timebase_status}); kinematic sequence velocity peaks require verified frame timing."
     elif fps < 90.0:
-        seq_gate_msg = f"Suppressed: effective rate is {fps:.1f} fps; resolving millisecond proximal-to-distal peak ordering requires >=100 fps slow-motion."
+        seq_gate_msg = f"Suppressed: effective rate is {fps:.1f} fps; telling apart the order of hip, chest and arm peaks needs at least 100 fps slow motion."
 
-    def _fn_yaw_s(p: np.ndarray) -> float:
-        lr = p[1] - p[0]
-        return float(math.degrees(math.atan2(sign_arm * lr[0], lr[2])))
+    def _axial_angle_sigma_deg(l_i: int, r_i: int, lo_i: int, hi_i: int, f_fl: float, epi: bool = False) -> float:
+        """Sigma of a segment's rotation about its long axis, from the two lateral points (FD Jacobian).
 
-    def _fn_arm_phi_s(p: np.ndarray) -> float:
-        v = p[1] - p[0]
-        return float(math.degrees(math.atan2(v[0], v[1])))
+        The angle is measured in the segment's transverse plane with a basis frozen at `f_fl`, so only the
+        lateral points' errors perpendicular to the long axis enter.
+        """
+        m = _pt(r_i, f_fl) - _pt(l_i, f_fl)
+        s = _pt(hi_i, f_fl) - _pt(lo_i, f_fl)
+        z0 = m / max(float(np.linalg.norm(m)), 1e-9)
+        y0 = s - float(np.dot(s, z0)) * z0
+        y0 = y0 / max(float(np.linalg.norm(y0)), 1e-9)
+        x0 = np.cross(y0, z0)
 
-    rho_ax = math.exp(-max(span_ax, 2.0 / fps) / 0.08)
-    deriv_mult_ax = math.sqrt(max(2.0 * (1.0 - rho_ax), 0.05)) / max(0.5 * span_ax, 0.018)
-    span_arm = max(kin.savgol_window_s, 2.0 / fps)
-    rho_arm = math.exp(-span_arm / 0.08)
-    deriv_mult_arm = math.sqrt(max(2.0 * (1.0 - rho_arm), 0.05)) / max(0.5 * span_arm, 0.015)
+        def _fn(p: np.ndarray) -> float:
+            d = p[1] - p[0]
+            return float(math.degrees(math.atan2(float(np.dot(d, x0)), float(np.dot(d, z0)))))
 
-    sig_pelv_ang = 0.88 * math.sqrt(_var_fn(_fn_yaw_s, [lhip_i, rhip_i], f_pk_pelv))
-    sig_pelv_epi_ang = 0.88 * math.sqrt(_var_fn(_fn_yaw_s, [lhip_i, rhip_i], f_pk_pelv, epi=True))
-    sig_thor_ang = 0.88 * math.sqrt(_var_fn(_fn_yaw_s, [lsho_i, rsho_i], f_pk_thor))
-    sig_thor_epi_ang = 0.88 * math.sqrt(_var_fn(_fn_yaw_s, [lsho_i, rsho_i], f_pk_thor, epi=True))
-    sig_arm_ang = math.sqrt(_var_fn(_fn_arm_phi_s, [b_sho_i, b_elb_i], f_pk_arm))
-    sig_arm_epi_ang = math.sqrt(_var_fn(_fn_arm_phi_s, [b_sho_i, b_elb_i], f_pk_arm, epi=True))
-    sig_wri_ang = math.sqrt(_var_fn(_fn_arm_phi_s, [b_sho_i, b_han_i], f_pk_wri))
-    sig_wri_epi_ang = math.sqrt(_var_fn(_fn_arm_phi_s, [b_sho_i, b_han_i], f_pk_wri, epi=True))
+        return math.sqrt(_var_fn(_fn, [l_i, r_i], f_fl, epi))
 
-    sig_pk_pelv = deriv_mult_ax * sig_pelv_ang
-    sig_pk_thor = deriv_mult_ax * sig_thor_ang
-    sig_pk_arm = deriv_mult_arm * sig_arm_ang
-    sig_pk_wri = deriv_mult_arm * sig_wri_ang * 1.15
+    def _direction_sigma_deg(p_i: int, d_i: int, f_fl: float, epi: bool = False) -> float:
+        """Per-axis sigma (deg) of the direction of the line p -> d: errors perpendicular to it over its length."""
+        d = _pt(d_i, f_fl) - _pt(p_i, f_fl)
+        L = max(float(np.linalg.norm(d)), 0.05)
+        u = d / L
+        P = np.eye(3) - np.outer(u, u)
+        c = (_cov_epi(p_i, f_fl) + _cov_epi(d_i, f_fl)) if epi else (_cov(p_i, f_fl) + _cov(d_i, f_fl))
+        return math.degrees(math.sqrt(max(0.5 * float(np.trace(P @ c @ P)), 0.0)) / L)
+
+    g_ax = angular_rate_noise_gain(span_ax, fps)
+    g_arm = angular_rate_noise_gain(span_arm, fps)
+    g_hand = angular_rate_noise_gain(span_hand, fps)
+    sig_pk_pelv = g_ax * _axial_angle_sigma_deg(lhip_i, rhip_i, pelv_i, spi1_i, f_pk_pelv)
+    sig_pk_pelv_epi = g_ax * _axial_angle_sigma_deg(lhip_i, rhip_i, pelv_i, spi1_i, f_pk_pelv, epi=True)
+    sig_pk_thor = g_ax * _axial_angle_sigma_deg(lsho_i, rsho_i, spi2_i, neck_i, f_pk_thor)
+    sig_pk_thor_epi = g_ax * _axial_angle_sigma_deg(lsho_i, rsho_i, spi2_i, neck_i, f_pk_thor, epi=True)
+    sig_pk_arm = g_arm * _direction_sigma_deg(b_sho_i, b_elb_i, f_pk_arm)
+    sig_pk_arm_epi = g_arm * _direction_sigma_deg(b_sho_i, b_elb_i, f_pk_arm, epi=True)
+    sig_pk_wri = g_hand * _direction_sigma_deg(b_sho_i, b_han_i, f_pk_wri)
+    sig_pk_wri_epi = g_hand * _direction_sigma_deg(b_sho_i, b_han_i, f_pk_wri, epi=True)
+    # Event-timing effect on a peak: the search window edges move with the event sigmas.
+    d_ffc_fr, d_br_fr = s_ffc_s * fps, s_br_s * fps
+    t_pelv = _peak_window_sensitivity(pelvis_omega_dps, i_seq_prox_lo, i_seq_prox_hi, d_ffc_fr, d_br_fr)
+    t_thor = _peak_window_sensitivity(thorax_omega_dps, i_seq_prox_lo, i_seq_prox_hi, d_ffc_fr, d_br_fr)
+    t_arm = _peak_window_sensitivity(arm_omega_dps, i_seq_dist_lo, i_seq_dist_hi, d_ffc_fr, d_br_fr)
+    t_wri = _peak_window_sensitivity(hand_omega_dps, i_seq_dist_lo, i_seq_dist_hi, d_ffc_fr, d_br_fr)
 
     me_pelv_pk = _make_est(
-        "seq_pelvis_peak_dps", "Peak Pelvis Rotational Velocity", "deg/s", pk_pelv,
-        sig_pk_pelv, deriv_mult_ax * sig_pelv_epi_ang, 12.0, 8.0, 0.0,
+        "seq_pelvis_peak_dps", "Peak pelvis rotation speed", "deg/s", pk_pelv,
+        sig_pk_pelv, sig_pk_pelv_epi, t_pelv, 0.0, 0.0,
         "transverse", 380.0,
-        "Peak Savitzky-Golay (~55 ms) global transverse pelvis rotational velocity about +Y_world during [BFC, BR].",
-        "Proximal segment #1 in fast-bowling kinetic chain (~400-700 deg/s).",
-        "Ferdinands et al. (2013), J. Sports Sciences; Putnam (1993)",
+        "Peak angular velocity of the pelvis segment frame about its own long axis (3D segment frame from the hips "
+        "and lowest spine joint, Savitzky-Golay ~55 ms) during [FFC - 45 ms, BR + 15 ms], positive toward front-on.",
+        NO_REFERENCE_TEXT,
+        "Ferdinands et al. (2013); Putnam (1993)",
         in_frame_ok=in_fr.get("pelvis_alignment_bfc_deg", True),
         anchors=("bfc", "ffc"),
         extra_suppress=seq_gate_msg,
     )
     me_thor_pk = _make_est(
-        "seq_thorax_peak_dps", "Peak Thorax Rotational Velocity", "deg/s", pk_thor,
-        sig_pk_thor, deriv_mult_ax * sig_thor_epi_ang, 15.0, 10.0, 0.0,
+        "seq_thorax_peak_dps", "Peak chest rotation speed", "deg/s", pk_thor,
+        sig_pk_thor, sig_pk_thor_epi, t_thor, 0.0, 0.0,
         "transverse", 420.0,
-        "Peak Savitzky-Golay (~55 ms) global transverse thorax/shoulder rotational velocity about +Y_world during [BFC, BR].",
-        "Segment #2 in proximal-to-distal cascade (~700-1150 deg/s).",
+        "Peak angular velocity of the thorax segment frame about its own long axis (3D frame from the shoulders, "
+        "mid-thorax spine joint and neck) during [FFC - 45 ms, BR + 15 ms], positive toward front-on.",
+        NO_REFERENCE_TEXT,
         "Ferdinands et al. (2013); Worthington et al. (2013)",
         in_frame_ok=in_fr.get("shoulder_alignment_bfc_deg", True),
         anchors=("ffc", "br"),
         extra_suppress=seq_gate_msg,
     )
     me_arm_pk = _make_est(
-        "seq_arm_peak_dps", "Peak Upper-Arm Circumduction Velocity", "deg/s", pk_arm,
-        sig_pk_arm, deriv_mult_arm * sig_arm_epi_ang, 25.0, 12.0, 0.0,
+        "seq_arm_peak_dps", "Peak upper-arm swing speed", "deg/s", pk_arm,
+        sig_pk_arm, sig_pk_arm_epi, t_arm, 0.0, 0.0,
         "velocity_high", 450.0,
-        "Peak Savitzky-Golay (~50 ms) bowling upper-arm circumduction velocity during [FFC, BR].",
-        "Segment #3 in fast-bowling whip (~1800-2600 deg/s).",
+        "Peak 3D swing rate |u x du/dt| of the bowling upper arm (shoulder -> elbow direction) during [FFC, BR + 20 ms].",
+        NO_REFERENCE_TEXT,
         "Worthington et al. (2013); Ferdinands et al. (2013)",
         in_frame_ok=in_fr.get("peak_arm_angular_vel_dps", True),
         anchors=("ffc", "br"),
         extra_suppress=seq_gate_msg,
     )
     me_wri_pk = _make_est(
-        "seq_wrist_whip_peak_dps", "Peak Distal Hand/Wrist Whip Velocity", "deg/s", pk_wri,
-        sig_pk_wri, deriv_mult_arm * sig_wri_epi_ang * 1.15, 32.0, 14.0, 0.0,
+        "seq_wrist_whip_peak_dps", "Hand speed about the shoulder (peak)", "deg/s", pk_wri,
+        sig_pk_wri, sig_pk_wri_epi, t_wri, 0.0, 0.0,
         "velocity_high", 580.0,
-        "Scale- & translation-invariant distal angular whip ||(p_han - p_sho) x v_rel|| / ||p_han - p_sho||^2 in deg/s.",
-        "Terminal segment #4 peaking at ball release (~2300-3400 deg/s).",
-        "Putnam (1993); Ferdinands et al. (2013)",
+        "Peak 3D swing rate of the shoulder -> hand line during [FFC, BR + 20 ms]. With a straight arm this is "
+        "the same lever as the upper arm, so it is not a separate body segment.",
+        NO_REFERENCE_TEXT,
+        "Putnam (1993)",
         in_frame_ok=in_fr.get("peak_arm_angular_vel_dps", True),
         anchors=("ffc", "br"),
         extra_suppress=seq_gate_msg,
     )
 
-    def _peak_time_sigma_ms(pk_om: float, sig_om: float) -> float:
-        snr = abs(pk_om) / max(sig_om, 20.0)
-        return float(math.hypot(500.0 / fps, 85.0 / max(snr - 1.15, 0.40)))
+    times_s = np.asarray(audit.frame_times_s, dtype=np.float64) if len(audit.frame_times_s) == n else frames_idx / fps
 
-    s_t_pelv = _peak_time_sigma_ms(pk_pelv, sig_pk_pelv)
-    s_t_thor = _peak_time_sigma_ms(pk_thor, sig_pk_thor)
-    s_t_arm = _peak_time_sigma_ms(pk_arm, sig_pk_arm)
-    s_t_wri = _peak_time_sigma_ms(pk_wri, sig_pk_wri)
+    def _t_ms(f_fl: float) -> float:
+        return 1000.0 * _at(times_s, f_fl)
 
-    t_pelv_ffc = (f_pk_pelv - ffc_f) * 1000.0 / fps
-    t_thor_ffc = (f_pk_thor - ffc_f) * 1000.0 / fps
-    t_arm_ffc = (f_pk_arm - ffc_f) * 1000.0 / fps
-    t_wri_ffc = (f_pk_wri - ffc_f) * 1000.0 / fps
+    t_pelv_ffc = _t_ms(f_pk_pelv) - _t_ms(ffc_f)
+    t_thor_ffc = _t_ms(f_pk_thor) - _t_ms(ffc_f)
+    t_arm_ffc = _t_ms(f_pk_arm) - _t_ms(ffc_f)
+    t_wri_ffc = _t_ms(f_pk_wri) - _t_ms(ffc_f)
+    t_pelv_br = _t_ms(f_pk_pelv) - _t_ms(br_f)
+    t_thor_br = _t_ms(f_pk_thor) - _t_ms(br_f)
+    t_arm_br = _t_ms(f_pk_arm) - _t_ms(br_f)
+    t_wri_br = _t_ms(f_pk_wri) - _t_ms(br_f)
 
-    t_pelv_br = (f_pk_pelv - br_f) * 1000.0 / fps
-    t_thor_br = (f_pk_thor - br_f) * 1000.0 / fps
-    t_arm_br = (f_pk_arm - br_f) * 1000.0 / fps
-    t_wri_br = (f_pk_wri - br_f) * 1000.0 / fps
+    def _timing_sigma_ms(series: np.ndarray, lo: int, hi: int, sig_omega: float, f_pk: float) -> Optional[float]:
+        """Symmetric 1-sigma that makes peak +- 1.96 sigma contain the peak-time confidence set; None when the
+        peak is not located inside its window."""
+        cs = _peak_time_confidence_frames(series, lo, hi, sig_omega, d_ffc_fr, d_br_fr)
+        if cs is None:
+            return None
+        t_pk = _t_ms(f_pk)
+        return max(t_pk - _t_ms(cs[0]), _t_ms(cs[1]) - t_pk, 0.0) / 1.96
 
-    lag_pt = t_thor_ffc - t_pelv_ffc
-    lag_ta = t_arm_ffc - t_thor_ffc
-    lag_aw = t_wri_ffc - t_arm_ffc
+    s_t_pelv = _timing_sigma_ms(pelvis_omega_dps, i_seq_prox_lo, i_seq_prox_hi, sig_pk_pelv, f_pk_pelv)
+    s_t_thor = _timing_sigma_ms(thorax_omega_dps, i_seq_prox_lo, i_seq_prox_hi, sig_pk_thor, f_pk_thor)
+    s_t_arm = _timing_sigma_ms(arm_omega_dps, i_seq_dist_lo, i_seq_dist_hi, sig_pk_arm, f_pk_arm)
+    s_t_wri = _timing_sigma_ms(hand_omega_dps, i_seq_dist_lo, i_seq_dist_hi, sig_pk_wri, f_pk_wri)
 
-    pelv_snr_ok = pk_pelv >= 2.35 * max(sig_pk_pelv, 1.0)
-    thor_snr_ok = pk_thor >= 2.35 * max(sig_pk_thor, 1.0)
-    arm_snr_ok = pk_arm >= 2.35 * max(sig_pk_arm, 1.0)
+    def _lag_withheld(key: str, label: str, lag: float, plane: str, def_note: str, source: str) -> MetricEstimate:
+        return _make_est(
+            key, label, "ms", lag, 0.0, 0.0, 0.0, 0.0, 0.0, plane, 250.0,
+            def_note + " Never reported as a number: " + SEQUENCE_LAG_REASON.lower() + ".",
+            NO_REFERENCE_TEXT, source, anchors=("ffc", "br"), extra_suppress=SEQUENCE_LAG_REASON + ".",
+        )
 
-    lag_pt_gate = seq_gate_msg
-    if lag_pt_gate is None and (me_pelv_pk.suppressed or me_thor_pk.suppressed):
-        lag_pt_gate = "Suppressed: pelvis or thorax rotational peak is unobservable from this camera angle."
-    elif lag_pt_gate is None and not (pelv_snr_ok and thor_snr_ok):
-        lag_pt_gate = "Suppressed: proximal hip-or-chest velocity peak is below 2.4-sigma pose-noise floor on single-camera depth; use dual-camera or ISB markers to resolve millisecond lag."
-
-    lag_ta_gate = seq_gate_msg
-    if lag_ta_gate is None and (me_thor_pk.suppressed or me_arm_pk.suppressed):
-        lag_ta_gate = "Suppressed: requires both thorax transverse rotation and upper-arm circumduction to be observable (45 deg open-side or dual-camera 120-240 fps)."
-    elif lag_ta_gate is None and not (thor_snr_ok and arm_snr_ok):
-        lag_ta_gate = "Suppressed: thorax rotational peak SNR is too low on this camera angle to localize thorax-to-arm millisecond lag."
-
-    me_lag_pt = _make_est(
-        "seq_pelvis_to_thorax_lag_ms", "Pelvis-to-Thorax Peak Timing Gap", "ms", lag_pt,
-        math.hypot(s_t_pelv, s_t_thor), 0.7 * math.hypot(s_t_pelv, s_t_thor), 2.5, 0.0, 0.0,
-        "transverse", 75.0,
-        "Time elapsed between peak pelvis rotational speed and peak thorax rotational speed (+ = proximal-to-distal).",
-        "Positive separation (~15-45 ms) indicates clean hip-leads-chest uncoiling.",
+    me_lag_pt = _lag_withheld(
+        "seq_pelvis_to_thorax_lag_ms", "Pelvis-to-chest peak timing gap", t_thor_ffc - t_pelv_ffc, "transverse",
+        "Time from peak pelvis rotation speed to peak chest rotation speed (+ = pelvis first).",
         "Ferdinands et al. (2013); Putnam (1993)",
-        in_frame_ok=(not me_pelv_pk.suppressed and not me_thor_pk.suppressed),
-        anchors=("bfc", "ffc"),
-        extra_suppress=lag_pt_gate,
     )
-    me_lag_ta = _make_est(
-        "seq_thorax_to_arm_lag_ms", "Thorax-to-Arm Peak Timing Gap", "ms", lag_ta,
-        math.hypot(s_t_thor, s_t_arm), 0.7 * math.hypot(s_t_thor, s_t_arm), 2.5, 0.0, 0.0,
-        "velocity_high", 75.0,
-        "Time elapsed between peak thorax rotational speed and peak upper-arm circumduction speed.",
-        "Positive separation (~20-55 ms) confirms chest whip precedes arm acceleration.",
+    me_lag_ta = _lag_withheld(
+        "seq_thorax_to_arm_lag_ms", "Chest-to-arm peak timing gap", t_arm_ffc - t_thor_ffc, "velocity_high",
+        "Time from peak chest rotation speed to peak upper-arm swing speed (+ = chest first).",
         "Worthington et al. (2013); Ferdinands et al. (2013)",
-        anchors=("ffc", "br"),
-        extra_suppress=lag_ta_gate,
     )
-    me_lag_aw = _make_est(
-        "seq_arm_to_wrist_lag_ms", "Arm-to-Wrist Whip Timing Gap", "ms", lag_aw,
-        math.hypot(s_t_arm, s_t_wri), 0.7 * math.hypot(s_t_arm, s_t_wri), 2.0, 0.0, 0.0,
-        "velocity_high", 45.0,
-        "Time elapsed between upper-arm circumduction peak and terminal hand/wrist whip peak.",
-        "Near-zero to positive lag (~0-18 ms) into ball release.",
+    me_lag_aw = _lag_withheld(
+        "seq_arm_to_wrist_lag_ms", "Arm-to-hand peak timing gap", t_wri_ffc - t_arm_ffc, "velocity_high",
+        "Time from peak upper-arm swing speed to peak hand speed about the shoulder.",
         "Putnam (1993)",
-        anchors=("ffc", "br"),
-        extra_suppress=seq_gate_msg if seq_gate_msg else ("Suppressed: upper-arm or wrist peak unobservable." if (me_arm_pk.suppressed or me_wri_pk.suppressed) else None),
     )
 
-    whip_gain = pk_arm / max(pk_thor, 100.0)
-    sig_gain = whip_gain * math.hypot(sig_pk_arm / max(pk_arm, 150.0), sig_pk_thor / max(pk_thor, 150.0))
-    whip_gain_gate = seq_gate_msg if seq_gate_msg else ("Suppressed: requires both thorax rotation and upper-arm circumduction to be observable." if (me_thor_pk.suppressed or me_arm_pk.suppressed) else None)
+    whip_gain = pk_arm / max(pk_thor, 1.0)
+    sig_gain = abs(whip_gain) * math.hypot(sig_pk_arm / max(pk_arm, 1.0), sig_pk_thor / max(pk_thor, 1.0))
+    whip_gain_gate = seq_gate_msg if seq_gate_msg else ("Suppressed: requires both chest rotation and upper-arm swing to be observable." if (me_thor_pk.suppressed or me_arm_pk.suppressed) else None)
     me_whip_gain = _make_est(
-        "seq_whip_gain_arm_over_thorax", "Arm-Over-Thorax Angular Whip Gain", "ratio", whip_gain,
-        sig_gain, 0.7 * sig_gain, 0.08, 0.05, 0.0,
+        "seq_whip_gain_arm_over_thorax", "Arm-to-chest speed ratio", "ratio", whip_gain,
+        sig_gain, sig_gain, 0.0, 0.0, 0.0,
         "velocity_high", 1.35,
-        "Ratio of peak upper-arm circumduction angular velocity to peak thorax rotational velocity.",
-        "Typical proximal-to-distal speed multiplication: ~1.9-3.2x.",
+        "Peak upper-arm swing speed divided by peak chest rotation speed (both 3D angular velocities).",
+        NO_REFERENCE_TEXT,
         "Putnam (1993); Ferdinands et al. (2013)",
         anchors=("ffc", "br"),
         extra_suppress=whip_gain_gate,
     )
 
-    pelv_at_br = float(_interp_frame(pelvis_omega_dps, br_f))
-    pelv_decel_pct = float(np.clip(100.0 * (pk_pelv - pelv_at_br) / max(pk_pelv, 80.0), 0.0, 100.0))
-    ratio_p = float(np.clip(pelv_at_br / max(pk_pelv, 150.0), -0.5, 1.2))
-    sig_decel = (100.0 / max(pk_pelv, 220.0)) * math.hypot(0.60 * sig_pk_pelv, abs(ratio_p) * sig_pk_pelv)
+    pelv_at_br = _at(pelvis_omega_dps, br_f)
+    pelv_decel_pct = float(100.0 * (pk_pelv - pelv_at_br) / max(pk_pelv, 1.0))
+    # decel = 100 (1 - w_br / w_pk): sigma^2 = (100 / w_pk)^2 (s_br^2 + (w_br / w_pk)^2 s_pk^2)
+    sig_pelv_br = g_ax * _axial_angle_sigma_deg(lhip_i, rhip_i, pelv_i, spi1_i, br_f)
+    sig_decel = (100.0 / max(pk_pelv, 1.0)) * math.hypot(sig_pelv_br, (pelv_at_br / max(pk_pelv, 1.0)) * sig_pk_pelv)
+    sig_decel_temp = 100.0 * _rate(pelvis_omega_dps, br_f) * s_br_s / max(pk_pelv, 1.0)
     pelv_decel_gate = seq_gate_msg
-    if pelv_decel_gate is None and (me_pelv_pk.suppressed or not pelv_snr_ok):
-        pelv_decel_gate = "Suppressed: pelvis rotational velocity peak is below reliable pose-noise SNR on this camera angle."
+    if pelv_decel_gate is None and me_pelv_pk.suppressed:
+        pelv_decel_gate = "Suppressed: pelvis rotation peak is unobservable from this camera angle."
     me_pelv_decel = _make_est(
-        "seq_pelvis_braking_decel_pct", "Pelvis Pre-Release Deceleration", "%", pelv_decel_pct,
-        sig_decel, 0.7 * sig_decel, 4.0, 2.0, 0.0,
+        "seq_pelvis_braking_decel_pct", "Pelvis slowing before release", "%", pelv_decel_pct,
+        sig_decel, sig_decel, sig_decel_temp, 0.0, 0.0,
         "transverse", 48.0,
-        "Percentage drop in pelvis rotational velocity from its peak down to ball release.",
-        "Higher proximal deceleration (>35%) transfers rotational momentum cleanly up to the thorax.",
+        "Percentage drop in pelvis rotation speed (about its own long axis) from its peak to ball release.",
+        NO_REFERENCE_TEXT,
         "Putnam (1993); Ferdinands et al. (2013)",
         anchors=("ffc", "br"),
         extra_suppress=pelv_decel_gate,
     )
 
-    tol_ms = max(500.0 / fps, 6.0)
-    if (
-        (not events.is_complete_delivery)
-        or seq_gate_msg is not None
-        or me_pelv_pk.suppressed
-        or me_thor_pk.suppressed
-        or me_arm_pk.suppressed
-        or me_lag_pt.suppressed
-        or me_lag_ta.suppressed
-    ):
-        seq_verdict: SequenceVerdict = "unmeasurable"
-        seq_lbl = "Needs Slow-Mo / Dual View"
-        seq_sum = (
-            "Proximal-to-distal peak timing requires 120–240 fps slow-motion from a diagonal open-side or dual-camera setup."
-            if events.is_complete_delivery
-            else "No complete overhead release was observed, so kinematic sequencing was withheld."
-        )
-    elif lag_pt > tol_ms and lag_ta > tol_ms and lag_aw >= -tol_ms:
-        seq_verdict = "optimal_proximal_to_distal"
-        seq_lbl = "Clean Proximal-to-Distal Whip"
-        seq_sum = (
-            f"Hips peak first, followed by chest (+{int(round(lag_pt))} ms) and bowling arm (+{int(round(lag_ta))} ms), "
-            "multiplying speed cleanly into ball release."
-        )
-    elif lag_pt >= -tol_ms and lag_ta >= -tol_ms and lag_aw >= -tol_ms:
-        seq_verdict = "simultaneous_rotational"
-        seq_lbl = "Simultaneous Block Rotation"
-        seq_sum = "Hips and chest peak nearly together within frame resolution rather than uncoiling in distinct waves."
-    else:
-        seq_verdict = "out_of_order"
-        seq_lbl = "Out-of-Order Sequence"
-        if lag_pt < -tol_ms:
-            seq_sum = "Shoulders reached peak rotation ahead of the hips, spinning the upper body open early."
-        else:
-            seq_sum = "Bowling arm rushed ahead of peak chest rotation, leaking torso whip."
-
     seg_peaks = [
         SequenceSegmentPeak(
-            segment="pelvis", label_plain="Hips (Pelvis)", peak_dps=me_pelv_pk,
+            segment="pelvis", label_plain="Hips (pelvis)", peak_dps=me_pelv_pk,
             peak_time_rel_ffc_ms=None if me_pelv_pk.suppressed else round(t_pelv_ffc, 1),
             peak_time_rel_br_ms=None if me_pelv_pk.suppressed else round(t_pelv_br, 1),
-            timing_sigma_ms=round(s_t_pelv, 1),
+            timing_sigma_ms=None if s_t_pelv is None else round(s_t_pelv, 1),
         ),
         SequenceSegmentPeak(
-            segment="thorax", label_plain="Chest (Thorax)", peak_dps=me_thor_pk,
+            segment="thorax", label_plain="Chest (thorax)", peak_dps=me_thor_pk,
             peak_time_rel_ffc_ms=None if me_thor_pk.suppressed else round(t_thor_ffc, 1),
             peak_time_rel_br_ms=None if me_thor_pk.suppressed else round(t_thor_br, 1),
-            timing_sigma_ms=round(s_t_thor, 1),
+            timing_sigma_ms=None if s_t_thor is None else round(s_t_thor, 1),
         ),
         SequenceSegmentPeak(
-            segment="bowling_arm", label_plain="Upper Arm", peak_dps=me_arm_pk,
+            segment="bowling_arm", label_plain="Upper arm", peak_dps=me_arm_pk,
             peak_time_rel_ffc_ms=None if me_arm_pk.suppressed else round(t_arm_ffc, 1),
             peak_time_rel_br_ms=None if me_arm_pk.suppressed else round(t_arm_br, 1),
-            timing_sigma_ms=round(s_t_arm, 1),
+            timing_sigma_ms=None if s_t_arm is None else round(s_t_arm, 1),
         ),
         SequenceSegmentPeak(
-            segment="wrist_whip", label_plain="Wrist & Hand", peak_dps=me_wri_pk,
+            segment="wrist_whip", label_plain="Hand about the shoulder", peak_dps=me_wri_pk,
             peak_time_rel_ffc_ms=None if me_wri_pk.suppressed else round(t_wri_ffc, 1),
             peak_time_rel_br_ms=None if me_wri_pk.suppressed else round(t_wri_br, 1),
-            timing_sigma_ms=round(s_t_wri, 1),
+            timing_sigma_ms=None if s_t_wri is None else round(s_t_wri, 1),
         ),
     ]
+    # Order only from non-overlapping peak-time intervals (spec 11.5, N5); the gaps themselves are withheld.
+    seq_verdict: SequenceVerdict = (
+        "unmeasurable" if (not events.is_complete_delivery or seq_gate_msg is not None) else peak_order_verdict(seg_peaks)
+    )
+    seq_lbl, seq_sum = SEQUENCE_VERDICT_TEXT[seq_verdict]
+    if seq_verdict == "unmeasurable" and not events.is_complete_delivery:
+        seq_sum = "No complete overhead release was seen, so the order of peaks was not worked out."
+
     kin_seq_obj = KinematicSequenceAnalysis(
         verdict=seq_verdict,
         verdict_label_plain=seq_lbl,
@@ -742,47 +850,50 @@ def extract_and_quantify_v5_biomechanics(
         v5_metrics[me.key] = me
 
     # =========================================================================
-    # MODULE 2: 3D Center of Mass (COM) & Braking Impulse Analyzer
+    # MODULE 2: 3D Center of Mass (COM) & braking
     # =========================================================================
     alpha_com = get_de_leva_smpl24_weights(sex)
     com_raw = compute_3d_com_trajectory(j, sex=sex)
     com_sm = smooth_trajectory(com_raw[:, None, :], fps=fps, cutoff_hz=min(12.0, 0.32 * fps))[:, 0, :]
-    com_vx, span_com = _savgol_1d(com_sm[:, 0], fps=fps, span_s=0.065, deriv=1)
+    com_vx, span_com = savgol_derivative(com_sm[:, 0], fps, 0.065)
+    g_com = savgol_derivative_noise_gain(span_com, fps)
 
     def _com_cov(f_fl: float, epi: bool = False) -> np.ndarray:
-        # Correlated-depth body covariance (rho_body = 0.75 prevents false 1/sqrt(24) shrinkage!)
-        rho_b = 0.75
-        indep_sum = np.zeros((3, 3), dtype=np.float64)
+        # Fully correlated bound: Var(sum w_j e_j) <= (sum w_j sqrt(C_j))^2, no assumed correlation coefficient.
         sqrt_sum = np.zeros((3, 3), dtype=np.float64)
         for j_i in range(24):
             w_j = float(alpha_com[j_i])
-            if abs(w_j) < 1e-6:
+            if abs(w_j) < 1e-9:
                 continue
             cj = _cov_epi(j_i, f_fl) if epi else _cov(j_i, f_fl)
-            indep_sum += (w_j * w_j) * cj
             sqrt_sum += w_j * _psd_sqrt(cj)
-        return (1.0 - rho_b) * indep_sum + rho_b * (sqrt_sum @ sqrt_sum.T)
+        return sqrt_sum @ sqrt_sum.T
 
     c_com_ffc = _com_cov(ffc_f, epi=False)
     c_com_ffc_epi = _com_cov(ffc_f, epi=True)
     c_com_br = _com_cov(br_f, epi=False)
+    c_com_br_epi = _com_cov(br_f, epi=True)
 
-    vx_ffc = float(_interp_frame(com_vx, ffc_f))
-    vx_br = float(_interp_frame(com_vx, br_f))
+    vx_ffc = _at(com_vx, ffc_f)
+    vx_br = _at(com_vx, br_f)
     delta_vx = vx_ffc - vx_br
-    brake_eff_pct = 100.0 * delta_vx / max(vx_ffc, 1.5)
+    brake_eff_pct = 100.0 * delta_vx / max(vx_ffc, 1e-3)
 
-    rho_cv = math.exp(-max(span_com, 2.0 / fps) / 0.08)
-    sig_vx_ffc = math.sqrt(max(2.0 * (1.0 - rho_cv) * float(c_com_ffc[0, 0]), 0.0)) / max(span_com, 0.025)
-    sig_vx_ffc_epi = math.sqrt(max(2.0 * (1.0 - rho_cv) * float(c_com_ffc_epi[0, 0]), 0.0)) / max(span_com, 0.025)
-    sig_vx_br = math.sqrt(max(2.0 * (1.0 - rho_cv) * float(c_com_br[0, 0]), 0.0)) / max(span_com, 0.025)
-    sig_dvx = math.hypot(sig_vx_ffc, sig_vx_br) * 0.85
+    sig_vx_ffc = g_com * math.sqrt(max(float(c_com_ffc[0, 0]), 0.0))
+    sig_vx_ffc_epi = g_com * math.sqrt(max(float(c_com_ffc_epi[0, 0]), 0.0))
+    sig_vx_br = g_com * math.sqrt(max(float(c_com_br[0, 0]), 0.0))
+    sig_vx_br_epi = g_com * math.sqrt(max(float(c_com_br_epi[0, 0]), 0.0))
+    sig_dvx = math.hypot(sig_vx_ffc, sig_vx_br)
+    sig_dvx_epi = math.hypot(sig_vx_ffc_epi, sig_vx_br_epi)
+    temp_vx_ffc = _rate(com_vx, ffc_f) * s_ffc_s
+    temp_vx_br = _rate(com_vx, br_f) * s_br_s
+    temp_dvx = math.hypot(temp_vx_ffc, temp_vx_br)
 
     trans_gate_msg: Optional[str] = None
     if audit.timebase_unreliable:
         trans_gate_msg = f"Suppressed: video timebase is unreliable ({audit.timebase_status}); COM velocities require verified timing."
     elif cal.is_panning_camera or not cal.is_metric_calibrated:
-        trans_gate_msg = "Suppressed: metric COM horizontal speed requires a static camera with calibrated MCC pitch/wicket geometry."
+        trans_gate_msg = "Suppressed: metric COM horizontal speed requires a static camera with calibrated pitch markings or stumps."
 
     brake_gate_msg = trans_gate_msg
     if brake_gate_msg is None and fps < 55.0:
@@ -799,73 +910,80 @@ def extract_and_quantify_v5_biomechanics(
         eff_gate_msg = "Suppressed: forward COM velocity at FFC was too small to compute a meaningful braking percentage."
 
     me_com_ffc = _make_est(
-        "com_ffc_speed_mps", "COM Horizontal Speed at FFC", "m/s", vx_ffc,
-        sig_vx_ffc, sig_vx_ffc_epi, 0.12, 0.08, 0.0,
+        "com_ffc_speed_mps", "Body (centre of mass) speed at front-foot landing", "m/s", vx_ffc,
+        sig_vx_ffc, sig_vx_ffc_epi, temp_vx_ffc, scale_rel * abs(vx_ffc), 0.0,
         "metric_scale", 1.25,
-        "14-segment de Leva (1996) whole-body Center of Mass horizontal speed (+X) at front-foot contact.",
-        "Elite male fast bowlers enter FFC at ~5.2-6.1 m/s.",
+        "14-segment de Leva (1996) whole-body centre of mass horizontal speed (+X) at front-foot contact.",
+        NO_REFERENCE_TEXT,
         "de Leva (1996); Worthington et al. (2013)",
         in_frame_ok=(ankle_ffc_vis and stride_vis),
         anchors=("ffc",),
         extra_suppress=trans_gate_msg,
     )
     me_com_br = _make_est(
-        "com_br_speed_mps", "COM Horizontal Speed at Release", "m/s", vx_br,
-        sig_vx_br, sig_vx_ffc_epi, 0.14, 0.08, 0.0,
+        "com_br_speed_mps", "Body (centre of mass) speed at release", "m/s", vx_br,
+        sig_vx_br, sig_vx_br_epi, temp_vx_br, scale_rel * abs(vx_br), 0.0,
         "metric_scale", 1.25,
-        "14-segment whole-body Center of Mass horizontal speed (+X) at ball release.",
-        "Lower residual COM speed relative to FFC reflects firmer front-leg braking.",
+        "14-segment whole-body centre of mass horizontal speed (+X) at ball release.",
+        NO_REFERENCE_TEXT,
         "de Leva (1996); King et al. (2016)",
         in_frame_ok=ankle_br_vis,
         anchors=("br",),
         extra_suppress=trans_gate_msg,
     )
     me_com_dvx = _make_est(
-        "com_braking_delta_vx_mps", "COM Horizontal Braking Loss (FFC->BR)", "m/s", delta_vx,
-        sig_dvx, 0.75 * sig_dvx, 0.16, 0.08, 0.0,
+        "com_braking_delta_vx_mps", "Body speed lost from front-foot landing to release", "m/s", delta_vx,
+        sig_dvx, sig_dvx_epi, temp_dvx, scale_rel * abs(delta_vx), 0.0,
         "metric_scale", 1.35,
-        "Horizontal COM velocity reduction v_x(FFC) - v_x(BR) converted into upper-body angular momentum.",
-        "Braced fast bowlers typically check ~1.3-2.4 m/s of horizontal COM velocity across [FFC, BR].",
+        "Horizontal centre of mass velocity change v_x(FFC) - v_x(BR). A velocity change, not an impulse.",
+        NO_REFERENCE_TEXT,
         "Worthington et al. (2013); King, Worthington, & Ranson (2016)",
         in_frame_ok=(ankle_ffc_vis and ankle_br_vis),
         anchors=("ffc", "br"),
         extra_suppress=brake_gate_msg,
     )
-    sig_eff = 100.0 * sig_dvx / max(abs(vx_ffc), 2.5)
+    # eff = 100 dv / v_ffc; the scale cancels in the ratio, so no calibration term.
+    sig_eff = 100.0 * sig_dvx / max(abs(vx_ffc), 1e-3)
     me_com_eff = _make_est(
-        "com_braking_efficiency_pct", "Front-Leg Linear Braking Conversion", "%", brake_eff_pct,
-        sig_eff, 0.75 * sig_eff, 2.8, 1.5, 0.0 if cal.is_metric_calibrated else 4.0,
+        "com_braking_efficiency_pct", "Share of body speed checked by the front leg", "%", brake_eff_pct,
+        sig_eff, 100.0 * sig_dvx_epi / max(abs(vx_ffc), 1e-3), 100.0 * temp_dvx / max(abs(vx_ffc), 1e-3), 0.0, 0.0,
         "sagittal", 24.0,
-        "Percentage of FFC horizontal COM velocity checked between FFC and ball release.",
-        "Firm front-leg bracers typically convert ~28-46% of horizontal COM speed; collapsing knees <18%.",
+        "Percentage of front-foot-landing horizontal centre of mass speed lost between front-foot landing and release.",
+        NO_REFERENCE_TEXT,
         "Worthington et al. (2013); King et al. (2016)",
         in_frame_ok=(ankle_ffc_vis and ankle_br_vis),
         anchors=("ffc", "br"),
         extra_suppress=eff_gate_msg,
     )
 
-    # Local-ground dimensionless COM vertical sink (% stature) — immune to panning!
-    y_g_bfc = float(_interp_frame(j[:, r_ank_i, 1], bfc_f))
+    # Local-ground dimensionless COM vertical sink (% stature)
+    y_g_bfc = _at(j[:, r_ank_i, 1], bfc_f)
     local_f_ank_y = j[i_ffc : i_br + 1, f_ank_i, 1]
     y_g_ffc_br = float(np.percentile(local_f_ank_y, 10)) if len(local_f_ank_y) > 0 else float(j[i_br, f_ank_i, 1])
-    h_com_bfc = float(_interp_frame(com_sm[:, 1], bfc_f)) - y_g_bfc
-    h_com_min = float(np.min(com_sm[i_ffc : i_br + 1, 1])) - y_g_ffc_br
+    h_com_bfc = _at(com_sm[:, 1], bfc_f) - y_g_bfc
+    i_trough = i_ffc + int(np.argmin(com_sm[i_ffc : i_br + 1, 1]))
+    h_com_min = float(com_sm[i_trough, 1]) - y_g_ffc_br
     com_sink_pct = 100.0 * (h_com_bfc - h_com_min) / stature_m
     sig_sink_pct = 100.0 * math.sqrt(max(float(c_com_ffc[1, 1] + _cov(f_ank_i, ffc_f)[1, 1]), 0.0)) / stature_m
+    sig_sink_temp = 100.0 * _rate(com_sm[:, 1], bfc_f) * s_bfc_s / stature_m
+    # A gravity-axis error tilts "vertical": a height difference between points d metres apart horizontally
+    # changes by about d * sigma_g (rad).
+    d_sink_h = float(np.linalg.norm((com_sm[i_trough] - _interp_frame(com_sm, bfc_f))[[0, 2]]))
+    sig_sink_cal = 100.0 * d_sink_h * gravity_rad / stature_m
     sink_gate = "Suppressed: uncalibrated torso-only gravity (>6.5 deg) prevents vertical COM sink accuracy." if (not cal.is_intrinsics_calibrated and cal.gravity_sigma_deg > 6.5) else None
     me_com_sink = _make_est(
-        "com_vertical_sink_pct_stature", "COM Vertical Sink (BFC->Braking)", "% stature", com_sink_pct,
-        sig_sink_pct, 0.8 * sig_sink_pct, 0.9, 0.8 * cal.gravity_sigma_deg * 0.35, 0.0,
+        "com_vertical_sink_pct_stature", "Body (centre of mass) drop from back-foot landing", "% stature", com_sink_pct,
+        sig_sink_pct, 0.0, sig_sink_temp, sig_sink_cal, 0.0,
         "sagittal" if sin_side >= cos_rear else "coronal", 9.5,
-        "Dimensionless vertical COM height drop from BFC into the [FFC, BR] braking trough (% of stature).",
-        "Controlled sink (~2-7% stature) preserves tall release; >10% indicates sinking into the crease.",
+        "Centre of mass height drop from BFC into the [FFC, BR] trough, each above the local foot ground level (% of stature).",
+        NO_REFERENCE_TEXT,
         "Felton, Worthington, & King (2019/2020)",
         in_frame_ok=(ankle_ffc_vis and stride_vis),
         anchors=("bfc", "ffc"),
         extra_suppress=sink_gate,
     )
 
-    # King, Worthington, & Ranson (2016) sagittal front-leg plant angle at FFC (single-instant -> pan-invariant!)
+    # Sagittal front-leg plant angle at FFC (King, Worthington & Ranson 2016)
     com_pt_ffc = _interp_frame(com_sm, ffc_f)
     f_ank_pt_ffc = _pt(f_ank_i, ffc_f)
     plant_angle_deg = math.degrees(math.atan2(f_ank_pt_ffc[0] - com_pt_ffc[0], max(com_pt_ffc[1] - f_ank_pt_ffc[1], 0.25)))
@@ -880,38 +998,29 @@ def extract_and_quantify_v5_biomechanics(
     plant_ang_series = np.degrees(
         np.arctan2(j[:, f_ank_i, 0] - com_sm[:, 0], np.maximum(com_sm[:, 1] - j[:, f_ank_i, 1], 0.25))
     )
-    d_plant_arr = np.abs(np.gradient(plant_ang_series, 1.0 / max(fps, 1.0))) if n >= 3 else np.array([320.0])
-    d_plant_dps = float(np.max(d_plant_arr[max(0, i_ffc - 2) : min(n, i_ffc + 3)]))
-    sig_pl_temp = max(d_plant_dps, 300.0) * (math.hypot(float(events.ffc.timing_uncertainty_ms), 8.5) / 1000.0)
+    sig_pl_temp = _rate(plant_ang_series, ffc_f) * s_ffc_s
     me_plant_ang = _make_est(
-        "front_leg_plant_angle_ffc_deg", "Front-Leg Sagittal Plant Angle at FFC", "deg", plant_angle_deg,
+        "front_leg_plant_angle_ffc_deg", "Front-leg plant angle at front-foot landing", "deg", plant_angle_deg,
         sig_pl_pose, sig_pl_epi, sig_pl_temp, cal.gravity_sigma_deg, 0.0,
         "sagittal", 11.5,
-        "Sagittal angle of COM-to-front-ankle braking strut relative to vertical at FFC (King et al., 2016).",
-        "Elite fast-bowling plant angle: ~28-38 deg (>42 deg = over-striding; <20 deg = landing on top of foot).",
+        "Sagittal angle of the centre-of-mass-to-front-ankle line from vertical at FFC (King et al., 2016 style).",
+        NO_REFERENCE_TEXT,
         "King, Worthington, & Ranson (2016), J. Sports Sciences",
         in_frame_ok=ankle_ffc_vis,
         anchors=("ffc",),
     )
 
-    if (
-        not me_com_dvx.suppressed
-        and me_com_dvx.value is not None
-        and not me_com_eff.suppressed
-        and me_com_eff.value is not None
-        and not me_plant_ang.suppressed
-        and me_plant_ang.value is not None
-    ):
+    if not me_com_dvx.suppressed and me_com_dvx.value is not None and not me_com_eff.suppressed and me_com_eff.value is not None:
         com_sum = (
-            f"Front foot plants at {int(round(me_plant_ang.value))}° and checks {me_com_dvx.value:.1f} m/s "
-            f"({int(round(me_com_eff.value))}% of forward COM speed) into upper-body whip."
+            f"Your body slowed by {me_com_dvx.value:.1f} m/s ({int(round(me_com_eff.value))}% of its speed) between "
+            "front-foot landing and release."
         )
     elif not me_plant_ang.suppressed and me_plant_ang.value is not None:
-        com_sum = f"Front-leg plant angle is {int(round(me_plant_ang.value))}° at foot strike; lock a calibrated static camera to unlock metric COM braking speed."
+        com_sum = f"Front leg planted at {int(round(me_plant_ang.value))} deg from vertical; a calibrated still camera unlocks body speed."
     elif not me_com_sink.suppressed and me_com_sink.value is not None:
-        com_sum = f"Vertical center-of-mass sink across plant is {int(round(me_com_sink.value))}% of height; film side-on to measure horizontal braking impulse."
+        com_sum = f"Your body dropped {me_com_sink.value:.0f}% of your height into the front-foot landing; film side-on to measure braking."
     else:
-        com_sum = "Center-of-mass braking metrics need a full-body side-on slow-motion view with visible creases."
+        com_sum = "Body speed and braking need a full-body side-on slow-motion view with visible creases."
 
     com_obj = COMBrakingAnalysis(
         summary_plain=com_sum,
@@ -926,7 +1035,7 @@ def extract_and_quantify_v5_biomechanics(
         v5_metrics[me.key] = me
 
     # =========================================================================
-    # MODULE 3: Head Stability & Coronal Fall-Away Analyzer
+    # MODULE 3: Head position over the front foot
     # =========================================================================
     def _fn_head_cor(p: np.ndarray) -> float:
         # p[0] = pelv, p[1] = head
@@ -935,8 +1044,8 @@ def extract_and_quantify_v5_biomechanics(
 
     head_vec = j[:, head_i] - j[:, pelv_i]
     head_cor_series = np.degrees(np.arctan2(-sign_arm * head_vec[:, 2], np.hypot(head_vec[:, 0], np.maximum(head_vec[:, 1], 0.1))))
-    hc_ffc = float(_interp_frame(head_cor_series, ffc_f))
-    hc_br = float(_interp_frame(head_cor_series, br_f))
+    hc_ffc = _at(head_cor_series, ffc_f)
+    hc_br = _at(head_cor_series, br_f)
     hc_delta = hc_br - hc_ffc
 
     head_br_vis = in_fr.get("thorax_lat_flex_br_deg", True)
@@ -944,24 +1053,27 @@ def extract_and_quantify_v5_biomechanics(
     sig_hc_br_epi = math.sqrt(_var_fn(_fn_head_cor, [pelv_i, head_i], br_f, epi=True))
     sig_hc_delta = math.sqrt(_var_diff_fn(_fn_head_cor, [pelv_i, head_i], ffc_f, br_f))
     sig_hc_delta_epi = math.sqrt(_var_diff_fn(_fn_head_cor, [pelv_i, head_i], ffc_f, br_f, epi=True))
+    t_hc_br = _rate(head_cor_series, br_f) * s_br_s
+    t_hc_delta = math.hypot(_rate(head_cor_series, ffc_f) * s_ffc_s, t_hc_br)
 
     me_head_cor_br = _make_est(
-        "head_coronal_angle_br_deg", "Head-Pelvis Coronal Tilt at Release", "deg", hc_br,
-        sig_hc_br, sig_hc_br_epi, 1.5, cal.gravity_sigma_deg, 0.0,
+        "head_coronal_angle_br_deg", "Head tilt sideways at release", "deg", hc_br,
+        sig_hc_br, sig_hc_br_epi, t_hc_br, cal.gravity_sigma_deg, 0.0,
         "coronal", 12.5,
-        "Coronal inclination of pelvis->head axis toward the non-bowling side at ball release.",
-        "Tracks whole-axis head-and-spine tilt at release (~26-42 deg typical).",
-        "Glazier (2010), Sports Medicine",
+        "Coronal inclination of the pelvis->head line toward the non-bowling side at ball release (pitch frame).",
+        NO_REFERENCE_TEXT,
+        "Pitch-frame head inclination (descriptive)",
         in_frame_ok=head_br_vis,
         anchors=("br",),
     )
+    # A change between two instants in the same frame: a fixed gravity error cancels.
     me_head_fall_delta = _make_est(
-        "head_fall_away_ffc_to_br_deg", "Dynamic Head Fall-Away Sweep (FFC->BR)", "deg", hc_delta,
-        sig_hc_delta, sig_hc_delta_epi, 2.0, 0.35 * cal.gravity_sigma_deg, 0.0,
+        "head_fall_away_ffc_to_br_deg", "Extra head tilt from landing to release", "deg", hc_delta,
+        sig_hc_delta, sig_hc_delta_epi, t_hc_delta, 0.0, 0.0,
         "coronal", 13.5,
-        "Additional coronal head tilt toward the off/non-bowling side between FFC and ball release.",
-        "Controlled sweep (<22 deg) keeps gaze corridor stable; >28 deg signals late coronal collapse.",
-        "Glazier (2010)",
+        "Additional coronal head tilt toward the non-bowling side between FFC and ball release.",
+        NO_REFERENCE_TEXT,
+        "Pitch-frame head inclination (descriptive)",
         in_frame_ok=(in_fr.get("thorax_lat_flex_ffc_deg", True) and head_br_vis),
         anchors=("ffc", "br"),
     )
@@ -975,27 +1087,32 @@ def extract_and_quantify_v5_biomechanics(
     var_dz_ha_epi = float(_cov_epi(head_i, br_f)[2, 2] + _cov_epi(f_ank_i, br_f)[2, 2])
     sig_dz_m = math.sqrt(max(var_dz_ha, 0.0))
     sig_dz_epi_m = math.sqrt(max(var_dz_ha_epi, 0.0))
+    # Heading error swings the head-ankle vector about vertical (dz ~ dx * sigma_psi); gravity error tilts it
+    # sideways (dz ~ dy * sigma_g).
+    d_ha = head_pt_br - f_ank_pt_br
+    sig_dz_cal_m = math.hypot(abs(float(d_ha[0])) * heading_rad, abs(float(d_ha[1])) * gravity_rad)
+    t_dz_m = _rate(j[:, head_i, 2] - j[:, f_ank_i, 2], br_f) * s_br_s
 
     me_head_off_pct = _make_est(
-        "head_lateral_offset_from_ankle_br_pct_stature", "Head Lateral Offset Past Front Foot", "% stature", dz_head_pct,
+        "head_lateral_offset_from_ankle_br_pct_stature", "Head sideways past the front foot at release", "% stature", dz_head_pct,
         100.0 * sig_dz_m / stature_m, 100.0 * sig_dz_epi_m / stature_m,
-        1.2, 1.3 * cal.gravity_sigma_deg, 0.0,
+        100.0 * t_dz_m / stature_m, 100.0 * sig_dz_cal_m / stature_m, 0.0,
         "coronal", 12.0,
-        "Contralateral horizontal distance of head past the planted front-ankle vertical plumb line at BR (% stature).",
-        "0-10% stature = eyes stacked near front-foot corridor; >16% = falling away off-balance.",
-        "Bartlett et al. (1996); Glazier (2010)",
+        "Sideways distance of the head past the planted front ankle toward the non-bowling side at BR (% stature).",
+        NO_REFERENCE_TEXT,
+        "Pitch-frame head offset (descriptive)",
         in_frame_ok=(head_br_vis and ankle_br_vis),
         anchors=("br",),
     )
-    cm_scale_gate = None if (cal.is_metric_calibrated or cal.is_intrinsics_calibrated) else "Suppressed: metric cm head offset requires calibrated pitch/wicket intrinsics (see % stature instead)."
+    cm_scale_gate = None if (cal.is_metric_calibrated or cal.is_intrinsics_calibrated) else "Suppressed: head offset in cm needs a calibrated pitch (see the % of height value instead)."
     me_head_off_cm = _make_est(
-        "head_lateral_offset_from_ankle_br_cm", "Head Lateral Offset Past Front Foot (cm)", "cm", dz_head_cm,
+        "head_lateral_offset_from_ankle_br_cm", "Head sideways past the front foot at release (cm)", "cm", dz_head_cm,
         100.0 * sig_dz_m, 100.0 * sig_dz_epi_m,
-        2.0, 2.2 * cal.gravity_sigma_deg, 0.0 if cal.is_metric_calibrated else 0.04 * abs(dz_head_cm),
+        100.0 * t_dz_m, 100.0 * sig_dz_cal_m, scale_rel * abs(dz_head_cm),
         "coronal", 22.0,
-        "Contralateral horizontal offset of head center past planted front-ankle plumb line at BR in cm (+ = falling away).",
-        "0 to +18 cm = stacked head corridor; > +28 cm = pronounced coronal fall-away.",
-        "Bartlett et al. (1996); Glazier (2010)",
+        "Sideways offset of the head past the planted front ankle at BR in cm (+ = toward the non-bowling side).",
+        NO_REFERENCE_TEXT,
+        "Pitch-frame head offset (descriptive)",
         in_frame_ok=(head_br_vis and ankle_br_vis),
         anchors=("br",),
         extra_suppress=cm_scale_gate,
@@ -1005,26 +1122,27 @@ def extract_and_quantify_v5_biomechanics(
     h_head_br = float(head_pt_br[1] - f_ank_pt_br[1])
     head_vdrop_pct = 100.0 * (h_head_ffc - h_head_br) / stature_m
     sig_hv_pct = 100.0 * math.sqrt(max(float(_cov(head_i, ffc_f)[1, 1] + _cov(head_i, br_f)[1, 1]), 0.0)) / stature_m
+    sig_hv_epi = 100.0 * math.sqrt(max(float(_cov_epi(head_i, ffc_f)[1, 1] + _cov_epi(head_i, br_f)[1, 1]), 0.0)) / stature_m
+    head_rel_y = j[:, head_i, 1] - j[:, f_ank_i, 1]
+    t_hv = 100.0 * math.hypot(_rate(head_rel_y, ffc_f) * s_ffc_s, _rate(head_rel_y, br_f) * s_br_s) / stature_m
+    d_head_h = float(np.linalg.norm((head_pt_br - _pt(head_i, ffc_f))[[0, 2]]))
     me_head_vdrop = _make_est(
-        "head_vertical_drop_ffc_to_br_pct_stature", "Head Vertical Drop (FFC->BR)", "% stature", head_vdrop_pct,
-        sig_hv_pct, 0.8 * sig_hv_pct, 0.9, 0.5 * cal.gravity_sigma_deg, 0.0,
+        "head_vertical_drop_ffc_to_br_pct_stature", "Head drop from landing to release", "% stature", head_vdrop_pct,
+        sig_hv_pct, sig_hv_epi, t_hv, 100.0 * d_head_h * gravity_rad / stature_m, 0.0,
         "sagittal" if sin_side >= cos_rear else "coronal", 10.5,
-        "Vertical head height reduction from FFC to BR normalized by stature.",
-        "Typical forward-flexion head drop: ~4-11% stature.",
-        "Worthington et al. (2013)",
+        "Head height above the front ankle at FFC minus the same at BR, as a share of stature.",
+        NO_REFERENCE_TEXT,
+        "Pitch-frame head height (descriptive)",
         in_frame_ok=(head_br_vis and ankle_ffc_vis and ankle_br_vis),
         anchors=("ffc", "br"),
     )
 
     if not me_head_off_pct.suppressed and me_head_off_pct.value is not None:
-        if me_head_off_pct.ci_low is not None and me_head_off_pct.ci_low > 16.0:
-            head_sum = f"Head drifts contralaterally past the planted front foot ({int(round(me_head_off_pct.value))}% of height) at release."
-        else:
-            head_sum = f"Head stays stacked near the front-foot balance line ({int(round(me_head_off_pct.value))}% of height) through release."
+        head_sum = f"Your head finished {me_head_off_pct.value:.0f}% of your height to the side of your front foot at release."
     elif not me_head_cor_br.suppressed and me_head_cor_br.value is not None:
-        head_sum = f"Coronal head-spine tilt reaches {int(round(me_head_cor_br.value))}° at release (keep full feet in frame to measure ankle plumb offset)."
+        head_sum = f"Your head and spine tilted {int(round(me_head_cor_br.value))} deg sideways at release (keep both feet in frame to measure the offset)."
     else:
-        head_sum = "Film from behind or in front of the bowler to measure sideways head stability over the front foot."
+        head_sum = "Film from behind or in front of the bowler to measure sideways head position over the front foot."
 
     head_obj = HeadStabilityAnalysis(
         summary_plain=head_sum,
@@ -1038,13 +1156,13 @@ def extract_and_quantify_v5_biomechanics(
         v5_metrics[me.key] = me
 
     # =========================================================================
-    # MODULE 4: Lead (Non-Bowling) Arm Pull-Down Mechanics
+    # MODULE 4: Lead (non-bowling) arm
     # =========================================================================
     nb_elev_series = np.asarray(kin.series["nb_arm_elev_deg"], dtype=np.float64)
-    nb_omega_dps, span_nb = _savgol_1d(nb_elev_series, fps=fps, span_s=0.050, deriv=1)
+    nb_omega_dps, span_nb = savgol_derivative(nb_elev_series, fps, 0.050)
     i_gather_lo = max(0, int(round(bfc_f - 0.04 * fps)))
     pk_nb_elev, f_pk_nb, _ = _subframe_peak(nb_elev_series, i_gather_lo, i_ffc)
-    nb_at_ffc = float(_interp_frame(nb_elev_series, ffc_f))
+    nb_at_ffc = _at(nb_elev_series, ffc_f)
     nb_early_drop = max(0.0, pk_nb_elev - nb_at_ffc)
 
     i_pull_lo = max(0, int(round(ffc_f - 0.02 * fps)))
@@ -1059,38 +1177,40 @@ def extract_and_quantify_v5_biomechanics(
     sig_nb_pk = math.sqrt(_var_fn(_fn_nb_el, [nb_sho_i, nb_elb_i], f_pk_nb))
     sig_nb_pk_epi = math.sqrt(_var_fn(_fn_nb_el, [nb_sho_i, nb_elb_i], f_pk_nb, epi=True))
     sig_nb_drop = math.sqrt(_var_diff_fn(_fn_nb_el, [nb_sho_i, nb_elb_i], f_pk_nb, ffc_f))
+    sig_nb_drop_epi = math.sqrt(_var_diff_fn(_fn_nb_el, [nb_sho_i, nb_elb_i], f_pk_nb, ffc_f, epi=True))
     sig_nb_pull_ang = math.sqrt(_var_fn(_fn_nb_el, [nb_sho_i, nb_elb_i], f_pk_pull))
-    rho_nb = math.exp(-max(span_nb, 2.0 / fps) / 0.08)
-    sig_nb_pull_dps = math.sqrt(max(2.0 * (1.0 - rho_nb), 0.05)) * sig_nb_pull_ang / max(0.5 * span_nb, 0.015)
+    sig_nb_pull_ang_epi = math.sqrt(_var_fn(_fn_nb_el, [nb_sho_i, nb_elb_i], f_pk_pull, epi=True))
+    g_nb = savgol_derivative_noise_gain(span_nb, fps)
+    t_nb_pk = _peak_window_sensitivity(nb_elev_series, i_gather_lo, i_ffc, s_bfc_s * fps, s_ffc_s * fps)
+    t_nb_pull = _peak_window_sensitivity(-nb_omega_dps, i_pull_lo, i_br, s_ffc_s * fps, s_br_s * fps)
 
     me_nb_peak = _make_est(
-        "lead_arm_gather_peak_elev_deg", "Lead-Arm Gather Peak Elevation", "deg", pk_nb_elev,
-        sig_nb_pk, sig_nb_pk_epi, 2.0, cal.gravity_sigma_deg, 0.0,
+        "lead_arm_gather_peak_elev_deg", "Front arm highest point in the gather", "deg", pk_nb_elev,
+        sig_nb_pk, sig_nb_pk_epi, t_nb_pk, cal.gravity_sigma_deg, 0.0,
         "sagittal" if sin_side >= 0.45 else "coronal", 16.5,
-        "Peak elevation of non-bowling upper arm above horizontal during [BFC-40ms, FFC] (+90 = straight up).",
-        "High front-arm gather (+35 to +75 deg) establishes a tall lever before front-foot plant.",
+        "Peak elevation of the non-bowling upper arm above horizontal during [BFC - 40 ms, FFC] (+90 = straight up).",
+        NO_REFERENCE_TEXT,
         "Portus et al. (2004); Ferdinands et al. (2010)",
         in_frame_ok=nb_vis,
         anchors=("bfc", "ffc"),
     )
-    nb_om_ffc = abs(float(_interp_frame(nb_omega_dps, ffc_f)))
-    sig_nb_drop_temp = max(2.5, nb_om_ffc * (float(events.ffc.timing_uncertainty_ms) / 1000.0))
+    nb_om_ffc = abs(_at(nb_omega_dps, ffc_f))
     me_nb_drop = _make_est(
-        "lead_arm_early_drop_pre_ffc_deg", "Lead-Arm Premature Drop Before FFC", "deg", nb_early_drop,
-        sig_nb_drop, 0.75 * sig_nb_drop, sig_nb_drop_temp, 0.3 * cal.gravity_sigma_deg, 0.0,
+        "lead_arm_early_drop_pre_ffc_deg", "Front arm drop before front-foot landing", "deg", nb_early_drop,
+        sig_nb_drop, sig_nb_drop_epi, math.hypot(nb_om_ffc * s_ffc_s, t_nb_pk), 0.0, 0.0,
         "sagittal" if sin_side >= 0.45 else "coronal", 20.5,
-        "Drop in lead-arm elevation from gather peak down to FFC (large drop = collapsing front arm before foot plant).",
-        "<=18 deg = delayed front-arm block held until FFC; >=38 deg = early front-arm collapse.",
+        "Drop in lead-arm elevation from its gather peak down to FFC (a change in one frame, so gravity error cancels).",
+        NO_REFERENCE_TEXT,
         "Portus et al. (2004); Ferdinands et al. (2010)",
         in_frame_ok=nb_vis,
         anchors=("bfc", "ffc"),
     )
     me_nb_pull_vel = _make_est(
-        "lead_arm_pulldown_peak_vel_dps", "Lead-Arm Pull-Down Peak Angular Speed", "deg/s", pk_nb_pull_dps,
-        sig_nb_pull_dps, 0.75 * sig_nb_pull_dps, 20.0, 10.0, 0.0,
+        "lead_arm_pulldown_peak_vel_dps", "Front arm pull-down speed (peak)", "deg/s", pk_nb_pull_dps,
+        g_nb * sig_nb_pull_ang, g_nb * sig_nb_pull_ang_epi, t_nb_pull, 0.0, 0.0,
         "velocity_high", 420.0,
-        "Peak downward Savitzky-Golay (~50 ms) angular speed of lead arm during [FFC, BR].",
-        "Measures active front-side deceleration timing across [FFC, BR] (requires >=100 fps).",
+        "Peak downward Savitzky-Golay (~50 ms) angular speed of the lead upper arm during [FFC, BR].",
+        NO_REFERENCE_TEXT,
         "Ferdinands et al. (2010)",
         in_frame_ok=nb_vis,
         anchors=("ffc", "br"),
@@ -1102,31 +1222,27 @@ def extract_and_quantify_v5_biomechanics(
     flare_m = max(0.0, -sign_arm * float(nb_elb_br[2] - rib_br[2]))
     flare_pct = 100.0 * flare_m / stature_m
     sig_flare_pct = 100.0 * math.sqrt(max(float(_cov(nb_elb_i, br_f)[2, 2] + 0.5 * _cov(nb_sho_i, br_f)[2, 2]), 0.0)) / stature_m
+    sig_flare_epi = 100.0 * math.sqrt(max(float(_cov_epi(nb_elb_i, br_f)[2, 2] + 0.5 * _cov_epi(nb_sho_i, br_f)[2, 2]), 0.0)) / stature_m
+    d_fl = nb_elb_br - rib_br
+    sig_flare_cal = 100.0 * math.hypot(abs(float(d_fl[0])) * heading_rad, abs(float(d_fl[1])) * gravity_rad) / stature_m
+    t_flare = 100.0 * _rate(j[:, nb_elb_i, 2], br_f) * s_br_s / stature_m
     me_nb_flare = _make_est(
-        "lead_elbow_ribcage_flare_br_pct_stature", "Lead-Elbow Lateral Flare at Release", "% stature", flare_pct,
-        sig_flare_pct, 0.8 * sig_flare_pct, 1.0, 0.5 * cal.heading_sigma_deg, 0.0,
+        "lead_elbow_ribcage_flare_br_pct_stature", "Front elbow out from the body at release", "% stature", flare_pct,
+        sig_flare_pct, sig_flare_epi, t_flare, sig_flare_cal, 0.0,
         "coronal", 9.5,
-        "Contralateral lateral distance of lead elbow outside the ipsilateral shoulder-hip ribcage line at BR (% stature).",
-        "<=8% stature = tight ribcage tuck; >=16% = wide 'flying' lead elbow pulling chest off target.",
-        "Portus et al. (2004); Fast-bowling coaching kinematics",
+        "Sideways distance of the lead elbow outside the shoulder-hip line at BR (% stature).",
+        NO_REFERENCE_TEXT,
+        "Portus et al. (2004)",
         in_frame_ok=(nb_vis and head_br_vis),
         anchors=("br",),
     )
 
-    if (
-        not me_nb_drop.suppressed
-        and me_nb_drop.value is not None
-        and not me_nb_peak.suppressed
-        and me_nb_peak.value is not None
-    ):
-        if me_nb_drop.ci_low is not None and me_nb_drop.ci_low >= 38.0:
-            la_sum = f"Front arm dropped {int(round(me_nb_drop.value))}° before front-foot plant — hold the lead arm taller until landing."
-        else:
-            la_sum = f"Lead arm reaches {int(round(me_nb_peak.value))}° in the gather with controlled pre-plant hold ({int(round(me_nb_drop.value))}° drop)."
+    if not me_nb_drop.suppressed and me_nb_drop.value is not None and not me_nb_peak.suppressed and me_nb_peak.value is not None:
+        la_sum = f"Front arm rose to {int(round(me_nb_peak.value))} deg in the gather and dropped {int(round(me_nb_drop.value))} deg before landing."
     elif not me_nb_flare.suppressed and me_nb_flare.value is not None:
-        la_sum = f"Lead elbow tucks within {int(round(me_nb_flare.value))}% of height from the ribcage line at ball release."
+        la_sum = f"Front elbow sat {me_nb_flare.value:.0f}% of your height out from the body at release."
     else:
-        la_sum = "Lead-arm gather and ribcage pull-down require visible front-arm landmarks in slow-motion."
+        la_sum = "Front-arm measures need the front arm visible in slow motion."
 
     lead_arm_obj = LeadArmAnalysis(
         summary_plain=la_sum,
@@ -1139,7 +1255,7 @@ def extract_and_quantify_v5_biomechanics(
         v5_metrics[me.key] = me
 
     # =========================================================================
-    # MODULE 5: Crease Alignment, Foot-Plant Geometry & 3D Release-Point Tunnel
+    # MODULE 5: Crease and release geometry
     # =========================================================================
     r_ank_bfc = _pt(r_ank_i, bfc_f)
     f_ank_ffc = _pt(f_ank_i, ffc_f)
@@ -1152,86 +1268,111 @@ def extract_and_quantify_v5_biomechanics(
     var_dz_feet_epi = float(_cov_epi(r_ank_i, bfc_f)[2, 2] + _cov_epi(f_ank_i, ffc_f)[2, 2])
     sig_corr_cm = 100.0 * math.sqrt(max(var_dz_feet, 0.0))
     sig_corr_epi_cm = 100.0 * math.sqrt(max(var_dz_feet_epi, 0.0))
-    # Heading rotation sensitivity: 1 deg heading error shifts lateral foot corridor by dx_stride * sin(1 deg)
-    sig_corr_cal_cm = 100.0 * dx_stride_m * math.radians(cal.heading_sigma_deg)
+    # Heading rotation sensitivity: a heading error psi shifts the lateral offset by dx_stride * psi
+    sig_corr_cal_cm = 100.0 * dx_stride_m * heading_rad
+    t_corr_cm = 100.0 * math.hypot(_rate(j[:, f_ank_i, 2], ffc_f) * s_ffc_s, _rate(j[:, r_ank_i, 2], bfc_f) * s_bfc_s)
 
     foot_pan_gate: Optional[str] = None
     if cal.is_panning_camera or not cal.is_metric_calibrated:
-        foot_pan_gate = "Suppressed: back-to-front foot corridor requires a static camera with calibrated MCC pitch/wicket geometry."
+        foot_pan_gate = "Suppressed: back-to-front foot line needs a still camera with calibrated pitch markings or stumps."
 
     me_corridor_cm = _make_est(
-        "foot_plant_corridor_offset_cm", "Front-to-Back Foot Lateral Corridor", "cm", corridor_cm,
-        sig_corr_cm, sig_corr_epi_cm, 2.0, sig_corr_cal_cm, 0.0,
+        "foot_plant_corridor_offset_cm", "Sideways gap between back and front foot", "cm", corridor_cm,
+        sig_corr_cm, sig_corr_epi_cm, t_corr_cm, sig_corr_cal_cm, scale_rel * abs(corridor_cm),
         "coronal" if cos_rear >= 0.45 else "metric_scale", 22.0,
-        "Lateral offset -sign_arm*(Z_FFC - Z_BFC) in cm (+ = open 'train-tracks' corridor; - = crossed-over).",
-        "+5 to +25 cm = open 'train tracks' allowing clean hip clearance; <-5 cm = crossed-over.",
+        "Lateral offset -sign_arm*(Z_FFC - Z_BFC) of the ankles in cm (+ = front foot planted toward the non-bowling side).",
+        NO_REFERENCE_TEXT,
         "Bartlett et al. (1996); Portus et al. (2004)",
         in_frame_ok=stride_vis,
         anchors=("bfc", "ffc"),
         extra_suppress=foot_pan_gate,
     )
     me_stride_ang = _make_est(
-        "stride_alignment_angle_deg", "Delivery Stride Alignment Angle", "deg", stride_align_deg,
+        "stride_alignment_angle_deg", "Delivery stride direction", "deg", stride_align_deg,
         math.degrees(math.atan2(sig_corr_cm / 100.0, dx_stride_m)),
         math.degrees(math.atan2(sig_corr_epi_cm / 100.0, dx_stride_m)),
-        1.2, cal.heading_sigma_deg, 0.0,
+        math.degrees(math.atan2(t_corr_cm / 100.0, dx_stride_m)), cal.heading_sigma_deg, 0.0,
         "metric_scale" if sin_side >= 0.45 else "coronal", 11.5,
-        "Horizontal angle of BFC->FFC ankle vector relative to +X pitch line (+ = open corridor, - = crossed).",
-        "0 to +10 deg = parallel/open stride corridor; <-4 deg = cutting across the crease.",
+        "Horizontal angle of the back-ankle to front-ankle line relative to the pitch line (+ = toward the non-bowling side).",
+        NO_REFERENCE_TEXT,
         "Bartlett et al. (1996); Portus et al. (2004)",
         in_frame_ok=stride_vis,
         anchors=("bfc", "ffc"),
         extra_suppress=foot_pan_gate,
     )
 
-    # Front-heel popping-crease margin (STRICTLY MCC Law 7 PnP + static camera + side-on!)
-    if markers_world_87 is not None and markers_world_87.shape[:2] == (n, 87):
-        hee_idx = BML_MOVI_87_IDX["lhee" if is_right else "rhee"]
-        x_heel_ffc = float(_interp_frame(markers_world_87[:, hee_idx, 0], ffc_f))
-    else:
-        x_heel_ffc = float(f_ank_ffc[0]) - 0.045
-    crease_margin_cm = 100.0 * (MCC_POPPING_CREASE_M - x_heel_ffc)
-    reproj_err_m = float(cal.reprojection_error_px or 1.5) / max(float(cal.px_per_meter_at_crease or 180.0), 60.0)
-    sig_crease_pose_cm = 100.0 * math.sqrt(max(float(_cov(f_ank_i, ffc_f)[0, 0]), 0.0))
-    sig_crease_epi_cm = 100.0 * math.sqrt(max(float(_cov_epi(f_ank_i, ffc_f)[0, 0]), 0.0))
+    # Front-heel popping-crease margin (practice estimate, not an umpire's call)
+    # Calibration error for points near the pitch landmarks: the solve reproduces its landmarks to about their own
+    # pixel accuracy (the larger of the mean reprojection error and 2 px for clicked marks, 1.5 px for detected
+    # stump heights), converted to metres at the crease. Lens scale error is the separate scale_rel term.
+    cal_px = 1.5 if cal.method == "two_wicket_geometry" else max(float(cal.reprojection_error_px or 0.0), 2.0)
+    reproj_err_m = cal_px / max(float(cal.px_per_meter_at_crease or 180.0), 60.0)
     foot_vx_arr = np.gradient(j[:, f_ank_i, 0], 1.0 / fps)
-    vx_foot_ffc = float(np.max(np.abs(foot_vx_arr[max(0, i_ffc - 2) : min(n, i_ffc + 2)]))) if n >= 3 else 3.0
-    sig_crease_temp_cm = 100.0 * max(vx_foot_ffc, 2.2) * (math.hypot(float(events.ffc.timing_uncertainty_ms), 5.5) / 1000.0)
-    sig_crease_cal_cm = 100.0 * math.hypot(reproj_err_m, 0.055)
+    if planted_feet is not None and planted_feet.front_heel_ffc is not None:
+        # Ground-plane cast of the planted heel (N15): nearly independent of the pose model's depth.
+        x_heel_ffc = float(planted_feet.front_heel_ffc[0])
+        sig_crease_pose_cm = 100.0 * float(planted_feet.front_heel_sigma_m[0])
+        sig_crease_epi_cm = sig_crease_pose_cm
+        sig_crease_cal_cm = 0.0  # the cast sigma already carries pixel noise and calibration
+        sig_crease_temp_cm = 0.0  # the heel is stationary on the ground through the planted window
+        heel_src = f"front heel cast onto the pitch plane ({planted_feet.source})"
+    else:
+        if markers_world_87 is not None and markers_world_87.shape[:2] == (n, 87):
+            hee_idx = BML_MOVI_87_IDX["lhee" if is_right else "rhee"]
+            x_heel_ffc = _at(markers_world_87[:, hee_idx, 0], ffc_f)
+            heel_off_sig = 0.0
+            heel_src = "pose-model heel marker (depends on the model's depth)"
+        else:
+            x_heel_ffc = float(f_ank_ffc[0]) - HEEL_BEHIND_ANKLE_M
+            heel_off_sig = HEEL_BEHIND_ANKLE_SIGMA_M
+            heel_src = "ankle joint minus a heel offset (depends on the model's depth)"
+        sig_crease_pose_cm = 100.0 * math.hypot(math.sqrt(max(float(_cov(f_ank_i, ffc_f)[0, 0]), 0.0)), heel_off_sig)
+        sig_crease_epi_cm = 100.0 * math.sqrt(max(float(_cov_epi(f_ank_i, ffc_f)[0, 0]), 0.0))
+        sig_crease_cal_cm = 100.0 * math.hypot(reproj_err_m, scale_rel * abs(x_heel_ffc))
+        sig_crease_temp_cm = 100.0 * abs(_at(foot_vx_arr, ffc_f)) * s_ffc_s
+    crease_margin_cm = 100.0 * (MCC_POPPING_CREASE_M - x_heel_ffc)
 
     crease_gate: Optional[str] = None
     if cal.method not in ("mcc_law7_pnp", "dual_3d_ray_fusion_dual_mcc_pnp") or (not cal.is_metric_calibrated) or cal.is_panning_camera:
-        crease_gate = "Suppressed: front-foot popping-crease margin requires 4-click MCC Law 7 crease calibration on a static tripod."
+        crease_gate = "Suppressed: the front-foot crease margin needs the creases marked on a still camera."
     elif sin_side < 0.50 and not is_dual_orth:
-        crease_gate = "Suppressed: front-heel crease margin requires a side-on (~90 deg) or dual-camera view of the popping crease."
+        crease_gate = "Suppressed: the front-foot crease margin needs a side-on (about 90 deg) or two-camera view of the popping crease."
 
     me_crease_cm = _make_est(
-        "front_heel_crease_margin_cm", "Front-Heel Popping-Crease Margin (Practice)", "cm", crease_margin_cm,
+        "front_heel_crease_margin_cm", "Front heel behind the popping crease (practice estimate)", "cm", crease_margin_cm,
         sig_crease_pose_cm, sig_crease_epi_cm, sig_crease_temp_cm, sig_crease_cal_cm, 0.0,
         "metric_scale", 22.0,
-        "Estimated horizontal margin (1.22 m - X_heel_FFC) behind the popping crease (+ = behind line; practice estimate, NOT an umpire call).",
-        "+2 to +14 cm = efficient crease usage without overstepping.",
-        "MCC Law 7 Geometry (Practice Estimate)",
+        f"Horizontal margin 1.22 m - X_heel at FFC behind the popping crease (+ = behind the line), from the {heel_src}. "
+        "A practice estimate, not an umpire's call.",
+        NO_REFERENCE_TEXT,
+        "MCC Law 7 geometry (practice estimate)",
         in_frame_ok=ankle_ffc_vis,
         anchors=("ffc",),
         extra_suppress=crease_gate,
     )
 
-    # 3D Release-Point Tunnel Metrics
+    # Release geometry at the hand and wrist
     p_rel = _pt(b_han_i, br_f)
     rh_m = float(kin.scalars["release_height_m"])
     rh_pct = 100.0 * rh_m / stature_m
     sig_rh_m = math.sqrt(max(float(_cov(b_wri_i, br_f)[1, 1] + _cov(f_ank_i, br_f)[1, 1]), 0.0))
     sig_rh_epi_m = math.sqrt(max(float(_cov_epi(b_wri_i, br_f)[1, 1] + _cov_epi(f_ank_i, br_f)[1, 1]), 0.0))
-    rh_gate = "Suppressed: uncalibrated intrinsics and torso-only gravity (>5.5 deg) prevent reliable release-height scaling." if ((not cal.is_intrinsics_calibrated) and cal.gravity_sigma_deg > 5.5) else None
+    wri_pt_br = _pt(b_wri_i, br_f)
+    d_wa_h = float(np.linalg.norm((wri_pt_br - f_ank_pt_br)[[0, 2]]))
+    t_rh_m = _rate(j[:, b_wri_i, 1], br_f) * s_br_s
+    rh_gate = "Suppressed: uncalibrated lens and gravity from the body alone (more than 5.5 deg uncertain) prevent a reliable hand height." if ((not cal.is_intrinsics_calibrated) and cal.gravity_sigma_deg > 5.5) else None
+    if rh_gate is None and cal.is_panning_camera:
+        rh_gate = "Suppressed: hand height needs a still camera, or a pan that was checked to be rotation only."
     me_rh_pct = _make_est(
-        "release_height_pct_stature", "Release Height (% Stature)", "% stature", rh_pct,
+        "release_height_pct_stature", "Bowling-hand height at release (wrist, % of estimated height)", "% stature", rh_pct,
         100.0 * sig_rh_m / stature_m, 100.0 * sig_rh_epi_m / stature_m,
-        1.2, 0.5 * cal.gravity_sigma_deg, 2.5,
+        100.0 * t_rh_m / stature_m, 100.0 * d_wa_h * gravity_rad / stature_m,
+        abs(rh_pct) * float(kin.estimated_stature_sigma_m) / stature_m,
         "sagittal" if sin_side >= cos_rear else "coronal", 11.0,
-        "Ball release height above local ground divided by estimated bowler stature.",
-        "High-arm fast bowlers typically release at ~106-116% of stature; slingier actions ~95-104%.",
-        "Worthington et al. (2013); Phillips et al. (2012)",
+        "Bowling wrist height at release above the local front-foot ground level, divided by the estimated stature. "
+        "This is the wrist, not the ball.",
+        "No published norm for wrist height at release; ball-release heights are not comparable.",
+        "Wrist height (descriptive)",
         in_frame_ok=ankle_br_vis,
         anchors=("ffc", "br"),
         extra_suppress=rh_gate,
@@ -1240,30 +1381,33 @@ def extract_and_quantify_v5_biomechanics(
     rel_lat_ank_m = sign_arm * float(p_rel[2] - f_ank_pt_br[2])
     sig_rla_m = math.sqrt(max(float(_cov(b_han_i, br_f)[2, 2] + _cov(f_ank_i, br_f)[2, 2]), 0.0))
     sig_rla_epi_m = math.sqrt(max(float(_cov_epi(b_han_i, br_f)[2, 2] + _cov_epi(f_ank_i, br_f)[2, 2]), 0.0))
+    d_hand_ank = p_rel - f_ank_pt_br
+    sig_rla_cal = math.hypot(abs(float(d_hand_ank[0])) * heading_rad, abs(float(d_hand_ank[1])) * gravity_rad)
+    t_rla = _rate(j[:, b_han_i, 2], br_f) * s_br_s
     me_rel_ank = _make_est(
-        "release_lateral_from_ankle_m", "Release Slot Width From Front Ankle", "m", rel_lat_ank_m,
-        sig_rla_m, sig_rla_epi_m, 0.02, 0.02 * cal.gravity_sigma_deg, 0.0 if cal.is_metric_calibrated else 0.04 * abs(rel_lat_ank_m),
+        "release_lateral_from_ankle_m", "Hand sideways from the front ankle at release", "m", rel_lat_ank_m,
+        sig_rla_m, sig_rla_epi_m, t_rla, sig_rla_cal, scale_rel * abs(rel_lat_ank_m),
         "coronal", 0.22,
-        "Horizontal release-hand width relative to planted front ankle (+ = toward bowling-arm side).",
-        "0.02-0.22 m = high over-the-top ear-skimming slot; 0.35-0.65 m = wider round-arm slot.",
-        "Phillips, Portus, Davids, & Renshaw (2012), JSMS",
+        "Horizontal bowling-hand offset from the planted front ankle at release (+ = toward the bowling-arm side).",
+        NO_REFERENCE_TEXT,
+        "Pitch-frame release geometry (descriptive)",
         in_frame_ok=(ankle_br_vis and in_fr.get("peak_arm_angular_vel_dps", True)),
         anchors=("br",),
     )
 
     stump_gate: Optional[str] = None
     if cal.method not in ("mcc_law7_pnp", "two_wicket_geometry", "dual_3d_ray_fusion_dual_mcc_pnp") or cal.is_panning_camera or (not cal.is_metric_calibrated):
-        stump_gate = "Suppressed: stump-referenced release width requires static calibrated wicket/crease geometry."
+        stump_gate = "Suppressed: hand position from the stumps needs a still camera with calibrated stumps or creases."
     rel_stump_z_m = float(p_rel[2])
     sig_rsz = math.sqrt(max(float(_cov(b_han_i, br_f)[2, 2]), 0.0))
-    sig_rsz_cal = math.hypot(0.042, MCC_POPPING_CREASE_M * math.radians(cal.heading_sigma_deg))
+    sig_rsz_cal = math.hypot(reproj_err_m, MCC_POPPING_CREASE_M * heading_rad)
     me_rel_stump = _make_est(
-        "release_lateral_from_stump_m", "Release Lateral Offset From Middle Stump", "m", rel_stump_z_m,
-        sig_rsz, math.sqrt(max(float(_cov_epi(b_han_i, br_f)[2, 2]), 0.0)), 0.025, sig_rsz_cal, 0.0,
+        "release_lateral_from_stump_m", "Hand sideways from the middle stump at release", "m", rel_stump_z_m,
+        sig_rsz, math.sqrt(max(float(_cov_epi(b_han_i, br_f)[2, 2]), 0.0)), t_rla, sig_rsz_cal, scale_rel * abs(rel_stump_z_m),
         "coronal" if cos_rear >= 0.45 else "metric_scale", 0.25,
-        "World +Z lateral release coordinate from middle stump (0,0,0) in meters.",
-        "Over-the-wicket fast bowlers typically release ~0.45-0.95 m wide of middle stump.",
-        "Phillips et al. (2012); MCC Law 8 Pitch Frame",
+        "Pitch-world lateral (+Z) coordinate of the bowling hand at release from the middle stump line, in metres.",
+        NO_REFERENCE_TEXT,
+        "MCC Law 8 pitch frame",
         in_frame_ok=in_fr.get("peak_arm_angular_vel_dps", True),
         anchors=("br",),
         extra_suppress=stump_gate,
@@ -1271,37 +1415,37 @@ def extract_and_quantify_v5_biomechanics(
 
     rel_ext_m = float(p_rel[0]) - MCC_POPPING_CREASE_M
     sig_rext = math.sqrt(max(float(_cov(b_han_i, br_f)[0, 0]), 0.0))
-    vx_hand_br = abs(float(np.gradient(j[:, b_han_i, 0], 1.0 / fps)[i_br])) if n >= 3 else 12.0
-    sig_rext_temp = max(vx_hand_br * (math.hypot(float(events.br.timing_uncertainty_ms), 3.0) / 1000.0), 0.045)
-    sig_rext_cal = math.hypot(reproj_err_m, 0.058)
+    sig_rext_temp = _rate(j[:, b_han_i, 0], br_f) * s_br_s
+    sig_rext_cal = reproj_err_m
     me_rel_ext = _make_est(
-        "release_extension_past_crease_m", "Release Extension Past Popping Crease", "m", rel_ext_m,
-        sig_rext, math.sqrt(max(float(_cov_epi(b_han_i, br_f)[0, 0]), 0.0)), sig_rext_temp, sig_rext_cal, 0.0,
+        "release_extension_past_crease_m", "Hand ahead of the popping crease at release", "m", rel_ext_m,
+        sig_rext, math.sqrt(max(float(_cov_epi(b_han_i, br_f)[0, 0]), 0.0)), sig_rext_temp, sig_rext_cal, scale_rel * abs(rel_ext_m),
         "metric_scale", 0.28,
-        "Down-pitch release extension X_rel - 1.22 m past the popping crease.",
-        "Forward trunk flexion typically projects ball release ~0.20-0.65 m in front of the popping crease.",
-        "Worthington et al. (2013); MCC Law 7 Pitch Frame",
+        "Down-pitch position of the bowling hand at release minus 1.22 m (the popping crease).",
+        NO_REFERENCE_TEXT,
+        "MCC Law 7 pitch frame",
         in_frame_ok=in_fr.get("peak_arm_angular_vel_dps", True),
         anchors=("br",),
         extra_suppress=crease_gate,
     )
 
+    # Descriptive corridor label only when the whole 95% interval sits on one side of zero.
     if me_corridor_cm.suppressed or me_corridor_cm.value is None or me_corridor_cm.ci_low is None or me_corridor_cm.ci_high is None:
         corr_verdict = "unmeasurable"
-        corr_lbl = "Needs Static Calibrated View"
-        corr_sum = "Calibrate visible pitch creases on a steady tripod to measure your foot-plant corridor and crease margin."
-    elif me_corridor_cm.ci_high < -3.0:
-        corr_verdict = "crossed_over"
-        corr_lbl = "Crossed-Over Alignment"
-        corr_sum = f"Front foot planted {abs(int(round(me_corridor_cm.value)))} cm across your back-foot line, narrowing hip clearance."
-    elif me_corridor_cm.ci_low > 4.0:
+        corr_lbl = "Needs a still, calibrated view"
+        corr_sum = "Mark the creases on a steady camera to measure where your feet land."
+    elif me_corridor_cm.ci_low > 0.0:
         corr_verdict = "train_tracks_open"
-        corr_lbl = "Clean 'Train-Tracks' Corridor"
-        corr_sum = f"Front foot planted {int(round(me_corridor_cm.value))} cm on an open corridor, giving the hips room to clear."
+        corr_lbl = "Open stance (feet apart sideways)"
+        corr_sum = f"Your front foot landed {int(round(me_corridor_cm.value))} cm toward your non-bowling side of the back-foot line."
+    elif me_corridor_cm.ci_high < 0.0:
+        corr_verdict = "crossed_over"
+        corr_lbl = "Front foot across the back-foot line"
+        corr_sum = f"Your front foot landed {abs(int(round(me_corridor_cm.value)))} cm across your back-foot line."
     else:
-        corr_verdict = "tightrope_inline"
-        corr_lbl = "Inline / Tightrope Corridor"
-        corr_sum = f"Back and front feet landed nearly inline ({int(round(me_corridor_cm.value))} cm lateral offset)."
+        corr_verdict = "unmeasurable"
+        corr_lbl = "In line within measurement uncertainty"
+        corr_sum = f"Back and front feet landed {int(round(me_corridor_cm.value))} cm apart sideways, within the measurement uncertainty of zero."
 
     crease_obj = CreaseReleaseTunnelAnalysis(
         corridor_verdict=corr_verdict,  # type: ignore[arg-type]
@@ -1319,84 +1463,91 @@ def extract_and_quantify_v5_biomechanics(
         v5_metrics[me.key] = me
 
     # =========================================================================
-    # MODULE 6: Delivery Tempo & Rhythm Fingerprint
+    # MODULE 6: Phase timing
     # =========================================================================
     stride_ms = float(events.delivery_stride_duration_ms)
     brake_ms = float(events.ffc_to_br_duration_ms)
     uah_br_ms = float((events.br.timestamp_s - events.uah.timestamp_s) * 1000.0) if events.uah is not None else None
-    tempo_ratio = stride_ms / max(brake_ms, 25.0)
+    tempo_ratio = stride_ms / max(brake_ms, 1.0)
 
-    s_bfc_ms = float(events.bfc.timing_uncertainty_ms)
-    s_ffc_ms = math.hypot(float(events.ffc.timing_uncertainty_ms), 5.0)
-    s_br_ms = float(events.br.timing_uncertainty_ms)
-    s_uah_ms = float(events.uah.timing_uncertainty_ms) if events.uah is not None else 12.0
+    # Event sigmas already include their own frame-resolution terms; frame quantisation of each end
+    # (1/fps/sqrt(12)) is added explicitly so durations never read tighter than the frame grid.
+    q_ms = 1000.0 / (fps * math.sqrt(12.0))
+    s_bfc_ms = math.hypot(float(events.bfc.timing_uncertainty_ms), q_ms)
+    s_ffc_ms = math.hypot(float(events.ffc.timing_uncertainty_ms), q_ms)
+    s_br_ms = math.hypot(float(events.br.timing_uncertainty_ms), q_ms)
+    s_uah_ms = math.hypot(float(events.uah.timing_uncertainty_ms), q_ms) if events.uah is not None else 0.0
 
     sig_stride_ms = math.hypot(s_bfc_ms, s_ffc_ms)
     sig_brake_ms = math.hypot(s_ffc_ms, s_br_ms)
     sig_whip_ms = math.hypot(s_uah_ms, s_br_ms)
-    # Exact shared-t_FFC Jacobian for R = (t_FFC - t_BFC) / (t_BR - t_FFC): dR/dt_FFC = (1 + R) / T_brake!
-    sig_ratio = (1.0 / max(brake_ms, 30.0)) * math.sqrt(
+    # Exact shared-t_FFC Jacobian for R = (t_FFC - t_BFC) / (t_BR - t_FFC): dR/dt_FFC = (1 + R) / T_brake
+    sig_ratio = (1.0 / max(brake_ms, 1.0)) * math.sqrt(
         s_bfc_ms**2 + ((1.0 + tempo_ratio) * s_ffc_ms) ** 2 + (tempo_ratio * s_br_ms) ** 2
     )
 
     tb_gate: Optional[str] = None
     if audit.timebase_unreliable:
-        tb_gate = f"Suppressed: edited or frozen video timebase ({audit.timebase_status}; {audit.held_frame_ratio:.0%} repeated frames) invalidates millisecond phase durations."
+        tb_gate = f"Suppressed: edited, frozen or irregular video timing ({audit.timebase_status}) makes millisecond phase durations unreliable."
 
+    male_stride, male_brake = FELTON_2019_MALE_BFC_FFC_MS, FELTON_2019_MALE_FFC_BR_MS
+    fem_stride, fem_brake = FELTON_2019_FEMALE_BFC_FFC_MS, FELTON_2019_FEMALE_FFC_BR_MS
     me_t_stride = _make_est(
-        "tempo_stride_duration_ms", "Delivery Stride Duration (BFC->FFC)", "ms", stride_ms,
+        "tempo_stride_duration_ms", "Back-foot to front-foot landing time", "ms", stride_ms,
         0.0, 0.0, sig_stride_ms, 0.0, 0.0,
         "sagittal" if sin_side >= cos_rear else "coronal", 65.0,
-        "Elapsed time from back-foot contact to front-foot contact in milliseconds.",
-        "Felton et al. (2019): 191.9 +- 31.3 ms (elite male), 172.3 +- 27.6 ms (elite female).",
-        "Felton, Lister, Worthington, & King (2019), Sports Biomechanics",
+        "Elapsed time from back-foot contact to front-foot contact (frame timestamps).",
+        f"Felton et al. (2019): {male_stride[0]} +- {male_stride[1]} ms (elite male), {fem_stride[0]} +- {fem_stride[1]} ms (elite female).",
+        FELTON_2019_CITATION,
         anchors=("bfc", "ffc"),
         extra_suppress=tb_gate,
     )
     me_t_brake = _make_est(
-        "tempo_braking_to_br_ms", "Braking-to-Release Duration (FFC->BR)", "ms", brake_ms,
+        "tempo_braking_to_br_ms", "Front-foot landing to release time", "ms", brake_ms,
         0.0, 0.0, sig_brake_ms, 0.0, 0.0,
         "sagittal" if sin_side >= cos_rear else "coronal", 48.0,
-        "Elapsed time from front-foot contact to ball release in milliseconds.",
-        "Felton et al. (2019): 103.3 +- 11.2 ms (elite male), 127.7 +- 11.0 ms (elite female).",
-        "Felton et al. (2019), Sports Biomechanics",
+        "Elapsed time from front-foot contact to ball release (frame timestamps).",
+        f"Felton et al. (2019): {male_brake[0]} +- {male_brake[1]} ms (elite male), {fem_brake[0]} +- {fem_brake[1]} ms (elite female).",
+        FELTON_2019_CITATION,
         anchors=("ffc", "br"),
         extra_suppress=tb_gate,
     )
     whip_gate = tb_gate
     if whip_gate is None and fps < 90.0:
-        whip_gate = f"Suppressed: UAH->BR whip duration (~35-55 ms) requires >=100 fps slow-motion (clip is {fps:.1f} fps)."
+        whip_gate = f"Suppressed: arm-level to release time (about 35 to 55 ms) needs at least 100 fps slow motion (clip is {fps:.1f} fps)."
     if whip_gate is None and uah_br_ms is None:
-        whip_gate = "Suppressed: upper-arm horizontal (UAH) crossing was not isolated."
+        whip_gate = "Suppressed: the moment the upper arm passed horizontal was not found."
     me_t_whip = _make_est(
-        "tempo_uah_to_br_whip_ms", "Final Arm-Whip Duration (UAH->BR)", "ms", uah_br_ms,
+        "tempo_uah_to_br_whip_ms", "Arm level to release time", "ms", uah_br_ms,
         0.0, 0.0, sig_whip_ms, 0.0, 0.0,
         "velocity_high", 28.0,
-        "Elapsed time from upper-arm horizontal crossing (UAH) to ball release (BR).",
-        "Fast-bowling final overhead whip typically spans ~32-55 ms.",
-        "Portus et al. (2004); Felton et al. (2019)",
+        "Elapsed time from the upper arm passing horizontal (UAH) to ball release (BR).",
+        NO_REFERENCE_TEXT,
+        "Portus et al. (2004)",
         anchors=("ffc", "br"),
         extra_suppress=whip_gate,
     )
     me_t_ratio = _make_est(
-        "tempo_gather_to_whip_ratio", "Stride-to-Release Tempo Ratio", "ratio", tempo_ratio,
+        "tempo_gather_to_whip_ratio", "Stride time to release time ratio", "ratio", tempo_ratio,
         0.0, 0.0, sig_ratio, 0.0, 0.0,
         "sagittal" if sin_side >= cos_rear else "coronal", 0.95,
-        "Ratio of delivery stride duration (BFC->FFC) to braking/release phase (FFC->BR).",
-        "Felton et al. (2019): ~1.86 +- 0.32 (elite male) and ~1.35 +- 0.25 (elite female) — ~2:1 gather-to-snap rhythm.",
-        "Felton, Lister, Worthington, & King (2019)",
+        "Back-foot to front-foot time divided by front-foot to release time.",
+        "No published spread for this ratio; Felton et al. (2019) report the two durations separately.",
+        FELTON_2019_CITATION,
         anchors=("bfc", "ffc", "br"),
         extra_suppress=tb_gate,
     )
 
     waterfall: List[TempoPhaseSegment] = []
     if events.is_complete_delivery and not audit.timebase_unreliable:
-        ref_stride = (145.0, 200.0) if is_female else (160.0, 224.0)
-        ref_brake = (115.0, 140.0) if is_female else (92.0, 118.0)
+        st_ref = fem_stride if is_female else male_stride
+        br_ref = fem_brake if is_female else male_brake
+        ref_stride = (round(st_ref[0] - st_ref[1], 1), round(st_ref[0] + st_ref[1], 1))
+        ref_brake = (round(br_ref[0] - br_ref[1], 1), round(br_ref[0] + br_ref[1], 1))
         waterfall.append(
             TempoPhaseSegment(
                 id="stride_bfc_ffc",
-                label_plain="Back-foot land → front-foot plant",
+                label_plain="Back-foot landing to front-foot landing",
                 start_rel_ffc_ms=round(-stride_ms, 1),
                 end_rel_ffc_ms=0.0,
                 duration_ms=round(stride_ms, 1),
@@ -1409,30 +1560,30 @@ def extract_and_quantify_v5_biomechanics(
             waterfall.append(
                 TempoPhaseSegment(
                     id="early_braking_ffc_uah",
-                    label_plain="Front-foot plant → arm level",
+                    label_plain="Front-foot landing to arm level",
                     start_rel_ffc_ms=0.0,
                     end_rel_ffc_ms=round(early_ms, 1),
                     duration_ms=round(early_ms, 1),
                     uncertainty_ms=round(math.hypot(s_ffc_ms, s_uah_ms), 1),
-                    reference_range_ms=(45.0, 75.0),
+                    reference_range_ms=None,
                 )
             )
             waterfall.append(
                 TempoPhaseSegment(
                     id="whip_uah_br",
-                    label_plain="Arm level → ball release",
+                    label_plain="Arm level to ball release",
                     start_rel_ffc_ms=round(early_ms, 1),
                     end_rel_ffc_ms=round(brake_ms, 1),
                     duration_ms=round(uah_br_ms, 1),
                     uncertainty_ms=round(sig_whip_ms, 1),
-                    reference_range_ms=(32.0, 56.0),
+                    reference_range_ms=None,
                 )
             )
         else:
             waterfall.append(
                 TempoPhaseSegment(
                     id="braking_ffc_br",
-                    label_plain="Front-foot plant → ball release",
+                    label_plain="Front-foot landing to ball release",
                     start_rel_ffc_ms=0.0,
                     end_rel_ffc_ms=round(brake_ms, 1),
                     duration_ms=round(brake_ms, 1),
@@ -1445,7 +1596,7 @@ def extract_and_quantify_v5_biomechanics(
             waterfall.append(
                 TempoPhaseSegment(
                     id="follow_through",
-                    label_plain="Ball release → follow-through",
+                    label_plain="Ball release to follow-through",
                     start_rel_ffc_ms=round(brake_ms, 1),
                     end_rel_ffc_ms=round(brake_ms + ft_ms, 1),
                     duration_ms=round(ft_ms, 1),
@@ -1456,11 +1607,11 @@ def extract_and_quantify_v5_biomechanics(
 
     if not me_t_stride.suppressed and me_t_stride.value is not None and me_t_brake.value is not None and me_t_ratio.value is not None:
         tempo_sum = (
-            f"Delivery stride takes {int(round(me_t_stride.value))} ms followed by a {int(round(me_t_brake.value))} ms "
-            f"release snap ({me_t_ratio.value:.2f}:1 gather-to-snap tempo)."
+            f"Back-foot to front-foot landing took {int(round(me_t_stride.value))} ms, then {int(round(me_t_brake.value))} ms "
+            f"from front-foot landing to release (ratio {me_t_ratio.value:.2f})."
         )
     else:
-        tempo_sum = "Phase timing was withheld because this clip contains edited/repeated frames or no complete release."
+        tempo_sum = "Phase timing was withheld because this clip has edited, repeated or irregular frames, or no complete release."
 
     tempo_obj = TempoRhythmAnalysis(
         summary_plain=tempo_sum,
@@ -1477,7 +1628,7 @@ def extract_and_quantify_v5_biomechanics(
         "pelvis_omega_dps": pelvis_omega_dps,
         "thorax_omega_dps": thorax_omega_dps,
         "arm_omega_dps": arm_omega_dps,
-        "wrist_whip_dps": wrist_whip_dps,
+        "wrist_whip_dps": hand_omega_dps,
         "com_vx_mps": com_vx,
     }
 

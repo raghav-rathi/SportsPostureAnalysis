@@ -227,7 +227,9 @@ def test_synthetic_240fps_non_teleporting_kinematics_both_arms(arm):
     kin = extract_fast_bowling_kinematics(j_world, events, fps=240.0, bowling_arm=arm)
     assert abs(kin.scalars["front_knee_br_deg"] - gt["front_knee_br_deg"]) < 3.0
     assert abs(kin.scalars["trunk_flexion_delta_deg"] - gt["trunk_flexion_delta_deg"]) < 3.5
-    assert abs(kin.scalars["thorax_lat_flex_br_deg"] - gt["thorax_lat_flex_br_deg"]) < 3.0
+    # v6 (N16/B13): the side bend is now relative to the pelvis (hip line), so the truth is the generator's own
+    # spine-vs-hip-axis angle, not its pitch-frame lateral inclination parameter.
+    assert abs(kin.scalars["thorax_lat_flex_br_deg"] - gt["trunk_side_bend_rel_pelvis_br_deg"]) < 3.0
     assert abs(kin.scalars["shoulder_counter_rotation_deg"] - gt["shoulder_counter_rotation_deg"]) < 4.5
     assert kin.action_class != BowlerActionClass.MIXED
 
@@ -288,36 +290,50 @@ def test_b5_b17_b8_translation_gating_branch_order_and_interval_aware_cues():
     assert m["follow_through_drift_deg"].suppressed is True
     assert m["icc_elbow_legality_verdict"].observability == ObservabilityGrade.REFUSED
 
-    # EXP-007 B17: High-view metric with sigma at ~88% of suppress threshold MUST be graded LOW (not MODERATE)!
+    # N24 (replaces B17): grades follow sigma. A knee interval whose total sigma (clip sigma 10.2 deg combined with
+    # the 7.87 deg literature floor) exceeds the 10 deg angle-family limit cannot be graded HIGH, even side-on.
     cal_side = calibrate_from_mcc_landmarks(lm_s, 1280, 720, K=K_s, is_panning_camera=False)
-    kin_full = extract_fast_bowling_kinematics(j_world, events, fps=120.0, joint_uncertainties_m=np.full((len(j_world), 24), 0.115))
-    m_hi = quantify_and_gate_metrics(kin_full, _dummy_audit(fps=120.0), cal_side, events=events, empirical_sigmas={"front_knee_br_deg": 10.2})
+    kin_full = extract_fast_bowling_kinematics(j_world, events, fps=120.0, joint_uncertainties_m=np.full((len(j_world), 24), 0.05))
+    m_hi = quantify_and_gate_metrics(
+        kin_full, _dummy_audit(fps=120.0), cal_side, events=events, model_repeatability_sigmas={"front_knee_br_deg": 10.2}
+    )
     assert m_hi["front_knee_br_deg"].suppressed is False
-    assert m_hi["front_knee_br_deg"].observability == ObservabilityGrade.LOW
+    assert m_hi["front_knee_br_deg"].sigma_total >= 12.8
+    assert m_hi["front_knee_br_deg"].observability == ObservabilityGrade.MODERATE
 
-    # EXP-007 B8: Interval-aware cues NEVER fire when interval straddles threshold!
+    # Spec 11.5: every status comes from the verdict function; a straddling interval gives "uncertain", never a limiter.
+    # Reference: elite male knee at release 167.3 +/- 18.8 deg (Felton 2018/2019), band 148.5 to 186.1.
     m_straddle = dict(m_hi)
     m_straddle["front_knee_br_deg"] = m_hi["front_knee_br_deg"].model_copy(
         update={"value": 146.0, "ci_low": 136.0, "ci_high": 156.0, "observability": ObservabilityGrade.HIGH, "suppressed": False}
     )
     fs_str = build_fact_sheet("StraddleTest", BowlingArm.RIGHT, kin_full.action_class, "synthetic", _dummy_audit(120.0), cal_side, events, m_straddle)
-    assert not any("Front-Knee Flexion" in c.title for c in fs_str.limiters)
-    assert any("Front-Knee Yielding" in c.title for c in fs_str.inconclusive_observations)
+    assert fs_str.metrics["front_knee_br_deg"].verdict.status == "uncertain"
+    assert not any("front_knee_br_deg" in c.evidence_metrics for c in fs_str.limiters)
+    assert any("front_knee_br_deg" in c.evidence_metrics for c in fs_str.inconclusive_observations)
     # Retired unvalidated 0-100 composites
     assert fs_str.kinetic_efficiency.score is None
     assert fs_str.lumbar_load_screening.score is None
 
-    # When interval strictly clears (< 150), limiter DOES fire!
+    # When the whole interval sits below the band, the verdict is "watch" and a drill is suggested.
     m_clear = dict(m_hi)
     m_clear["front_knee_br_deg"] = m_hi["front_knee_br_deg"].model_copy(
-        update={"value": 136.0, "ci_low": 127.0, "ci_high": 145.0, "observability": ObservabilityGrade.HIGH, "suppressed": False}
+        update={"value": 140.0, "ci_low": 132.0, "ci_high": 146.0, "observability": ObservabilityGrade.HIGH, "suppressed": False}
     )
-    fs_clr = build_fact_sheet(
-        "ClearTest", BowlingArm.RIGHT, kin_full.action_class, "synthetic", _dummy_audit(120.0), cal_side, events, m_clear,
+    fs_clr = build_fact_sheet("ClearTest", BowlingArm.RIGHT, kin_full.action_class, "synthetic", _dummy_audit(120.0), cal_side, events, m_clear)
+    assert fs_clr.metrics["front_knee_br_deg"].verdict.status == "watch"
+    assert any("front_knee_br_deg" in c.evidence_metrics for c in fs_clr.limiters)
+    assert any(d.target_limiter_metric == "front_knee_br_deg" for d in fs_clr.corrective_drills)
+
+    # Juniors are never judged against adult elite bands; workload numbers are ECB 2025 for 16 and 17.
+    fs_jr = build_fact_sheet(
+        "JuniorTest", BowlingArm.RIGHT, kin_full.action_class, "synthetic", _dummy_audit(120.0), cal_side, events, m_clear,
         workload=WorkloadContext(age_years=16, bowls_per_week=210),
     )
-    assert any("Front-Knee Flexion" in c.title for c in fs_clr.limiters)
-    assert fs_clr.workload_guidance is not None and "U17" in fs_clr.workload_guidance.age_band
+    assert fs_jr.metrics["front_knee_br_deg"].verdict.status == "no_reference"
+    wg = fs_jr.workload_guidance
+    assert wg is not None and wg.age_band == "16 and 17"
+    assert (wg.max_overs_per_spell, wg.max_overs_per_day, wg.weekly_target_overs, wg.weekly_max_overs) == (6, 15, (22, 26), 32)
 
 
 def test_b2_timebase_and_b14_pan_tilt_zoom_detection(tmp_path):
@@ -503,7 +519,10 @@ def test_cached_real_clip_regression_fixtures(clip_name: str):
     elif clip_name == "steyn":
         assert abs(ev.br.frame_float - float(meta["expected_br_frame"])) <= 1.0
         assert fs.metrics["thorax_lat_flex_br_deg"].suppressed is False
-        assert 26.0 <= fs.metrics["thorax_lat_flex_br_deg"].value <= 35.0
+        # v6 (N16/B13): pelvis-relative side bend (19.1 deg) instead of the pitch-frame inclination (30.3 deg);
+        # the difference comes from this bowler's pelvis orientation at release (hip-line tilt and turn), which the
+        # joint-style angle removes.
+        assert 15.0 <= fs.metrics["thorax_lat_flex_br_deg"].value <= 23.0
         assert fs.metrics["follow_through_drift_deg"].suppressed is True
         assert fs.metrics["runup_speed_mps"].suppressed is True
     elif clip_name == "indoor":

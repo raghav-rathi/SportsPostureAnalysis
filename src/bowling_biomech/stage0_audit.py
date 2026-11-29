@@ -1,8 +1,14 @@
 """Stage 0: Untrusted-Video Timebase Integrity, ROI Sharpness, & 4-DOF Camera Motion Audit.
 
-Fixes EXP-007 B2 (repeated-frame pulldown, slow-mo retiming, freeze frames, scene cuts, inverted caption blur)
-and B14 (short-baseline 4-DOF similarity RANSAC detecting horizontal pan, vertical tilt, AND focal zoom
-without Farneback aliasing on long clips).
+Fixes EXP-007 B2 (repeated-frame pulldown, slow-mo retiming, freeze frames, scene cuts, inverted caption blur),
+B14 (short-baseline 4-DOF similarity RANSAC detecting horizontal pan, vertical tilt, AND focal zoom) and the
+v6 timebase items (N23):
+  - Per-frame presentation timestamps (PTS) are read with ffprobe when available, so durations and speeds use
+    real frame times instead of `index / fps`.
+  - Variable frame rate (common on phones) is detected from the spread of frame intervals. Mild VFR keeps the
+    per-frame times and adds a warning; strong VFR (interval CV above 10%) marks the timebase unreliable.
+  - Display rotation metadata (90/270 deg) is honoured: OpenCV decodes frames already rotated, so the audit
+    reports the displayed width and height.
 """
 
 from __future__ import annotations
@@ -10,29 +16,91 @@ from __future__ import annotations
 import json
 import math
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
 
-from .constants import NOMINAL_FAST_ARM_DPS, NOMINAL_FAST_BALL_MPS
+from .constants import JOINT_IDX, NOMINAL_FAST_ARM_DPS, NOMINAL_FAST_BALL_MPS
 from .schemas import VideoAudit
 
+# Frame-interval coefficient of variation above which a clip counts as variable frame rate. Constant-rate
+# containers repeat one tick count per frame, so their CV is ~0 (timebase rounding stays below 0.5%).
+VFR_CV_THRESHOLD = 0.02
+# Above this interval CV the per-frame timing is too irregular for velocity and duration metrics.
+VFR_UNRELIABLE_CV = 0.10
 
-def _probe_ffprobe(video_path: str) -> Tuple[int, int, float, int, float]:
-    cmd = [
-        "ffprobe",
-        "-v",
-        "quiet",
-        "-print_format",
-        "json",
-        "-show_streams",
-        "-show_format",
-        video_path,
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode == 0 and proc.stdout.strip():
+# Strict duplicate-frame test (analyze_frame_cadence): a frame is a repeat of its predecessor when their mean
+# absolute difference on a 240 px wide grey crop is below max(DUP_REL_THRESHOLD x typical moving difference,
+# DUP_ABS_THRESHOLD). Calibrated on the RealVideoAudit clips: repeats measured 0.00 to 0.25, the slowest genuine
+# inter-frame motion on real-speed clips stayed above 1.4 with typical moving differences of 3 to 14.
+DUP_REL_THRESHOLD = 0.06
+DUP_ABS_THRESHOLD = 0.12
+# Edited-timebase rule (RealVideoAudit fix 8): repeats on at least 8% of frames, or a run of 4 or more.
+EDITED_DUP_RATIO = 0.08
+EDITED_DUP_RUN = 4
+
+# Capture-rate inference (RealVideoAudit F1, Q17). Device slow-motion rates, plus the common real-time rates.
+SLOW_MOTION_RATES = (60.0, 120.0, 240.0, 480.0, 960.0)
+REAL_TIME_RATES = (25.0, 30.0, 50.0)
+# Mean bowling-arm angular speed over the fastest 90 deg of the delivery swing. Real fast bowlers reach peak arm
+# speeds of 1,500 to 2,500 deg/s (RealVideoAudit section 7, Worthington et al. 2013); the mean over the fastest
+# quarter turn sits a little below the peak. Log-normal prior: centre 1,750 deg/s, log-SD 0.25.
+ARM_SWEEP_DPS_CENTRE = 1750.0
+ARM_SWEEP_LOG_SD = 0.25
+# Back-foot landing to release: Felton et al. 2019 male means 192 + 103 ms; the log-SD allows between-bowler spread
+# and event-detection error.
+BFC_TO_BR_S_CENTRE = 0.295
+BFC_TO_BR_LOG_SD = 0.25
+# Relative 1-sigma error of an estimated capture rate (RealVideoAudit: about +-25% at 95%).
+ESTIMATED_FPS_REL_SIGMA = 0.25 / 1.96
+# A typed or confirmed rate is not verified against the file: device rates are exact but people mistype or pick
+# the playback rate, so time metrics keep a small extra term and are never graded high.
+CONFIRMED_FPS_REL_SIGMA = 0.02
+
+
+@dataclass
+class StreamProbe:
+    width: int
+    height: int
+    fps: float
+    num_frames: int
+    duration_s: float
+    rotation_deg: int = 0
+
+
+def _rotation_from_stream(vs: Dict) -> int:
+    rot = 0.0
+    tags = vs.get("tags") or {}
+    if "rotate" in tags:
+        try:
+            rot = float(tags["rotate"])
+        except (TypeError, ValueError):
+            rot = 0.0
+    for sd in vs.get("side_data_list") or []:
+        if "rotation" in sd:
+            try:
+                rot = float(sd["rotation"])
+            except (TypeError, ValueError):
+                pass
+    return int(round(rot / 90.0) * 90) % 360
+
+
+def probe_stream(video_path: str | Path) -> StreamProbe:
+    """Read size, frame rate, frame count, duration and display rotation (ffprobe, then OpenCV fallback).
+
+    Width and height are the displayed size: they are swapped when the rotation is 90 or 270 deg, matching
+    the already-rotated frames that OpenCV decodes.
+    """
+    path_str = str(video_path)
+    cmd = ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_streams", "-show_format", path_str]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        proc = None
+    if proc is not None and proc.returncode == 0 and proc.stdout.strip():
         data = json.loads(proc.stdout)
         vstreams = [s for s in data.get("streams", []) if s.get("codec_type") == "video"]
         if vstreams:
@@ -44,19 +112,81 @@ def _probe_ffprobe(video_path: str) -> Tuple[int, int, float, int, float]:
             fps = float(num) / max(float(den), 1.0)
             dur = float(vs.get("duration") or data.get("format", {}).get("duration") or 0.0)
             nb = int(vs.get("nb_frames") or round(dur * fps))
+            rot = _rotation_from_stream(vs)
+            if rot in (90, 270):
+                w, h = h, w
             if w > 0 and h > 0 and fps > 0:
-                return w, h, fps, nb, dur
+                return StreamProbe(w, h, fps, nb, dur, rot)
 
-    cap = cv2.VideoCapture(video_path)
+    cap = cv2.VideoCapture(path_str)
     if not cap.isOpened():
         raise FileNotFoundError(f"Could not open video file: {video_path}")
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
     nb = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    rot = int(round(float(cap.get(cv2.CAP_PROP_ORIENTATION_META) or 0.0) / 90.0) * 90) % 360
     cap.release()
-    dur = nb / max(fps, 1.0)
-    return w, h, fps, nb, dur
+    return StreamProbe(w, h, fps, nb, nb / max(fps, 1.0), rot)
+
+
+def probe_frame_timestamps(video_path: str | Path) -> Optional[np.ndarray]:
+    """Presentation time (s) of every video frame in display order, or None when ffprobe cannot supply them.
+
+    Packets arrive in decode order (B-frames reorder them), so the times are sorted to give display order,
+    which is the order OpenCV returns frames in.
+    """
+    cmd = [
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(video_path),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    vals: List[float] = []
+    for line in proc.stdout.splitlines():
+        tok = line.strip().split(",")[0]
+        if not tok or tok == "N/A":
+            continue
+        try:
+            vals.append(float(tok))
+        except ValueError:
+            continue
+    if len(vals) < 2:
+        return None
+    return np.sort(np.asarray(vals, dtype=np.float64))
+
+
+def frame_interval_stats(times_s: Sequence[float]) -> Tuple[float, float, bool]:
+    """Return `(mean_rate_fps, interval_cv, is_vfr)` for a run of consecutive frame times.
+
+    VFR is flagged when the coefficient of variation of the intervals exceeds VFR_CV_THRESHOLD or when more
+    than 2% of intervals differ from the median by over 25% (dropped or doubled frames).
+    """
+    t = np.asarray(times_s, dtype=np.float64)
+    if t.size < 3:
+        return 0.0, 0.0, False
+    d = np.diff(t)
+    d = d[d > 0.0]
+    if d.size < 2:
+        return 0.0, 0.0, False
+    mean_d = float(np.mean(d))
+    cv = float(np.std(d) / max(mean_d, 1e-9))
+    med = float(np.median(d))
+    irregular = float(np.mean(np.abs(d - med) > 0.25 * med))
+    rate = (t.size - 1) / max(float(t[-1] - t[0]), 1e-9)
+    return rate, cv, bool(cv > VFR_CV_THRESHOLD or irregular > 0.02)
+
+
+def processed_frame_times(audit: VideoAudit) -> np.ndarray:
+    """Time (s) of each processed frame: PTS when the audit carries them, otherwise index / fps."""
+    n = int(audit.num_frames)
+    if audit.frame_times_s and len(audit.frame_times_s) == n:
+        return np.asarray(audit.frame_times_s, dtype=np.float64)
+    return np.arange(n, dtype=np.float64) / max(float(audit.fps), 1e-6)
 
 
 def _fps_grade(fps: float) -> str:
@@ -139,6 +269,9 @@ def analyze_frame_cadence(
             "held_mask": np.zeros(max(1, n_read), dtype=bool),
             "held_frame_ratio": 0.0,
             "longest_held_run_frames": 0,
+            "dup_mask": np.zeros(max(1, n_read), dtype=bool),
+            "dup_frame_ratio": 0.0,
+            "longest_dup_run_frames": 0,
             "regular_repeat_cadence": None,
             "scene_cut_indices": [],
             "median_laplacian_var": float(np.median(lap_vars)) if lap_vars else 0.0,
@@ -154,12 +287,7 @@ def analyze_frame_cadence(
 
     held_idx = np.flatnonzero(held_pairs)
     gaps = np.diff(held_idx)
-    run = 0
-    max_run = 0
-    for is_h in held_pairs:
-        run = run + 1 if is_h else 0
-        if run > max_run:
-            max_run = run
+    max_run = _longest_true_run(held_pairs)
 
     cadence: Optional[int] = None
     if gaps.size >= 4:
@@ -168,25 +296,51 @@ def analyze_frame_cadence(
         if top_gap >= 2 and (float(counts.max()) / float(gaps.size)) >= 0.70:
             cadence = top_gap
 
+    # Strict repeats (RealVideoAudit F4/F9): a duplicated frame differs from its predecessor by compression noise
+    # only (measured 0.0 to 0.25 grey levels on 240 px crops), while the slowest genuine motion between unique
+    # frames stays above about 6% of the typical moving difference. The motion scale comes from pairs that clearly
+    # move, so clips with mostly repeated frames (74% on one audit clip) still get a sensible scale.
+    clear_moving = diffs_arr[diffs_arr > 0.5]
+    if clear_moving.size >= max(3, int(0.15 * diffs_arr.size)):
+        dup_ref = float(np.median(clear_moving))
+    else:
+        dup_ref = float(np.percentile(diffs_arr, 90))
+    dup_thresh = max(DUP_REL_THRESHOLD * dup_ref, DUP_ABS_THRESHOLD)
+    dup_pairs = diffs_arr < dup_thresh
+
     # Hard scene cuts / graphic jump-cuts (e.g., creator inserting an AI graphic freeze frame)
     moving_diffs = diffs_arr[~held_pairs]
     med_mov = float(np.median(moving_diffs)) if moving_diffs.size else 10.0
     cut_thresh = max(4.2 * med_mov, 28.0)
     scene_cuts = [int(i + 1) for i in np.flatnonzero(diffs_arr > cut_thresh)]
 
-    # Per-frame held mask aligned to frame 0..n_read-1 (frame i is a repeat of i-1)
+    # Per-frame masks aligned to frame 0..n_read-1 (frame i is a repeat of i-1)
     held_frame_mask = np.zeros(n_read, dtype=bool)
     held_frame_mask[1:] = held_pairs
+    dup_frame_mask = np.zeros(n_read, dtype=bool)
+    dup_frame_mask[1:] = dup_pairs
 
     return {
         "raw_num_frames": n_read,
         "held_mask": held_frame_mask,
         "held_frame_ratio": round(float(np.mean(held_pairs)), 3),
         "longest_held_run_frames": int(max_run),
+        "dup_mask": dup_frame_mask,
+        "dup_frame_ratio": round(float(np.mean(dup_pairs)), 3),
+        "longest_dup_run_frames": int(_longest_true_run(dup_pairs)),
         "regular_repeat_cadence": cadence,
         "scene_cut_indices": scene_cuts,
         "median_laplacian_var": float(np.median(lap_vars)) if lap_vars else 0.0,
     }
+
+
+def _longest_true_run(mask: Sequence[bool]) -> int:
+    run = 0
+    best = 0
+    for v in mask:
+        run = run + 1 if v else 0
+        best = max(best, run)
+    return best
 
 
 def measure_bowler_roi_blur(
@@ -251,6 +405,39 @@ def measure_bowler_roi_blur(
     return round(med_lap, 2), grade
 
 
+def read_capture_fps_tag(video_path: str | Path) -> Optional[float]:
+    """Capture rate from slow-motion metadata tags (QuickTime and Android), or None.
+
+    Phones that record slow motion and export a normal-speed file keep the capture rate in a tag:
+    `com.apple.quicktime.video-framerate` / `capture_fps` (QuickTime) or `com.android.capture.fps` (Android),
+    at format or stream level. Re-encodes by YouTube, WhatsApp or Instagram usually drop it.
+    """
+    cmd = ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_streams", "-show_format", str(video_path)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=20)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    tag_sets = [(data.get("format") or {}).get("tags") or {}]
+    tag_sets += [(s.get("tags") or {}) for s in data.get("streams", []) if s.get("codec_type") == "video"]
+    for tags in tag_sets:
+        for key, val in tags.items():
+            k = str(key).lower()
+            if any(s in k for s in ("capture.fps", "capture_fps", "capturefps", "video-framerate", "capture.framerate")):
+                try:
+                    fps = float(str(val).strip().split()[0])
+                except (ValueError, IndexError):
+                    continue
+                if 1.0 < fps <= 1000.0:
+                    return fps
+    return None
+
+
 def audit_video(
     video_path: str | Path,
     sample_count: int = 24,
@@ -258,10 +445,32 @@ def audit_video(
     end_frame: Optional[int] = None,
     capture_fps_override: Optional[float] = None,
     dedup_regular_pulldown: bool = True,
+    fps_status: Optional[str] = None,
 ) -> VideoAudit:
-    """Audit resolution, timebase/pulldown integrity, freeze frames, cuts, and central-ROI sharpness."""
+    """Audit resolution, rotation, timebase/pulldown integrity, PTS/VFR, freeze frames, cuts, and sharpness.
+
+    Capture rate (RealVideoAudit F1): `capture_fps_override` is the rate the clip was filmed at. Without it, a
+    QuickTime or Android capture-rate tag above 1.5x the container rate is used (`fps_status="metadata"`). A caller
+    override is `confirmed` unless the caller says it came from metadata. Content-based inference runs after pose
+    (`infer_capture_fps`) and may set `estimated`.
+
+    Repeated frames (F4, F9): exact repeats are dropped whatever their cadence, and `source_frame_indices` keeps the
+    file frame of every processed frame. The time base is flagged edited (unreliable) when repeats cover at least
+    8% of frames or one run reaches 4 frames; a capture-rate override never clears that flag.
+    """
     path_str = str(video_path)
-    w, h, container_fps, total_nb, _ = _probe_ffprobe(path_str)
+    probe = probe_stream(path_str)
+    w, h, container_fps, total_nb = probe.width, probe.height, probe.fps, probe.num_frames
+
+    status_fps = "container"
+    if capture_fps_override is not None and capture_fps_override > 0:
+        status_fps = fps_status if fps_status in ("metadata", "confirmed", "estimated") else "confirmed"
+    else:
+        capture_fps_override = None
+        tag_fps = read_capture_fps_tag(path_str)
+        if tag_fps is not None and tag_fps > 1.5 * container_fps:
+            capture_fps_override = tag_fps
+            status_fps = "metadata"
 
     sf = max(0, int(start_frame))
     ef = min(total_nb, int(end_frame)) if end_frame is not None else total_nb
@@ -273,6 +482,9 @@ def audit_video(
     held_mask: np.ndarray = cad["held_mask"]
     held_ratio = float(cad["held_frame_ratio"])
     longest_run = int(cad["longest_held_run_frames"])
+    dup_mask: np.ndarray = cad["dup_mask"]
+    dup_ratio = float(cad["dup_frame_ratio"])
+    dup_run = int(cad["longest_dup_run_frames"])
     cadence: Optional[int] = cad["regular_repeat_cadence"]
     scene_cuts: List[int] = cad["scene_cut_indices"]
     med_lap = float(cad["median_laplacian_var"])
@@ -281,18 +493,10 @@ def audit_video(
     warnings: List[str] = []
     timebase_unreliable = False
     timebase_status = "verified_native"
+    edited = dup_ratio >= EDITED_DUP_RATIO or dup_run >= EDITED_DUP_RUN
 
     # Classify timebase integrity and deduplicate regular pulldown frames cleanly (EXP-007 B2)
-    if longest_run >= 4 or held_ratio >= 0.35:
-        timebase_status = "edited_or_frozen"
-        timebase_unreliable = True
-        source_indices = raw_indices
-        eff_fps = float(capture_fps_override) if (capture_fps_override and capture_fps_override > 0) else container_fps
-        warnings.append(
-            f"Unreliable/edited timebase: {held_ratio:.0%} repeated frames (longest held run={longest_run} frames); "
-            "clip contains slow-motion retiming or freeze frames. Time-dependent velocities/durations are gated."
-        )
-    elif cadence is not None and cadence >= 2 and held_ratio >= 0.08:
+    if cadence is not None and cadence >= 2 and held_ratio >= 0.08 and dup_run < EDITED_DUP_RUN:
         # Regular pulldown cadence (e.g., 25 fps in 29.97 -> repeat every 6th; 24 in 30 -> repeat every 5th)
         if dedup_regular_pulldown:
             source_indices = [sf + i for i in range(raw_nb) if not bool(held_mask[i])]
@@ -301,7 +505,7 @@ def audit_video(
         else:
             source_indices = raw_indices
         unique_factor = len(source_indices) / max(raw_nb, 1)
-        if capture_fps_override is not None and capture_fps_override > 0:
+        if capture_fps_override is not None:
             # Caller supplied a slow-mo capture rate on a clip that ALSO contains regular repeats (e.g., SloPro 1-in-5)
             eff_fps = float(capture_fps_override) * unique_factor
             timebase_status = "retimed_unverified_override"
@@ -319,24 +523,87 @@ def audit_video(
                 f"dropped {raw_nb - len(source_indices)} duplicate frames and adjusted FPS from "
                 f"{container_fps:.2f} to {eff_fps:.2f} unique fps."
             )
+    elif bool(np.any(dup_mask)):
+        # Irregular repeats (app slow motion by duplication, freeze frames, frozen tails): drop every exact repeat.
+        held_ratio, longest_run = dup_ratio, dup_run
+        source_indices = [sf + i for i in range(raw_nb) if not bool(dup_mask[i])]
+        if len(source_indices) < 6:
+            source_indices = raw_indices
+        unique_factor = len(source_indices) / max(raw_nb, 1)
+        n_drop = raw_nb - len(source_indices)
+        if capture_fps_override is not None:
+            # The capture rate is the rate of the filmed (unique) frames.
+            eff_fps = float(capture_fps_override)
+            timebase_status = "retimed_unverified_override"
+        else:
+            eff_fps = container_fps * unique_factor
+            timebase_status = "deduped_repeats"
+        if edited:
+            # Never cleared by an override: the spacing of the remaining frames in real time is unknown.
+            timebase_status = "edited_or_frozen"
+            timebase_unreliable = True
+            warnings.append(
+                f"This file repeats frames ({held_ratio:.0%} repeated, longest run {longest_run} frames): it was "
+                f"edited, slowed by repeating frames, or frozen. Dropped {n_drop} repeated frames; timing and speed "
+                "checks are withheld. Export the original video for full timing."
+            )
+        else:
+            warnings.append(
+                f"Dropped {n_drop} repeated frame(s) ({held_ratio:.0%} of the clip, longest run {longest_run}); "
+                "timing uses the remaining frames."
+            )
     else:
+        held_ratio, longest_run = dup_ratio, dup_run
         source_indices = raw_indices
-        if capture_fps_override is not None and capture_fps_override > 0:
+        if capture_fps_override is not None:
             eff_fps = float(capture_fps_override)
             timebase_status = "retimed_unverified_override"
             warnings.append(
                 f"Using caller-specified true capture FPS={eff_fps:.1f} fps (slow-motion playback override)."
+                if status_fps != "metadata"
+                else f"Using the capture rate stored in the file's metadata ({eff_fps:.1f} fps)."
             )
         else:
             eff_fps = container_fps
-            if held_ratio >= 0.12 or longest_run >= 2:
-                timebase_status = "edited_or_frozen"
-                timebase_unreliable = True
-                warnings.append(
-                    f"Irregular repeated frames detected ({held_ratio:.0%}, max run={longest_run}); "
-                    "time-dependent velocities may be biased."
-                )
 
+    # Per-frame presentation times and variable-frame-rate detection (N23)
+    timestamps_source = "container_fps"
+    frame_times: List[float] = []
+    is_vfr = False
+    interval_cv: Optional[float] = None
+    pts_all = probe_frame_timestamps(path_str)
+    if pts_all is not None and raw_nb >= 3 and len(pts_all) >= sf + raw_nb:
+        raw_t = pts_all[sf : sf + raw_nb]
+        pts_rate, cv_val, is_vfr = frame_interval_stats(raw_t)
+        interval_cv = round(cv_val, 4)
+        deduped = len(source_indices) != raw_nb
+        if (not deduped) and timebase_status != "edited_or_frozen" and pts_rate > 0.0:
+            # PTS are playback times; a declared slow-motion capture rate rescales them to capture time.
+            scale = (pts_rate / float(capture_fps_override)) if (capture_fps_override and capture_fps_override > 0) else 1.0
+            src_t = pts_all[np.asarray(source_indices, dtype=np.int64)]
+            frame_times = [round(float(v), 6) for v in (src_t - src_t[0]) * scale]
+            timestamps_source = "pts"
+            if is_vfr and not (capture_fps_override and capture_fps_override > 0):
+                eff_fps = pts_rate
+        if is_vfr:
+            if cv_val > VFR_UNRELIABLE_CV:
+                timebase_unreliable = True
+                if timebase_status == "verified_native":
+                    timebase_status = "variable_frame_rate"
+                warnings.append(
+                    f"Strongly variable frame rate (frame interval varies by {cv_val:.0%}); speeds and phase "
+                    "durations are withheld because frame timing is too irregular."
+                )
+            else:
+                warnings.append(
+                    f"Variable frame rate detected (frame interval varies by {cv_val:.1%}); durations and speeds "
+                    "use each frame's own timestamp."
+                    if timestamps_source == "pts"
+                    else f"Variable frame rate detected (frame interval varies by {cv_val:.1%}) but frame "
+                    "timestamps could not be applied to this clip; durations and speeds assume an even rate."
+                )
+    if probe.rotation_deg:
+        warnings.append(f"Video carries {probe.rotation_deg} deg display rotation; frames are analysed upright.")
     if scene_cuts:
         warnings.append(
             f"Detected {len(scene_cuts)} abrupt scene/graphic cut(s) at relative frame(s) {scene_cuts[:5]}; "
@@ -344,7 +611,10 @@ def audit_video(
         )
 
     proc_nb = len(source_indices)
-    slice_dur = proc_nb / max(eff_fps, 1.0)
+    if frame_times:
+        slice_dur = frame_times[-1] + 1.0 / max(eff_fps, 1.0)
+    else:
+        slice_dur = proc_nb / max(eff_fps, 1.0)
 
     if med_lap >= 140.0:
         blur_grade = "crisp"
@@ -392,7 +662,247 @@ def audit_video(
         scene_cut_indices=scene_cuts,
         source_frame_indices=source_indices,
         warnings=warnings,
+        timestamps_source=timestamps_source,
+        is_vfr=is_vfr,
+        frame_interval_cv=interval_cv,
+        frame_times_s=frame_times,
+        rotation_deg=probe.rotation_deg,
+        fps_status=status_fps,  # type: ignore[arg-type]
     )
+
+
+def retime_audit(audit: VideoAudit, capture_fps: float, fps_status: str, note: Optional[str] = None) -> VideoAudit:
+    """Copy of `audit` analysed at `capture_fps` (the rate of the processed, unique frames).
+
+    Frame times scale with the rate. The time-base status and the unreliable flag are kept as they are: a capture
+    rate never clears an edited time base (repeated frames) or a variable-frame-rate flag. `fps_status` records
+    where the rate came from.
+    """
+    new_fps = float(capture_fps)
+    old_fps = max(float(audit.fps), 1e-6)
+    times = [round(float(t) * old_fps / new_fps, 6) for t in audit.frame_times_s] if audit.frame_times_s else []
+    unreliable = bool(audit.timebase_unreliable)
+    status = audit.timebase_status
+    warnings = list(audit.warnings)
+    if note:
+        warnings.append(note)
+    dur = (times[-1] + 1.0 / new_fps) if times else audit.num_frames / new_fps
+    return audit.model_copy(
+        update={
+            "fps": round(new_fps, 3),
+            "duration_s": round(dur, 3),
+            "frame_times_s": times,
+            "fps_grade": _fps_grade(new_fps),
+            "est_arm_deg_per_frame": round(NOMINAL_FAST_ARM_DPS / new_fps, 2),
+            "est_ball_m_per_frame": round(NOMINAL_FAST_BALL_MPS / new_fps, 3),
+            "timebase_status": status,
+            "timebase_unreliable": unreliable,
+            "fps_status": fps_status,
+            "warnings": warnings,
+        }
+    )
+
+
+def refine_timebase_on_bowler_roi(
+    audit: VideoAudit, video_path: str | Path, bowler_boxes_xyxy: Optional[np.ndarray]
+) -> VideoAudit:
+    """Re-measure repeated frames on the bowler's region and clear an edited flag the bowler does not show.
+
+    The edited rule (repeats on 8% or more of frames, or a run of 4 or more) is applied to the region the bowler
+    occupies, so a frozen scoreboard or a still background does not mark a clip edited. This only ever clears
+    the flag; it never sets it.
+    """
+    if audit.timebase_status != "edited_or_frozen" or bowler_boxes_xyxy is None or not audit.source_frame_indices:
+        return audit
+    boxes = np.asarray(bowler_boxes_xyxy, dtype=np.float64)
+    ok = np.all(np.isfinite(boxes), axis=1) if boxes.ndim == 2 else np.zeros(0, dtype=bool)
+    if boxes.ndim != 2 or int(ok.sum()) < 3:
+        return audit
+    b = boxes[ok]
+    x0, y0 = float(np.min(b[:, 0])), float(np.min(b[:, 1]))
+    x1, y1 = float(np.max(b[:, 2])), float(np.max(b[:, 3]))
+    pad_x, pad_y = 0.1 * (x1 - x0), 0.1 * (y1 - y0)
+    roi = (int(max(0.0, x0 - pad_x)), int(max(0.0, y0 - pad_y)), int(x1 + pad_x), int(y1 + pad_y))
+    if roi[2] - roi[0] < 24 or roi[3] - roi[1] < 40:
+        return audit
+    src = audit.source_frame_indices
+    try:
+        cad = analyze_frame_cadence(video_path, start_frame=int(src[0]), end_frame=int(src[-1]) + 1, roi_box_xyxy=roi)
+    except FileNotFoundError:
+        return audit
+    ratio, run = float(cad["dup_frame_ratio"]), int(cad["longest_dup_run_frames"])
+    if ratio >= EDITED_DUP_RATIO or run >= EDITED_DUP_RUN:
+        return audit
+    unreliable = bool(audit.is_vfr and (audit.frame_interval_cv or 0.0) > VFR_UNRELIABLE_CV)
+    return audit.model_copy(
+        update={
+            "timebase_status": "variable_frame_rate" if unreliable else "deduped_repeats",
+            "timebase_unreliable": unreliable,
+            "held_frame_ratio": round(ratio, 3),
+            "longest_held_run_frames": run,
+            "warnings": [w for w in audit.warnings if not w.startswith("This file repeats frames")]
+            + [
+                f"Repeated frames on the bowler: {ratio:.0%}, longest run {run}; the repeats elsewhere in the frame "
+                "do not affect timing."
+            ],
+        }
+    )
+
+
+def _lowpass_frames(x: np.ndarray, rate_hz: float, cutoff_hz: float) -> np.ndarray:
+    """Zero-lag 2nd-order Butterworth (dual pass) along axis 0, after filling non-finite samples linearly."""
+    from scipy.signal import butter, filtfilt
+
+    n = x.shape[0]
+    flat = np.asarray(x, dtype=np.float64).reshape(n, -1).copy()
+    idx = np.arange(n)
+    for c in range(flat.shape[1]):
+        col = flat[:, c]
+        fin = np.isfinite(col)
+        if fin.sum() >= 2 and not fin.all():
+            flat[:, c] = np.interp(idx, idx[fin], col[fin])
+    wn = cutoff_hz / (0.5 * max(rate_hz, 1e-6))
+    if n < 10 or wn >= 0.95 or not np.all(np.isfinite(flat)):
+        return flat.reshape(x.shape)
+    b, a = butter(2, max(wn, 1e-3), btype="low")
+    out = filtfilt(b, a, flat, axis=0, padlen=min(9, n - 1))
+    return out.reshape(x.shape)
+
+
+# Arm-direction low-pass used by the capture-rate inference: the delivery swing has no content above about 14 Hz,
+# so smoothing at the candidate rate removes per-frame keypoint noise in slow motion and leaves real-speed swings
+# (where 14 Hz is close to the Nyquist rate) untouched.
+ARM_SMOOTH_HZ = 14.0
+
+
+def fastest_quarter_turn_frames(joints3d: np.ndarray, max_k: int = 64, smooth_fps: Optional[float] = None) -> Optional[float]:
+    """Fewest frames (sub-frame, linear in angle) either arm needs to turn its shoulder-to-wrist line by 90 deg.
+
+    Works in any rigid frame (camera or world), so it needs no calibration. The chord angle between the arm
+    direction at t and t+k is used rather than a summed path, so per-frame jitter does not add up. `smooth_fps`
+    low-passes the joints at ARM_SMOOTH_HZ assuming that frame rate. A start is rejected when a single step jumps
+    by more than 120 deg, when the chord angle falls back by more than 15 deg or snaps back after the crossing,
+    or when the arm is not also turning fast just before and just after (left/right swaps, keypoint jumps).
+    """
+    j = np.asarray(joints3d, dtype=np.float64)
+    n = j.shape[0]
+    if n < 3:
+        return None
+    if smooth_fps is not None:
+        j = _lowpass_frames(j, smooth_fps, ARM_SMOOTH_HZ)
+    best: Optional[float] = None
+    for sho, wri in (("rsho", "rwri"), ("lsho", "lwri")):
+        v = j[:, JOINT_IDX[wri]] - j[:, JOINT_IDX[sho]]
+        nrm = np.linalg.norm(v, axis=1)
+        good = np.all(np.isfinite(v), axis=1) & (nrm > 0.15)
+        d = np.where(good[:, None], v / np.maximum(nrm, 1e-9)[:, None], np.nan)
+        kmax = min(max_k, n - 1)
+        ang = np.full((kmax + 1, n), np.nan)
+        ang[0] = 0.0
+        for k in range(1, kmax + 1):
+            dots = np.einsum("ij,ij->i", d[: n - k], d[k:])
+            ang[k, : n - k] = np.degrees(np.arccos(np.clip(dots, -1.0, 1.0)))
+        for t in range(n - 1):
+            if not good[t]:
+                continue
+            prev, run_max = 0.0, 0.0
+            for k in range(1, kmax + 1):
+                a = ang[k, t]
+                if not np.isfinite(a):
+                    break
+                if a < run_max - 15.0:
+                    break
+                step = ang[1, t + k - 1] if t + k - 1 < n else np.nan
+                if np.isfinite(step) and step > 120.0:
+                    break
+                if a >= 90.0:
+                    # The arm must keep going: a chord that snaps back within two frames is a glitch, not a sweep.
+                    after = [ang[k + m, t] for m in (1, 2) if k + m <= kmax and np.isfinite(ang[k + m, t])]
+                    if any(x < 75.0 for x in after):
+                        break
+                    frac = (k - 1) + (90.0 - prev) / max(a - prev, 1e-6)
+                    # A real delivery swing is also fast just before and just after its fastest quarter turn; a
+                    # left/right swap or a keypoint jump inside slow motion is not.
+                    kk = int(math.ceil(frac))
+                    pre = ang[kk, t - kk] if t - kk >= 0 else np.nan
+                    post = ang[kk, t + kk] if t + kk < n and kk <= kmax else np.nan
+                    if not (np.isfinite(pre) and np.isfinite(post)) or min(pre, post) < 22.5:
+                        break
+                    if best is None or frac < best:
+                        best = float(frac)
+                    break
+                prev = a
+                run_max = max(run_max, a)
+                if best is not None and k >= best:
+                    break
+    return best
+
+
+def infer_capture_fps(
+    joints3d: np.ndarray,
+    base_fps: float,
+    duration_probe: Optional[Callable[[float], Optional[Tuple[float, bool]]]] = None,
+) -> Dict[str, Any]:
+    """Infer the capture rate from the bowler's motion (RealVideoAudit F1, Q17).
+
+    Two cues, combined as log-likelihoods over candidate rates (the processed rate `base_fps` and the device rates
+    25, 30, 50, 60, 120, 240, 480, 960 above it):
+      1. Arm speed: the mean angular speed over the fastest 90 deg of either arm's swing (joints low-passed at
+         14 Hz assuming the candidate rate), in degrees per processed frame times the candidate rate, against a
+         log-normal prior centred on 1,750 deg/s (log-SD 0.25).
+      2. Tempo: `duration_probe(fps)` returns `(bfc_to_br_s, clamped)` from event detection at that rate, or None
+         when no delivery is found; scored against Felton 2019 (295 ms, log-SD 0.25, doubled when an event hit
+         its search boundary). No delivery at a rate multiplies its likelihood by 0.15.
+    Prior: 0.4 on the processed rate, the rest shared. Returns the proposal with its posterior probability.
+    """
+    base = float(base_fps)
+    cands: List[float] = [base]
+    for r in sorted(set(REAL_TIME_RATES + SLOW_MOTION_RATES)):
+        if r > 1.1 * base and all(abs(r - c) > 0.1 * c for c in cands):
+            cands.append(float(r))
+    log_prior = {c: math.log(0.4 if c == base else 0.6 / max(len(cands) - 1, 1)) for c in cands}
+    rows: List[Dict[str, Any]] = []
+    base_dpf: Optional[float] = None
+    for c in cands:
+        ll = log_prior[c]
+        frames_q = fastest_quarter_turn_frames(joints3d, smooth_fps=c)
+        dpf = (90.0 / frames_q) if frames_q is not None and frames_q > 0 else None
+        if c == base:
+            base_dpf = dpf
+        arm_dps = dpf * c if dpf is not None else None
+        if arm_dps is not None:
+            z = math.log(arm_dps / ARM_SWEEP_DPS_CENTRE) / ARM_SWEEP_LOG_SD
+            ll += -0.5 * z * z
+        dur_ms: Optional[float] = None
+        if duration_probe is not None:
+            res = duration_probe(c)
+            if res is None:
+                ll += math.log(0.15)
+            else:
+                dur_s, clamped = res
+                dur_ms = round(1000.0 * dur_s, 1)
+                sd = BFC_TO_BR_LOG_SD * (2.0 if clamped else 1.0)
+                z = math.log(max(dur_s, 1e-3) / BFC_TO_BR_S_CENTRE) / sd
+                ll += -0.5 * z * z
+        rows.append({"fps": round(c, 3), "log_score": ll, "arm_dps": None if arm_dps is None else round(arm_dps, 0), "bfc_to_br_ms": dur_ms})
+    deg_per_frame = base_dpf
+    mx = max(r["log_score"] for r in rows)
+    tot = sum(math.exp(r["log_score"] - mx) for r in rows)
+    for r in rows:
+        r["probability"] = round(math.exp(r.pop("log_score") - mx) / tot, 3)
+    rows.sort(key=lambda r: -r["probability"])
+    best = rows[0]
+    slow_mass = sum(r["probability"] for r in rows if r["fps"] >= 1.5 * base)
+    return {
+        "proposed_fps": best["fps"],
+        "confidence": best["probability"],
+        "slow_motion_suspected": bool(slow_mass >= 0.5),
+        "slow_motion_probability": round(slow_mass, 3),
+        "base_fps": round(base, 3),
+        "arm_deg_per_frame": None if deg_per_frame is None else round(deg_per_frame, 2),
+        "candidates": rows,
+        "method": "arm quarter-turn speed against 1,750 deg/s plus back-foot-landing-to-release time against Felton 2019",
+    }
 
 
 def detect_camera_motion(

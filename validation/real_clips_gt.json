@@ -1,0 +1,1966 @@
+{
+ "version": 1,
+ "source": "RealVideoAudit (EXP-014): manifest.json + results.json; GT marked by eye on raw-frame strips",
+ "frame_convention": "source frame index in the trimmed clip (trim_s window of the YouTube video, re-encoded with -vsync passthrough)",
+ "tolerance_rule": "event correct if |pipeline - GT| <= tol_frames = max(1 frame, 40 ms of real time) using real_fps_per_container_frame; gt_uncertainty_frames is the auditor's own marking uncertainty",
+ "person_hint_rule": "box_xyxy is the true bowler's 2D joint box at frame_src; a track is the right person when its box overlaps it (IoU >= 0.3) or its pelvis lies inside it on every hint frame",
+ "no_video_data": true,
+ "clips": [
+  {
+   "id": "G1_side_amateur",
+   "url": "https://www.youtube.com/watch?v=kaHTRKZkV8g",
+   "youtube_id": "kaHTRKZkV8g",
+   "title": "Side-on Fast Bowling  | Bowling Action | Slow Motion | Fast Bowling | Net Practice | Cricket Nets |",
+   "trim_s": [
+    0.0,
+    6.5
+   ],
+   "trim_size": [
+    1280,
+    720
+   ],
+   "container_fps": "30/1",
+   "view": "side-on (90 deg), static tripod",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 240,
+   "capture_note": "phone slow-mo; est. 240 fps capture in 30 fps container",
+   "real_fps_per_container_frame": 240,
+   "capfps_override": 240.0,
+   "gt_events": {
+    "bfc": {
+     "frame": 46,
+     "tol_frames": 9.6,
+     "gt_uncertainty_frames": 5
+    },
+    "ffc": {
+     "frame": 97,
+     "tol_frames": 9.6,
+     "gt_uncertainty_frames": 5,
+     "ffc_frame_previous": 86,
+     "ffc_note": "Corrected 2026-11-29 (FFCFix). First heel-to-ground contact measured at full resolution: background difference against the median of frames 0-11 in a fixed box around the landing foot (x 500-660, y 430-515), threshold 40 and 55 (same result), 3x3 opening; contact = first frame whose lowest foreground row reaches its resting row (median over the planted frames 106-115, row 497) within 1 px. The lowest pixel at contact lies under the heel. At the previous label (frame 86, marked by eye on 230 px tiles) the sole is 38 px above its resting row, clearly airborne."
+    },
+    "br": {
+     "frame": 122,
+     "tol_frames": 9.6,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 46,
+      "box_xyxy": [
+       756.7,
+       125.6,
+       866.3,
+       500.4
+      ]
+     },
+     {
+      "frame_src": 86,
+      "box_xyxy": [
+       559.9,
+       215.1,
+       815.0,
+       492.9
+      ]
+     },
+     {
+      "frame_src": 122,
+      "box_xyxy": [
+       529.1,
+       130.8,
+       674.3,
+       491.3
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": true,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": null,
+      "ffc": null,
+      "br": null
+     },
+     "n_reported": 0,
+     "arm": "right"
+    },
+    "fpsfix": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": true,
+      "ffc": false,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": -17.0,
+      "ffc": 62.0,
+      "br": -25.0
+     },
+     "n_reported": 11,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "G2_side_amateur",
+   "url": "https://www.youtube.com/watch?v=AHKo81bfj10",
+   "youtube_id": "AHKo81bfj10",
+   "title": "Side-on Fast Bowling  | Bowling Action | Slow Motion | Fast Bowling | Net Practice | Cricket Nets |",
+   "trim_s": [
+    0.0,
+    7.0
+   ],
+   "trim_size": [
+    1280,
+    720
+   ],
+   "container_fps": "30000/1001",
+   "view": "side-on (90 deg), static tripod",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 240,
+   "capture_note": "same bowler/camera as G1, 2nd delivery; est. 240 fps",
+   "real_fps_per_container_frame": 240,
+   "capfps_override": 240.0,
+   "gt_events": {
+    "bfc": {
+     "frame": 60,
+     "tol_frames": 9.6,
+     "gt_uncertainty_frames": 5
+    },
+    "ffc": {
+     "frame": 106,
+     "tol_frames": 9.6,
+     "gt_uncertainty_frames": 5,
+     "ffc_frame_previous": 96,
+     "ffc_note": "Corrected 2026-11-29 (FFCFix). First heel-to-ground contact measured at full resolution: background difference against the median of frames 0-11 in a fixed box around the landing foot (x 580-720, y 410-512), threshold 40 and 55 (same result), 3x3 opening; contact = first frame whose lowest foreground row reaches its resting row (median over the planted frames 112-121, row 489-490) within 1 px. The lowest pixel at contact lies under the heel. At the previous label (frame 96, marked by eye on 230 px tiles) the sole is 38 px above its resting row, clearly airborne."
+    },
+    "br": {
+     "frame": 133,
+     "tol_frames": 9.6,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 60,
+      "box_xyxy": [
+       815.5,
+       105.0,
+       940.3,
+       494.1
+      ]
+     },
+     {
+      "frame_src": 96,
+      "box_xyxy": [
+       641.3,
+       204.7,
+       892.8,
+       487.8
+      ]
+     },
+     {
+      "frame_src": 133,
+      "box_xyxy": [
+       587.6,
+       128.7,
+       750.9,
+       483.0
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": true,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": null,
+      "ffc": null,
+      "br": null
+     },
+     "n_reported": 0,
+     "arm": "right"
+    },
+    "fpsfix": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": true,
+      "ffc": false,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": 4.0,
+      "ffc": 54.0,
+      "br": -8.0
+     },
+     "n_reported": 13,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "ARCHER_behind_bcast",
+   "url": "https://www.youtube.com/watch?v=sdS96c6Lej8",
+   "youtube_id": "sdS96c6Lej8",
+   "title": "Jofra Archer bowling action slow motion (3 May 2019 Ire vs. Eng) - 90+ mph",
+   "trim_s": [
+    12.7,
+    22.6
+   ],
+   "trim_size": [
+    1920,
+    1080
+   ],
+   "container_fps": "30000/1001",
+   "view": "behind bowler (end-on broadcast), elevated telephoto",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 200,
+   "capture_note": "broadcast slow-mo replay; est. ~200 fps-equivalent",
+   "real_fps_per_container_frame": 200,
+   "capfps_override": 200.0,
+   "gt_events": {
+    "bfc": {
+     "frame": 106,
+     "tol_frames": 8.0,
+     "gt_uncertainty_frames": 6
+    },
+    "ffc": {
+     "frame": 130,
+     "tol_frames": 8.0,
+     "gt_uncertainty_frames": 6
+    },
+    "br": {
+     "frame": 158,
+     "tol_frames": 8.0,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 106,
+      "box_xyxy": [
+       1092.3,
+       282.8,
+       1219.9,
+       718.2
+      ]
+     },
+     {
+      "frame_src": 130,
+      "box_xyxy": [
+       1115.0,
+       278.4,
+       1242.5,
+       806.5
+      ]
+     },
+     {
+      "frame_src": 158,
+      "box_xyxy": [
+       1120.3,
+       145.0,
+       1254.4,
+       797.7
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": true,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": null,
+      "ffc": null,
+      "br": null
+     },
+     "n_reported": 0,
+     "arm": "right"
+    },
+    "fpsfix": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": false,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": -75.0,
+      "ffc": 5.0,
+      "br": 0.0
+     },
+     "n_reported": 9,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "BUMRAH_front45_bcast",
+   "url": "https://www.youtube.com/watch?v=RcsNd_doXXw",
+   "youtube_id": "RcsNd_doXXw",
+   "title": "Jasprit Bumrah Bowling action ,Slow motion",
+   "trim_s": [
+    8.5,
+    15.0
+   ],
+   "trim_size": [
+    640,
+    360
+   ],
+   "container_fps": "30/1",
+   "view": "front-on ~45 deg broadcast, panning + zoom",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 90,
+   "capture_note": "broadcast slow-mo; est. ~90 fps-equivalent; 360p VP9 source",
+   "real_fps_per_container_frame": 90,
+   "capfps_override": 90.0,
+   "gt_events": {
+    "bfc": {
+     "frame": 69,
+     "tol_frames": 3.6,
+     "gt_uncertainty_frames": 1
+    },
+    "ffc": {
+     "frame": 87,
+     "tol_frames": 3.6,
+     "gt_uncertainty_frames": 1
+    },
+    "br": {
+     "frame": 95,
+     "tol_frames": 3.6,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 69,
+      "box_xyxy": [
+       194.0,
+       16.0,
+       312.9,
+       323.8
+      ]
+     },
+     {
+      "frame_src": 87,
+      "box_xyxy": [
+       173.0,
+       76.2,
+       386.5,
+       315.8
+      ]
+     },
+     {
+      "frame_src": 95,
+      "box_xyxy": [
+       233.3,
+       101.2,
+       402.8,
+       327.9
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": false,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": 111.0,
+      "ffc": 33.0,
+      "br": 0.0
+     },
+     "n_reported": 5,
+     "arm": "right"
+    },
+    "fpsfix": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": true,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": -11.0,
+      "ffc": 22.0,
+      "br": 0.0
+     },
+     "n_reported": 11,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "STEYN_front_nets",
+   "url": "https://www.youtube.com/watch?v=a3cPm0-jxr8",
+   "youtube_id": "a3cPm0-jxr8",
+   "title": "DALE STEYN BOWLING TO AB DE VILLIERS IN NETS NEW 2018 ,BOWLING ACTION IN SLOW MOTION",
+   "trim_s": [
+    0.4,
+    6.6
+   ],
+   "trim_size": [
+    1920,
+    1080
+   ],
+   "container_fps": "30000/1001",
+   "view": "front-on (batter's end, through net)",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 90,
+   "capture_note": "slow-mo, 1-in-6 repeated frames; est. ~90 fps-equivalent",
+   "real_fps_per_container_frame": 90,
+   "capfps_override": 90.0,
+   "gt_events": {
+    "bfc": {
+     "frame": 127,
+     "tol_frames": 3.6,
+     "gt_uncertainty_frames": 1
+    },
+    "ffc": {
+     "frame": 143,
+     "tol_frames": 3.6,
+     "gt_uncertainty_frames": 1
+    },
+    "br": {
+     "frame": 151,
+     "tol_frames": 3.6,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit anchor run (--anchor-xy 0.55,0.45), verified as Steyn on the events sheet",
+    "frames": [
+     {
+      "frame_src": 127,
+      "box_xyxy": [
+       1011.1,
+       118.4,
+       1144.0,
+       833.8
+      ]
+     },
+     {
+      "frame_src": 143,
+      "box_xyxy": [
+       1011.9,
+       147.5,
+       1167.7,
+       912.1
+      ]
+     },
+     {
+      "frame_src": 151,
+      "box_xyxy": [
+       1012.6,
+       140.6,
+       1171.0,
+       879.2
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": true,
+     "tracking_issue": "wrong person (standing fielder ~22 m)",
+     "refused": true,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": null,
+      "ffc": null,
+      "br": null
+     },
+     "n_reported": 0,
+     "arm": "left"
+    },
+    "fpsfix": {
+     "wrong_person": true,
+     "tracking_issue": "wrong person (standing fielder ~22 m)",
+     "refused": true,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": null,
+      "ffc": null,
+      "br": null
+     },
+     "n_reported": 0,
+     "arm": "left"
+    },
+    "anchor": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": false,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": -89.0,
+      "ffc": -11.0,
+      "br": -22.0
+     },
+     "n_reported": 8,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "LA_behind_amateur",
+   "url": "https://www.youtube.com/watch?v=K0gVvNnRPF8",
+   "youtube_id": "K0gVvNnRPF8",
+   "title": "Left Arm Fast Bowler Slow motion Bowling action",
+   "trim_s": [
+    15.0,
+    24.0
+   ],
+   "trim_size": [
+    1280,
+    720
+   ],
+   "container_fps": "3753/250",
+   "view": "behind bowler, far, handheld phone",
+   "kind": "control_refuse",
+   "true_bowling_arm": "left",
+   "true_capture_fps": 240,
+   "capture_note": "15 fps container slow-mo; window contains run-up only (no release)",
+   "real_fps_per_container_frame": 240,
+   "capfps_override": null,
+   "gt_events": null,
+   "gt_note": "window contains the run-up only; correct output is a refusal",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 33,
+      "box_xyxy": [
+       513.7,
+       252.7,
+       582.6,
+       434.2
+      ]
+     },
+     {
+      "frame_src": 67,
+      "box_xyxy": [
+       529.4,
+       251.7,
+       595.7,
+       405.6
+      ]
+     },
+     {
+      "frame_src": 101,
+      "box_xyxy": [
+       544.7,
+       248.2,
+       603.0,
+       392.8
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": true,
+     "event_ok": {},
+     "event_err_ms": {},
+     "n_reported": 0,
+     "arm": "left"
+    }
+   }
+  },
+  {
+   "id": "LA_behind_full",
+   "url": "https://www.youtube.com/watch?v=K0gVvNnRPF8",
+   "youtube_id": "K0gVvNnRPF8",
+   "title": "Left Arm Fast Bowler Slow motion Bowling action",
+   "trim_s": [
+    21.0,
+    41.0
+   ],
+   "trim_size": [
+    1280,
+    720
+   ],
+   "container_fps": "3753/250",
+   "view": "behind bowler, far, handheld phone",
+   "kind": "control_refuse",
+   "true_bowling_arm": "left",
+   "true_capture_fps": 240,
+   "capture_note": "15 fps container slow-mo; bowler ~40-60 px tall",
+   "real_fps_per_container_frame": 240,
+   "capfps_override": 240.0,
+   "gt_events": null,
+   "gt_note": "bowler 40-60 px tall, GT not resolvable; correct output is a 'too small' refusal",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 75,
+      "box_xyxy": [
+       548.9,
+       256.5,
+       596.0,
+       379.7
+      ]
+     },
+     {
+      "frame_src": 150,
+      "box_xyxy": [
+       554.4,
+       252.9,
+       591.7,
+       347.7
+      ]
+     },
+     {
+      "frame_src": 225,
+      "box_xyxy": [
+       549.8,
+       283.8,
+       586.5,
+       363.0
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": true,
+     "event_ok": {},
+     "event_err_ms": {},
+     "n_reported": 0,
+     "arm": "left"
+    },
+    "fpsfix": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {},
+     "event_err_ms": {},
+     "n_reported": 4,
+     "arm": "left"
+    }
+   }
+  },
+  {
+   "id": "STREET_side_handheld",
+   "url": "https://www.youtube.com/watch?v=nWd7FsloSYU",
+   "youtube_id": "nWd7FsloSYU",
+   "title": "Slow motion in cricket (bowl)",
+   "trim_s": [
+    18.5,
+    31.0
+   ],
+   "trim_size": [
+    1280,
+    720
+   ],
+   "container_fps": "30/1",
+   "view": "side-on/45, handheld following pan",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 240,
+   "capture_note": "phone slow-mo; est. 240 fps",
+   "real_fps_per_container_frame": 240,
+   "capfps_override": 240.0,
+   "gt_events": {
+    "bfc": {
+     "frame": 136,
+     "tol_frames": 9.6,
+     "gt_uncertainty_frames": 5
+    },
+    "ffc": {
+     "frame": 160,
+     "tol_frames": 9.6,
+     "gt_uncertainty_frames": 5
+    },
+    "br": {
+     "frame": 191,
+     "tol_frames": 9.6,
+     "gt_uncertainty_frames": 5
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "EXP-014 tracker output, checked by eye on rendered frames against the GT strips (the audit's default and anchor runs tracked the wrong person or fragment here)",
+    "frames": [
+     {
+      "frame_src": 136,
+      "box_xyxy": [
+       760.1,
+       273.8,
+       1121.9,
+       711.0
+      ]
+     },
+     {
+      "frame_src": 160,
+      "box_xyxy": [
+       808.7,
+       341.9,
+       1185.3,
+       702.8
+      ]
+     },
+     {
+      "frame_src": 191,
+      "box_xyxy": [
+       818.2,
+       268.2,
+       1021.6,
+       741.6
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": true,
+     "tracking_issue": "wrong track (distant person)",
+     "refused": true,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": null,
+      "ffc": null,
+      "br": null
+     },
+     "n_reported": 0,
+     "arm": "right"
+    },
+    "fpsfix": {
+     "wrong_person": true,
+     "tracking_issue": "wrong track (distant person)",
+     "refused": true,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": null,
+      "ffc": null,
+      "br": null
+     },
+     "n_reported": 0,
+     "arm": "right"
+    },
+    "anchor": {
+     "wrong_person": true,
+     "tracking_issue": "still wrong track despite --anchor-xy",
+     "refused": true,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": null,
+      "ffc": null,
+      "br": null
+     },
+     "n_reported": 0,
+     "arm": "left"
+    }
+   }
+  },
+  {
+   "id": "IP5S_45_amateur",
+   "url": "https://www.youtube.com/watch?v=wsUDXFjA6A4",
+   "youtube_id": "wsUDXFjA6A4",
+   "title": "Iphone 5S Slow Motion Bowling",
+   "trim_s": [
+    9.5,
+    18.5
+   ],
+   "trim_size": [
+    640,
+    360
+   ],
+   "container_fps": "30/1",
+   "view": "45 deg behind-square, static phone",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 120,
+   "capture_note": "iPhone 5S slo-mo (120 fps native) in 30 fps container",
+   "real_fps_per_container_frame": 120,
+   "capfps_override": 120.0,
+   "gt_events": {
+    "bfc": {
+     "frame": 102,
+     "tol_frames": 4.8,
+     "gt_uncertainty_frames": 3
+    },
+    "ffc": {
+     "frame": 118,
+     "tol_frames": 4.8,
+     "gt_uncertainty_frames": 1
+    },
+    "br": {
+     "frame": 128,
+     "tol_frames": 4.8,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 102,
+      "box_xyxy": [
+       260.0,
+       81.2,
+       300.7,
+       233.9
+      ]
+     },
+     {
+      "frame_src": 118,
+      "box_xyxy": [
+       251.3,
+       103.0,
+       312.0,
+       251.5
+      ]
+     },
+     {
+      "frame_src": 128,
+      "box_xyxy": [
+       249.4,
+       75.7,
+       324.2,
+       252.7
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": 83.0,
+      "ffc": 42.0,
+      "br": -8.0
+     },
+     "n_reported": 5,
+     "arm": "right"
+    },
+    "fpsfix": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": false,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": -100.0,
+      "ffc": -33.0,
+      "br": -8.0
+     },
+     "n_reported": 5,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "RABADA_behind_nets",
+   "url": "https://www.youtube.com/watch?v=YgHwo7qFcY0",
+   "youtube_id": "YgHwo7qFcY0",
+   "title": "KAGISO RABADA KG FURIOUS BOWLING PRACTICE IN NETS 018 IN REAL SPEED 150 KPH",
+   "trim_s": [
+    2.0,
+    7.0
+   ],
+   "trim_size": [
+    1920,
+    1080
+   ],
+   "container_fps": "30000/1001",
+   "view": "behind bowler -> 45 front, handheld follow",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 30,
+   "capture_note": "title says real speed; frames suggest ~50-60 fps-equivalent",
+   "real_fps_per_container_frame": 45,
+   "capfps_override": 50.0,
+   "gt_events": {
+    "bfc": {
+     "frame": 64,
+     "tol_frames": 1.8,
+     "gt_uncertainty_frames": 1
+    },
+    "ffc": {
+     "frame": 73,
+     "tol_frames": 1.8,
+     "gt_uncertainty_frames": 1
+    },
+    "br": {
+     "frame": 78.5,
+     "tol_frames": 1.8,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 64,
+      "box_xyxy": [
+       674.3,
+       108.3,
+       952.1,
+       853.1
+      ]
+     },
+     {
+      "frame_src": 73,
+      "box_xyxy": [
+       606.3,
+       290.5,
+       780.4,
+       847.1
+      ]
+     },
+     {
+      "frame_src": 78,
+      "box_xyxy": [
+       543.5,
+       50.8,
+       738.2,
+       814.6
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": true,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": 0.0,
+      "ffc": 22.0,
+      "br": 33.0
+     },
+     "n_reported": 12,
+     "arm": "right"
+    },
+    "fpsfix": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": false,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": -67.0,
+      "ffc": -22.0,
+      "br": 33.0
+     },
+     "n_reported": 14,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "RPSINGH_front_nets_LA",
+   "url": "https://www.youtube.com/watch?v=8SWJsvnkVtc",
+   "youtube_id": "8SWJsvnkVtc",
+   "title": "R. P. Singh Bowling in the Nets | MRF Pace Foundation",
+   "trim_s": [
+    1.4,
+    5.68
+   ],
+   "trim_size": [
+    640,
+    480
+   ],
+   "container_fps": "25/1",
+   "view": "front-on through net",
+   "kind": "delivery",
+   "true_bowling_arm": "left",
+   "true_capture_fps": 25,
+   "capture_note": "real speed 25 fps, 640x480",
+   "real_fps_per_container_frame": 25,
+   "capfps_override": null,
+   "gt_events": {
+    "bfc": {
+     "frame": 56.5,
+     "tol_frames": 1.0,
+     "gt_uncertainty_frames": 1
+    },
+    "ffc": {
+     "frame": 61,
+     "tol_frames": 1.0,
+     "gt_uncertainty_frames": 1
+    },
+    "br": {
+     "frame": 62.5,
+     "tol_frames": 1.0,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 56,
+      "box_xyxy": [
+       246.3,
+       105.6,
+       289.6,
+       384.1
+      ]
+     },
+     {
+      "frame_src": 61,
+      "box_xyxy": [
+       247.5,
+       161.5,
+       298.1,
+       408.7
+      ]
+     },
+     {
+      "frame_src": 62,
+      "box_xyxy": [
+       253.1,
+       138.3,
+       303.7,
+       412.0
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": true,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": 20.0,
+      "ffc": 0.0,
+      "br": -20.0
+     },
+     "n_reported": 8,
+     "arm": "left"
+    }
+   }
+  },
+  {
+   "id": "SAMAMA_45_nets_u16",
+   "url": "https://www.youtube.com/watch?v=20YMoZnvHOw",
+   "youtube_id": "20YMoZnvHOw",
+   "title": "Pakistani u16 fast bowler Samama Riaz",
+   "trim_s": [
+    2.7,
+    9.8
+   ],
+   "trim_size": [
+    1280,
+    720
+   ],
+   "container_fps": "25/1",
+   "view": "45 deg behind, large foreground occluder",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 25,
+   "capture_note": "real speed 25 fps, watermark",
+   "real_fps_per_container_frame": 25,
+   "capfps_override": null,
+   "gt_events": {
+    "bfc": {
+     "frame": 66,
+     "tol_frames": 1.0,
+     "gt_uncertainty_frames": 1
+    },
+    "ffc": {
+     "frame": 71,
+     "tol_frames": 1.0,
+     "gt_uncertainty_frames": 1
+    },
+    "br": {
+     "frame": 72,
+     "tol_frames": 1.0,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 66,
+      "box_xyxy": [
+       406.3,
+       137.8,
+       502.7,
+       604.9
+      ]
+     },
+     {
+      "frame_src": 71,
+      "box_xyxy": [
+       423.8,
+       189.5,
+       529.8,
+       587.0
+      ]
+     },
+     {
+      "frame_src": 72,
+      "box_xyxy": [
+       426.6,
+       159.9,
+       532.7,
+       607.6
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": true,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": 0.0,
+      "ffc": 0.0,
+      "br": 0.0
+     },
+     "n_reported": 3,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "NASEEM_behind_u16",
+   "url": "https://www.youtube.com/watch?v=JiSFNCyzQSY",
+   "youtube_id": "JiSFNCyzQSY",
+   "title": "NASEEM SHAH U16 BOWLING SPEED 150+ \ud83d\ude32\ud83d\ude32",
+   "trim_s": [
+    1.5,
+    7.0
+   ],
+   "trim_size": [
+    854,
+    480
+   ],
+   "container_fps": "30/1",
+   "view": "behind bowler, elevated",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 30,
+   "capture_note": "real speed 30 fps, TikTok re-encode with burned-in text",
+   "real_fps_per_container_frame": 30,
+   "capfps_override": null,
+   "gt_events": {
+    "bfc": {
+     "frame": 87,
+     "tol_frames": 1.2,
+     "gt_uncertainty_frames": 1
+    },
+    "ffc": {
+     "frame": 92,
+     "tol_frames": 1.2,
+     "gt_uncertainty_frames": 1
+    },
+    "br": {
+     "frame": 95,
+     "tol_frames": 1.2,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 87,
+      "box_xyxy": [
+       321.7,
+       80.4,
+       429.5,
+       336.3
+      ]
+     },
+     {
+      "frame_src": 92,
+      "box_xyxy": [
+       355.4,
+       145.4,
+       413.1,
+       334.3
+      ]
+     },
+     {
+      "frame_src": 95,
+      "box_xyxy": [
+       356.0,
+       93.2,
+       400.7,
+       322.2
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": true,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": -33.0,
+      "ffc": 33.0,
+      "br": 0.0
+     },
+     "n_reported": 5,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "BHUVI_side_bcast",
+   "url": "https://www.youtube.com/watch?v=l2MtClnuMv8",
+   "youtube_id": "l2MtClnuMv8",
+   "title": "Right Arm Fast bowler (Bhuvi) front-on bowling action from side view in slo-mo",
+   "trim_s": [
+    7.5,
+    19.0
+   ],
+   "trim_size": [
+    1920,
+    1080
+   ],
+   "container_fps": "50/1",
+   "view": "side-on ~70 deg broadcast, slight pan",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 500,
+   "capture_note": "super slow-mo 50 fps container; est. ~500 fps-equivalent; AV1 source",
+   "real_fps_per_container_frame": 500,
+   "capfps_override": 500.0,
+   "gt_events": {
+    "bfc": {
+     "frame": 200,
+     "tol_frames": 20.0,
+     "gt_uncertainty_frames": 8
+    },
+    "ffc": {
+     "frame": 266,
+     "tol_frames": 20.0,
+     "gt_uncertainty_frames": 8
+    },
+    "br": {
+     "frame": 333,
+     "tol_frames": 20.0,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 200,
+      "box_xyxy": [
+       789.0,
+       231.4,
+       1172.6,
+       755.7
+      ]
+     },
+     {
+      "frame_src": 266,
+      "box_xyxy": [
+       803.1,
+       332.9,
+       1200.6,
+       775.3
+      ]
+     },
+     {
+      "frame_src": 333,
+      "box_xyxy": [
+       927.9,
+       198.7,
+       1176.4,
+       759.3
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": true,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": null,
+      "ffc": null,
+      "br": null
+     },
+     "n_reported": 0,
+     "arm": "right"
+    },
+    "fpsfix": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": false,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": -58.0,
+      "ffc": -4.0,
+      "br": 2.0
+     },
+     "n_reported": 13,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "FIDEL_behind_hs",
+   "url": "https://www.youtube.com/watch?v=CSQRqsivoaY",
+   "youtube_id": "CSQRqsivoaY",
+   "title": "Fidel Edwards - Cricket Fast Bowling (West Indies)",
+   "trim_s": [
+    0.0,
+    8.5
+   ],
+   "trim_size": [
+    640,
+    480
+   ],
+   "container_fps": "30000/1001",
+   "view": "behind bowler, close, static (bowler crops top of frame early)",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 150,
+   "capture_note": "high-speed capture in 29.97 container; est. ~150 fps",
+   "real_fps_per_container_frame": 150,
+   "capfps_override": 150.0,
+   "gt_events": {
+    "bfc": {
+     "frame": 104,
+     "tol_frames": 6.0,
+     "gt_uncertainty_frames": 3
+    },
+    "ffc": {
+     "frame": 126,
+     "tol_frames": 6.0,
+     "gt_uncertainty_frames": 3
+    },
+    "br": {
+     "frame": 144,
+     "tol_frames": 6.0,
+     "gt_uncertainty_frames": 3
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "EXP-014 tracker output, checked by eye on rendered frames against the GT strips (the audit's default and anchor runs tracked the wrong person or fragment here)",
+    "frames": [
+     {
+      "frame_src": 104,
+      "box_xyxy": [
+       145.1,
+       -2.6,
+       275.9,
+       435.4
+      ]
+     },
+     {
+      "frame_src": 126,
+      "box_xyxy": [
+       167.8,
+       129.8,
+       228.3,
+       449.9
+      ]
+     },
+     {
+      "frame_src": 144,
+      "box_xyxy": [
+       162.7,
+       146.2,
+       260.0,
+       420.4
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": true,
+     "tracking_issue": "follow-through fragment only (bowler track split at frame 117)",
+     "refused": false,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": 440.0,
+      "ffc": 360.0,
+      "br": 280.0
+     },
+     "n_reported": 1,
+     "arm": "left"
+    },
+    "fpsfix": {
+     "wrong_person": true,
+     "tracking_issue": "follow-through fragment only",
+     "refused": true,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": null,
+      "ffc": null,
+      "br": null
+     },
+     "n_reported": 0,
+     "arm": "left"
+    },
+    "anchor": {
+     "wrong_person": true,
+     "tracking_issue": "still only post-117 fragment (valid 0.537); BR found because --arm right forced",
+     "refused": false,
+     "event_ok": {
+      "bfc": false,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": 67.0,
+      "ffc": 13.0,
+      "br": -20.0
+     },
+     "n_reported": 4,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "AMIR_side_nets_LA",
+   "url": "https://www.youtube.com/watch?v=KUsObV-WcOg",
+   "youtube_id": "KUsObV-WcOg",
+   "title": "MOHAMMAD AMIR BOWLING  PRACTICE IN NETS 2018",
+   "trim_s": [
+    1.8,
+    5.45
+   ],
+   "trim_size": [
+    1920,
+    1080
+   ],
+   "container_fps": "30000/1001",
+   "view": "side-on -> behind, handheld pan",
+   "kind": "delivery",
+   "true_bowling_arm": "left",
+   "true_capture_fps": 30,
+   "capture_note": "real speed 29.97 fps",
+   "real_fps_per_container_frame": 30,
+   "capfps_override": null,
+   "gt_events": {
+    "bfc": {
+     "frame": 38,
+     "tol_frames": 1.2,
+     "gt_uncertainty_frames": 1
+    },
+    "ffc": {
+     "frame": 44,
+     "tol_frames": 1.2,
+     "gt_uncertainty_frames": 1
+    },
+    "br": {
+     "frame": 47,
+     "tol_frames": 1.2,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 38,
+      "box_xyxy": [
+       1120.4,
+       133.7,
+       1383.8,
+       1011.9
+      ]
+     },
+     {
+      "frame_src": 44,
+      "box_xyxy": [
+       1188.2,
+       408.7,
+       1605.1,
+       1049.9
+      ]
+     },
+     {
+      "frame_src": 47,
+      "box_xyxy": [
+       1414.8,
+       248.3,
+       1658.2,
+       1048.0
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": true,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": 0.0,
+      "ffc": 0.0,
+      "br": 0.0
+     },
+     "n_reported": 11,
+     "arm": "left"
+    }
+   }
+  },
+  {
+   "id": "LA_side_amateur",
+   "url": "https://www.youtube.com/watch?v=yW_w6m8G978",
+   "youtube_id": "yW_w6m8G978",
+   "title": "LEFT ARM FAST BOWLING SLOW MOTION VIDEOS 2022",
+   "trim_s": [
+    0.0,
+    9.4
+   ],
+   "trim_size": [
+    1920,
+    1080
+   ],
+   "container_fps": "25/1",
+   "view": "45 deg front/side, handheld pan",
+   "kind": "delivery",
+   "true_bowling_arm": "left",
+   "true_capture_fps": 30,
+   "capture_note": "phone slow-mo in 25 fps container; est. 120 fps",
+   "real_fps_per_container_frame": 120,
+   "capfps_override": 120.0,
+   "gt_events": {
+    "bfc": {
+     "frame": 88,
+     "tol_frames": 4.8,
+     "gt_uncertainty_frames": 1
+    },
+    "ffc": {
+     "frame": 112,
+     "tol_frames": 4.8,
+     "gt_uncertainty_frames": 1
+    },
+    "br": {
+     "frame": 127,
+     "tol_frames": 4.8,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 88,
+      "box_xyxy": [
+       844.3,
+       286.3,
+       950.2,
+       739.3
+      ]
+     },
+     {
+      "frame_src": 112,
+      "box_xyxy": [
+       853.0,
+       355.7,
+       1095.6,
+       748.5
+      ]
+     },
+     {
+      "frame_src": 127,
+      "box_xyxy": [
+       883.4,
+       301.8,
+       1092.3,
+       691.1
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": true,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": false
+     },
+     "event_err_ms": {
+      "bfc": null,
+      "ffc": null,
+      "br": null
+     },
+     "n_reported": 0,
+     "arm": "left"
+    },
+    "fpsfix": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": false,
+      "ffc": false,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": 58.0,
+      "ffc": 67.0,
+      "br": 8.0
+     },
+     "n_reported": 10,
+     "arm": "left"
+    }
+   }
+  },
+  {
+   "id": "STEYN_behind_nets_existing",
+   "url": "https://www.youtube.com/watch?v=uiZN5FHWjJk",
+   "youtube_id": "uiZN5FHWjJk",
+   "title": null,
+   "trim_s": [
+    null,
+    null
+   ],
+   "trim_size": [
+    1920,
+    1080
+   ],
+   "container_fps": "30000/1001",
+   "view": "behind bowler, telephoto",
+   "kind": "delivery",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 25,
+   "capture_note": "existing repo clip; 25 fps in 29.97 container (1-in-6 pulldown)",
+   "real_fps_per_container_frame": 29.97,
+   "capfps_override": null,
+   "gt_events": {
+    "bfc": {
+     "frame": 63,
+     "tol_frames": 1.2,
+     "gt_uncertainty_frames": 1
+    },
+    "ffc": {
+     "frame": 69,
+     "tol_frames": 1.2,
+     "gt_uncertainty_frames": 1
+    },
+    "br": {
+     "frame": 71,
+     "tol_frames": 1.2,
+     "gt_uncertainty_frames": 1
+    }
+   },
+   "gt_note": "",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 63,
+      "box_xyxy": [
+       948.0,
+       117.3,
+       1100.8,
+       864.7
+      ]
+     },
+     {
+      "frame_src": 69,
+      "box_xyxy": [
+       943.0,
+       260.1,
+       1170.1,
+       828.9
+      ]
+     },
+     {
+      "frame_src": 71,
+      "box_xyxy": [
+       920.3,
+       78.9,
+       1064.6,
+       825.5
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {
+      "bfc": true,
+      "ffc": true,
+      "br": true
+     },
+     "event_err_ms": {
+      "bfc": 0.0,
+      "ffc": 0.0,
+      "br": 0.0
+     },
+     "n_reported": 9,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "INDOOR_120_existing",
+   "url": "https://www.youtube.com/watch?v=ZpBNq8cIRoY",
+   "youtube_id": "ZpBNq8cIRoY",
+   "title": null,
+   "trim_s": [
+    null,
+    null
+   ],
+   "trim_size": [
+    1280,
+    720
+   ],
+   "container_fps": "30/1",
+   "view": "front/side, handheld, indoor living room",
+   "kind": "control_unscored",
+   "true_bowling_arm": "right",
+   "true_capture_fps": 120,
+   "capture_note": "existing repo clip; SloPro 120 fps in 30 fps container",
+   "real_fps_per_container_frame": 120,
+   "capfps_override": 120.0,
+   "gt_events": null,
+   "gt_note": "shadow bowling indoors, ankles cropped; not scored",
+   "person_hint": {
+    "source": "RealVideoAudit default-run track, verified as the bowler on the events and overview sheets",
+    "frames": [
+     {
+      "frame_src": 0,
+      "box_xyxy": [
+       801.3,
+       191.1,
+       1007.3,
+       759.9
+      ]
+     },
+     {
+      "frame_src": 0,
+      "box_xyxy": [
+       801.3,
+       191.1,
+       1007.3,
+       759.9
+      ]
+     },
+     {
+      "frame_src": 0,
+      "box_xyxy": [
+       801.3,
+       191.1,
+       1007.3,
+       759.9
+      ]
+     }
+    ]
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {},
+     "event_err_ms": {},
+     "n_reported": 1,
+     "arm": "right"
+    },
+    "fpsfix": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": false,
+     "event_ok": {},
+     "event_err_ms": {},
+     "n_reported": 4,
+     "arm": "right"
+    }
+   }
+  },
+  {
+   "id": "TENPIN_negative",
+   "url": "https://www.youtube.com/watch?v=KrFR38KZBR4",
+   "youtube_id": "KrFR38KZBR4",
+   "title": "Slo-mo shot with iPhone 6s - Bowling (240fps)",
+   "trim_s": [
+    5.0,
+    17.0
+   ],
+   "trim_size": [
+    1280,
+    720
+   ],
+   "container_fps": "30/1",
+   "view": "behind ten-pin bowler",
+   "kind": "control_refuse",
+   "true_bowling_arm": null,
+   "true_capture_fps": 240,
+   "capture_note": "NEGATIVE CONTROL: ten-pin bowling, iPhone 6s 240 fps in 30 fps container",
+   "real_fps_per_container_frame": 240,
+   "capfps_override": null,
+   "gt_events": null,
+   "gt_note": "ten-pin bowling negative control; correct output is a refusal",
+   "person_hint": {
+    "source": "no cricket bowler",
+    "frames": []
+   },
+   "baseline": {
+    "default": {
+     "wrong_person": false,
+     "tracking_issue": null,
+     "refused": true,
+     "event_ok": {},
+     "event_err_ms": {},
+     "n_reported": 0,
+     "arm": "right"
+    }
+   }
+  }
+ ]
+}

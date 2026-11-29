@@ -9,21 +9,47 @@ Fixes EXP-007:
   - B7: Realistic method- & visibility-dependent `timing_uncertainty_ms` (replacing hardcoded 500/fps),
         explicit `_boundary_clamped` method tagging & confidence drop when clamping fires, and source
         video frame mapping (`source_frame_idx`).
-  - B23: Imports `JOINT_IDX` & Felton (2019) priors (`192 ms`, `108 ms`) from `constants.py`.
+  - B23: Imports `JOINT_IDX` and the repo-chosen event search priors (`192 ms` stride, `108 ms` FFC->BR; not
+         published means) from `constants.py`.
+  - N9: Release stays the overhead arm-angle crossing when no ball is visible, but its timing sigma now carries
+        the spread of the true release arm angle between bowlers (SD 15.3 deg, Worthington et al. 2013 shoulder
+        angle at BR, n=20) mapped through the measured arm angular velocity. When ball positions near the hand
+        are available, `stage2_ball_release.detect_ball_hand_separation` gives the physical release (ball more
+        than 20 mm from the wrist, the lab definition of Worthington 2013, Felton 2018 and Alway 2021) and
+        `ball_release` overrides the arm-angle estimate.
+  - N23: Event timestamps come from per-frame presentation times (`frame_times_s`) when supplied, so durations
+         stay correct on variable-frame-rate phone video.
   - B27: True Winter (2009) dual-pass 2nd-order Butterworth with cutoff correction `C = 1.2465`.
+  - FFCFix (2026-11-29): front-foot touchdown is read from the lowest point of a rigid foot built from the ankle
+        and toe joints (`foot_sole_height`), not from the ankle joint, so a heel-first landing is timed at the
+        heel strike instead of when the foot has rolled flat.
 """
 
 from __future__ import annotations
 
 import math
-from typing import List, Optional
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.signal import butter, filtfilt
 
-from .constants import FELTON_2019_FFC_BR_MS, FELTON_2019_STRIDE_MS, JOINT_IDX
+from .constants import EVENT_PRIOR_FFC_BR_MS, EVENT_PRIOR_STRIDE_MS, JOINT_IDX
+from .stage0_audit import fastest_quarter_turn_frames
 from .schemas import BowlingArm, DeliveryEvents, EventTimestamp
 
+# Between-bowler spread of the bowling-shoulder angle at ball release: 219.4 +- 15.3 deg (elite male, n=20,
+# Worthington, King & Ranson 2013, J Appl Biomech). The arm-angle release prior cannot know where in that
+# spread a given bowler lets go, so its timing sigma includes RELEASE_ARM_ANGLE_SD_DEG / arm angular velocity.
+RELEASE_ARM_ANGLE_SD_DEG = 15.3
+# Highest forward arm speed counted when ranking overhead passes (deg/s). Real fast bowlers peak near 2,000 to
+# 2,500 deg/s, so anything above 3,000 comes from a keypoint jump and must not win the ranking.
+RELEASE_PASS_OMEGA_CAP_DPS = 3000.0
+# Tempo factor for the event search windows and priors: TEMPO_REF_ARM_DPS / (this clip's mean arm speed over its
+# fastest quarter turn, `stage0_audit.fastest_quarter_turn_frames`), allowed to move within the frame-rate
+# uncertainty (+-2 sigma). The reference is the centre of the capture-rate inference prior, so a rate that is off
+# by that much moves the windows in seconds by the same factor and leaves them in place in frames. On the audit
+# clips at their true rates, free tempo scaling lost more events (arm-speed noise) than it gained.
+TEMPO_REF_ARM_DPS = 1750.0
 # Winter (2009) dual-pass cutoff correction factor for 2nd-order Butterworth passed through filtfilt:
 # C = (2^(1/2) - 1)^(-1/4) ~= 1.24650 -> effective 4th-order zero-lag with exact -3 dB at cutoff_hz!
 _WINTER_DUALPASS_CORR = 1.24650
@@ -81,6 +107,11 @@ def _linear_zero_crossing(series: np.ndarray, idx_before: int) -> float:
     return float(idx_before) + frac
 
 
+def _interp_frame_1d(series: np.ndarray, frame_float: float) -> float:
+    """Linear interpolation of a 1-D per-frame series at a fractional frame index."""
+    return float(np.interp(float(frame_float), np.arange(len(series), dtype=np.float64), series))
+
+
 def _make_event(
     frame_float: float,
     fps: float,
@@ -89,6 +120,7 @@ def _make_event(
     method: str,
     timing_unc_ms: float,
     source_frame_indices: Optional[List[int]] = None,
+    frame_times_s: Optional[np.ndarray] = None,
 ) -> EventTimestamp:
     ff = float(np.clip(frame_float, 0.0, max(n_frames - 1, 0)))
     idx = int(np.clip(round(ff), 0, max(n_frames - 1, 0)))
@@ -97,15 +129,199 @@ def _make_event(
         if (source_frame_indices is not None and 0 <= idx < len(source_frame_indices))
         else idx
     )
+    if frame_times_s is not None and len(frame_times_s) == n_frames and n_frames >= 2:
+        ts = float(np.interp(ff, np.arange(n_frames, dtype=np.float64), frame_times_s))
+    else:
+        ts = ff / max(fps, 1.0)
     return EventTimestamp(
         frame_float=round(ff, 3),
         frame_idx=idx,
         source_frame_idx=src_idx,
-        timestamp_s=round(ff / max(fps, 1.0), 4),
+        timestamp_s=round(ts, 4),
         timing_uncertainty_ms=round(float(timing_unc_ms), 2),
         confidence=round(float(np.clip(confidence, 0.0, 0.99)), 3),
         detection_method=method,
     )
+
+
+class _FootPlants2D:
+    """Foot plants from 2D image keypoints (RealVideoAudit F3, Q19).
+
+    The ankle (heel) and the toe of each foot are followed separately, because the first part to touch the ground
+    marks the landing (heel strikers, toe strikers). Speeds are in body heights per second after a zero-lag low-pass
+    at min(10 Hz, 0.4 x fps), so thresholds do not depend on resolution or zoom. A plant is a run of frames where the
+    part is still (speed below max(0.25, 2.5 x its own 15th-percentile speed)) entered from clear motion (at least
+    3x the still threshold within the preceding 80 ms). The landing instant is where the speed falls through 30% of
+    that pre-landing peak, the end of the descent rather than the moment the foot has fully settled. With a moving
+    camera only the vertical image speed is used.
+    """
+
+    def __init__(self, joints2d_px: np.ndarray, fps: float, is_right: bool, image_motion: bool) -> None:
+        self.fps = float(fps)
+        n = joints2d_px.shape[0]
+        self.n = n
+        feet = {"front": ("lank", "ltoe") if is_right else ("rank", "rtoe"), "rear": ("rank", "rtoe") if is_right else ("lank", "ltoe")}
+        head_y = joints2d_px[:, JOINT_IDX["head"], 1]
+        with np.errstate(all="ignore"):
+            feet_y = np.nanmax(joints2d_px[:, [JOINT_IDX[k] for pair in feet.values() for k in pair], 1], axis=1)
+        heights = feet_y - head_y
+        heights = heights[np.isfinite(heights) & (heights > 10.0)]
+        self.body_px = float(np.median(heights)) if heights.size else float("nan")
+        self.ok = bool(np.isfinite(self.body_px) and self.body_px >= 40.0 and n >= 8)
+        self.speed: Dict[Tuple[str, str], np.ndarray] = {}
+        self.still_thr: Dict[Tuple[str, str], float] = {}
+        self.vy: Dict[Tuple[str, str], np.ndarray] = {}
+        if not self.ok:
+            return
+        cutoff = min(10.0, 0.4 * self.fps)
+        for foot, pair in feet.items():
+            for part, joint in zip(("heel", "toe"), pair):
+                p = joints2d_px[:, JOINT_IDX[joint]]
+                if int(np.sum(np.all(np.isfinite(p), axis=1))) < 8:
+                    self.ok = False
+                    return
+                p = _fill_and_lowpass(p, self.fps, cutoff)
+                vel = np.gradient(p, axis=0) * self.fps / self.body_px
+                spd = np.abs(vel[:, 1]) if image_motion else np.hypot(vel[:, 0], vel[:, 1])
+                self.speed[(foot, part)] = spd
+                self.vy[(foot, part)] = vel[:, 1]
+                self.still_thr[(foot, part)] = max(0.25, 2.5 * float(np.percentile(spd, 15)))
+
+    def _plants(self, key: Tuple[str, str], lo: float, hi: float) -> List[Tuple[float, int, int]]:
+        """(landing_frame_float, start, end) for plants whose first still frame lies in [lo, hi]."""
+        spd = self.speed[key]
+        thr = self.still_thr[key]
+        still = spd < thr
+        pre = max(2, int(round(0.08 * self.fps)))
+        out: List[Tuple[float, int, int]] = []
+        t = 1
+        while t < self.n:
+            if not (still[t] and not still[t - 1]):
+                t += 1
+                continue
+            s = t
+            while t < self.n and still[t]:
+                t += 1
+            e = t - 1
+            peak = float(np.max(spd[max(0, s - pre) : s]))
+            if lo <= s <= hi and peak >= 3.0 * thr:
+                # Landing = end of the vertical descent just before the plant (image y grows downwards); the foot
+                # often slides forward a little after touching down, so the full 2D speed settles later.
+                vy = self.vy[key]
+                lo_k = max(1, s - 2 * pre)
+                down_peak = float(np.max(vy[lo_k : s + 1]))
+                if down_peak >= 0.5:
+                    sig, level = vy, 0.3 * down_peak
+                    k_peak = lo_k + int(np.argmax(vy[lo_k : s + 1]))
+                else:
+                    sig, level = spd, max(thr, 0.3 * peak)
+                    k_peak = max(1, s - pre)
+                k = min(s, self.n - 1)
+                while k > k_peak + 1 and sig[k - 1] < level:
+                    k -= 1
+                y0, y1 = float(sig[k - 1]), float(sig[k])
+                frac = (y0 - level) / max(y0 - y1, 1e-9)
+                out.append((float(k - 1) + float(np.clip(frac, 0.0, 1.0)), s, e))
+        return out
+
+    def front_plant_onset(self, br_ff: float, lo: float, hi: float) -> Optional[float]:
+        """Front-foot landing: the first heel or toe plant starting in [lo, hi] that holds through most of the time
+        up to release."""
+        if not self.ok:
+            return None
+        best: Optional[float] = None
+        for part in ("heel", "toe"):
+            for onset, s, e in self._plants(("front", part), lo, hi):
+                span = max(br_ff - s, 1.0)
+                covered = min(e, br_ff) - s + 1.0
+                if covered >= 0.7 * span and (best is None or onset < best):
+                    best = onset
+        return best
+
+    def rear_plant_onset(self, ffc_ff: float, lo: float, hi: float) -> Optional[float]:
+        """Back-foot landing: the latest heel or toe plant starting in [lo, hi] lasting at least 40 ms (2 frames);
+        when heel and toe land together (within 80 ms) the first touch counts."""
+        if not self.ok:
+            return None
+        min_len = max(2, int(round(0.04 * self.fps)))
+        latest: List[float] = []
+        for part in ("heel", "toe"):
+            c = [onset for onset, s, e in self._plants(("rear", part), lo, hi) if e - s + 1 >= min_len and s < ffc_ff]
+            if c:
+                latest.append(max(c))
+        if not latest:
+            return None
+        last = max(latest)
+        return min(v for v in latest if last - v <= 0.08 * self.fps)
+
+
+def _fill_and_lowpass(x: np.ndarray, fps: float, cutoff_hz: float) -> np.ndarray:
+    """Fill non-finite samples linearly, then a zero-lag 2nd-order Butterworth low-pass along axis 0."""
+    out = np.asarray(x, dtype=np.float64).copy()
+    n = out.shape[0]
+    idx = np.arange(n)
+    for c in range(out.shape[1]):
+        fin = np.isfinite(out[:, c])
+        if fin.sum() >= 2 and not fin.all():
+            out[:, c] = np.interp(idx, idx[fin], out[fin, c])
+    wn = cutoff_hz / (0.5 * max(fps, 1e-6))
+    if n >= 10 and wn < 0.95:
+        b, a = butter(2, max(wn, 1e-3), btype="low")
+        out = filtfilt(b, a, out, axis=0, padlen=min(9, n - 1))
+    return out
+
+
+# Rigid-foot sole geometry as fractions of the ankle-to-toe joint distance L. The ankle joint centre sits about
+# 0.039 x stature above the sole and about a quarter of the foot length (0.152 x stature / 4 = 0.038 x stature) in
+# front of the back of the heel (Winter 2009, segment dimensions). The SMPL ankle-to-toe distance is about
+# 0.077 x stature, so both offsets are close to half of L.
+FOOT_ANKLE_HEIGHT_PER_L = 0.5
+FOOT_HEEL_BACK_PER_L = 0.5
+# Foot pitch changes smaller than this many noise SDs are treated as keypoint noise and ignored (soft threshold).
+FOOT_PITCH_NOISE_SDS = 2.0
+
+
+def foot_sole_height(ankle: np.ndarray, toe: np.ndarray, flat_lo: int, flat_hi: int) -> np.ndarray:
+    """Height of the lowest point of one foot's sole (world y, metres), from its ankle and toe joints (T, 3).
+
+    A front foot usually lands heel first with the toe raised 20 to 30 deg and then rolls flat. While it rolls,
+    the ankle joint keeps dropping by about 2 cm although the heel is already on the ground, so a touchdown read
+    from the ankle height alone marks the moment the foot is flat, 10 to 15 ms after first contact. Here the foot
+    is rigid: its pitch, relative to the flat pitch it has over frames [flat_lo, flat_hi) (planted, just before
+    release), turns a heel point (half of L behind and below the ankle) and a ball point (under the toe joint)
+    about the ankle, and the lower of the two is the sole. The result equals the ankle height whenever the foot
+    is at its flat pitch, so the ground thresholds keep their meaning. Toe-first landings use the ball point.
+
+    Keypoint noise on the two joints would also tilt the foot and, through the lower-of-two choice, always pull
+    the sole down. A rigid foot keeps a constant ankle-to-toe length, so the robust spread of that length over the
+    clip, divided by L, measures the pitch noise (radians). Pitch changes are shrunk by FOOT_PITCH_NOISE_SDS of
+    it: a real heel strike (20 to 30 deg against about 1 deg of noise on real pose tracks) passes almost whole,
+    while a noisy track with no clear foot rotation falls back to the ankle height.
+    """
+    ank = np.asarray(ankle, dtype=np.float64)
+    seg = np.asarray(toe, dtype=np.float64) - ank
+    with np.errstate(all="ignore"):
+        seg_len = np.linalg.norm(seg, axis=1)
+        pitch = np.arctan2(seg[:, 1], np.hypot(seg[:, 0], seg[:, 2]))
+    n = ank.shape[0]
+    lo, hi = max(0, int(flat_lo)), min(n, int(flat_hi))
+    flat_win = pitch[lo:hi] if hi > lo else pitch
+    fin_len = seg_len[np.isfinite(seg_len)]
+    fin_flat = flat_win[np.isfinite(flat_win)]
+    foot_len = float(np.median(fin_len)) if fin_len.size else float("nan")
+    if not (np.isfinite(foot_len) and foot_len > 0.03) or fin_flat.size == 0:
+        return ank[:, 1].copy()
+    pitch_sd = 1.4826 * float(np.median(np.abs(fin_len - foot_len))) / foot_len
+    flat = float(np.median(fin_flat))
+    phi_raw = pitch - flat
+    phi = np.sign(phi_raw) * np.maximum(np.abs(phi_raw) - FOOT_PITCH_NOISE_SDS * pitch_sd, 0.0)
+    heel_drop = FOOT_HEEL_BACK_PER_L * foot_len * np.sin(phi)
+    ball_drop = -foot_len * math.cos(flat) * np.sin(phi)
+    depth = np.maximum(heel_drop, ball_drop) + FOOT_ANKLE_HEIGHT_PER_L * foot_len * (np.cos(phi) - 1.0)
+    out = ank[:, 1] - depth
+    bad = ~np.isfinite(out)
+    out[bad] = ank[bad, 1]
+    return out
 
 
 def detect_delivery_events(
@@ -115,8 +331,31 @@ def detect_delivery_events(
     joint_in_frame: Optional[np.ndarray] = None,
     source_frame_indices: Optional[List[int]] = None,
     held_frame_mask: Optional[np.ndarray] = None,
+    frame_times_s: Optional[Sequence[float]] = None,
+    ball_release: Optional[Tuple[float, float]] = None,
+    joints2d_px: Optional[np.ndarray] = None,
+    camera_moving: bool = False,
+    capture_fps_rel_sigma: float = 0.0,
 ) -> DeliveryEvents:
-    """Detect BFC, FFC, UAH, BR, and FT with strict release sanity gates and Felton (2019) priors."""
+    """Detect BFC, FFC, UAH, BR, and FT with strict release sanity gates and repo search priors.
+
+    `frame_times_s`: per processed frame presentation time (s); used for event timestamps and durations.
+    `ball_release`: `(frame_float, sigma_ms)` from a physical ball-hand separation; replaces the arm-angle
+    release when it lies within the detected overhead pass (otherwise a warning is added and the arm-angle
+    estimate is kept).
+    `joints2d_px`: SMPL-24 image keypoints (T, 24, 2). When given, back-foot and front-foot landing also come
+    from the 2D foot keypoints (vertical velocity plus a stationarity test, no gravity or field of view needed);
+    they replace the weak 3D fallbacks when the 3D ankle-height touchdown does not fire. `camera_moving`: the
+    camera pans or zooms, so only the vertical image motion of the foot is used for the stationarity test.
+    `capture_fps_rel_sigma`: relative 1-sigma error of `fps` (about 0.13 for an estimated slow-motion rate). The
+    search windows then follow this clip's own tempo (its arm speed) within +-2 sigma, which keeps them in place in
+    frames when the rate is off; with a known rate (0) they stay at the published phase durations.
+    """
+    ft_arr = (
+        np.asarray(frame_times_s, dtype=np.float64)
+        if (frame_times_s is not None and len(frame_times_s) == joints_world.shape[0])
+        else None
+    )
     n = joints_world.shape[0]
     if n < 6:
         raise ValueError(f"Delivery clip too short for event spotting ({n} frames).")
@@ -143,6 +382,7 @@ def detect_delivery_events(
     nb_wri_r = j_raw[:, nb_wri_idx]
     pelv = j[:, JOINT_IDX["pelv"]]
     f_ank = j[:, f_ank_idx]
+    f_toe = j[:, JOINT_IDX["ltoe" if is_right else "rtoe"]]
     r_ank = j[:, r_ank_idx]
 
     # 1. BALL RELEASE (BR) WITH STRICT SANITY GATES (EXP-007 B1)
@@ -277,7 +517,7 @@ def detect_delivery_events(
         valid_candidates.append((local_omega, sc, br_ff_c, t, is_bracket))
 
     if valid_candidates:
-        # Group adjacent candidate frames into contiguous overhead passes and pick the highest-speed/score pass!
+        # Group adjacent candidate frames into contiguous overhead passes
         valid_candidates.sort(key=lambda x: x[3])
         passes: List[List[tuple]] = [[valid_candidates[0]]]
         for item in valid_candidates[1:]:
@@ -286,8 +526,16 @@ def detect_delivery_events(
             else:
                 passes.append([item])
 
-        # Select pass with highest peak angular velocity (breaks ties via composite score)
-        best_pass = max(passes, key=lambda p_list: (max(x[0] for x in p_list), max(x[1] for x in p_list)))
+        # Release is the EARLIEST strong pass (RealVideoAudit Q19; independent benchmark: 5% of releases locked onto
+        # a second raised arm after the follow-through). A pass is strong when its peak forward speed, capped at a
+        # physically possible 3,000 deg/s so a keypoint jump cannot dominate, reaches 40% of the fastest pass and
+        # 800 deg/s. Ties within a pass break by the composite score.
+        def _peak(p_list: List[tuple]) -> float:
+            return min(max(x[0] for x in p_list), RELEASE_PASS_OMEGA_CAP_DPS)
+
+        top_peak = max(_peak(p_list) for p_list in passes)
+        strong = [p_list for p_list in passes if _peak(p_list) >= max(800.0, 0.40 * top_peak)] or passes
+        best_pass = min(strong, key=lambda p_list: p_list[0][3])
         best_item = max(best_pass, key=lambda x: (1 if x[4] else 0, x[1]))
         _, _, br_ff, br_idx, is_cross = best_item
 
@@ -303,9 +551,29 @@ def detect_delivery_events(
                 # Parabolic peak on wrist overhead height
                 br_ff = _parabolic_peak(r_cor_r, br_idx)
 
-        br_unc_ms = math.hypot(2.5 if is_cross else 4.5, (350.0 if is_cross else 500.0) / max(fps, 1.0))
+        br_unc_base_ms = math.hypot(2.5 if is_cross else 4.5, (350.0 if is_cross else 500.0) / max(fps, 1.0))
+        # Definition spread: the true release can sit anywhere in a 15.3 deg (1 SD) band of arm angle, which the
+        # arm sweeps through in RELEASE_ARM_ANGLE_SD_DEG / omega seconds (omega measured here, floored at the
+        # 220 deg/s gate so a slow arm never gives an infinite or negative value).
+        omega_br = max(abs(float(_interp_frame_1d(arm_omega_dps, br_ff))), 220.0)
+        br_def_ms = 1000.0 * RELEASE_ARM_ANGLE_SD_DEG / omega_br
+        br_unc_ms = math.hypot(br_unc_base_ms, br_def_ms)
         br_conf = 0.88 if fps >= 100.0 else (0.76 if fps >= 48.0 else 0.62)
         br_method = "overhead_circumduction_crossing" if is_cross else "overhead_circumduction_peak"
+        if ball_release is not None:
+            sep_ff, sep_sigma_ms = float(ball_release[0]), float(ball_release[1])
+            pass_lo = min(x[3] for x in best_pass) - max(2.0, 0.04 * fps)
+            pass_hi = max(x[3] for x in best_pass) + max(2.0, 0.06 * fps)
+            if pass_lo <= sep_ff <= pass_hi and 0.0 <= sep_ff <= n - 1:
+                br_ff = sep_ff
+                br_unc_ms = sep_sigma_ms
+                br_method = "ball_hand_separation"
+                br_conf = 0.9
+            else:
+                warnings.append(
+                    f"Ball separation from the hand (frame {sep_ff:.1f}) did not fall inside the overhead arm "
+                    "pass, so release was kept at the arm-angle estimate."
+                )
     else:
         # Strict refusal: NO weak fallback! Clip lacks a valid overhead delivery release.
         is_complete = False
@@ -320,16 +588,35 @@ def detect_delivery_events(
             "Delivery metrics and coaching cues are suppressed."
         )
 
-    br_ev = _make_event(br_ff, fps, n, br_conf, br_method, br_unc_ms, source_frame_indices)
+    br_ev = _make_event(br_ff, fps, n, br_conf, br_method, br_unc_ms, source_frame_indices, ft_arr)
 
-    # 2. FRONT FOOT CONTACT (FFC) — Felton (2019) prior = 108 ms before BR, window [BR - 210 ms, BR - 45 ms]
-    ffc_min = max(1, int(math.floor(br_ff - 0.21 * fps)))
-    ffc_max = max(ffc_min + 1, min(int(math.floor(br_ff - max(1.0, 0.045 * fps))), n - 2))
+    # Tempo (RealVideoAudit Q19): with an uncertain frame rate, search windows and priors follow how fast this arm
+    # swung relative to a typical fast bowler, within +-2 sigma of the rate's uncertainty. The measured arm speed
+    # scales with the rate used, so the windows stay put in frames when an estimated rate is off.
+    tempo = 1.0
+    rel = max(float(capture_fps_rel_sigma), 0.0)
+    if rel > 0.0 and is_complete:
+        q_frames = fastest_quarter_turn_frames(joints_world, smooth_fps=fps)
+        if q_frames:
+            raw_tempo = TEMPO_REF_ARM_DPS * q_frames / (90.0 * max(fps, 1.0))
+            tempo = float(np.clip(raw_tempo, 1.0 / (1.0 + 2.0 * rel), 1.0 + 2.0 * rel))
+
+    # Image-space foot plants (RealVideoAudit F3): 2D foot keypoints need no gravity or field of view.
+    plants_2d: Optional[_FootPlants2D] = None
+    if joints2d_px is not None and np.asarray(joints2d_px).shape[:2] == (n, 24):
+        plants_2d = _FootPlants2D(np.asarray(joints2d_px, dtype=np.float64), fps, is_right, image_motion=camera_moving)
+
+    # 2. FRONT FOOT CONTACT (FFC): repo search prior 108 ms before BR, window [BR - 210 ms, BR - 45 ms] x tempo
+    ffc_min = max(1, int(math.floor(br_ff - 0.21 * tempo * fps)))
+    ffc_max = max(ffc_min + 1, min(int(math.floor(br_ff - max(1.0, 0.045 * tempo * fps))), n - 2))
     if ffc_max <= ffc_min:
         ffc_min = max(0, int(br_ff) - 3)
         ffc_max = max(ffc_min + 1, int(br_ff) - 1)
 
-    f_y = f_ank[:, 1]
+    # Front-foot height is the lowest point of the sole, not the ankle joint: on a heel-first landing the ankle
+    # reaches its planted height only once the foot has rolled flat (`foot_sole_height`). The flat pitch comes from
+    # the 80 ms before release, when the front foot is planted.
+    f_y = foot_sole_height(f_ank, f_toe, int(math.floor(br_ff - max(1.0, 0.08 * fps))), int(math.floor(br_ff)) + 1)
     f_vy = np.gradient(f_y) * fps
     f_ay = np.gradient(f_vy) * fps
     f_reach_x = f_ank[:, 0] - pelv[:, 0]
@@ -363,13 +650,25 @@ def detect_delivery_events(
                 c_td = min(float(ffc_max), c_hi + min(0.025 / v_down, 0.020) * fps)
             candidates.append(c_td)
 
-    ffc_prior_s = FELTON_2019_FFC_BR_MS / 1000.0
+    ffc_prior_s = tempo * EVENT_PRIOR_FFC_BR_MS / 1000.0
+    ffc_2d = (
+        plants_2d.front_plant_onset(br_ff, lo=br_ff - 0.40 * tempo * fps, hi=br_ff - max(1.0, 0.03 * tempo * fps))
+        if (plants_2d is not None and is_complete)
+        else None
+    )
+    # The 3D touchdown crossing stays first where it fires (it matched hand-marked landings best on the audit
+    # clips); the 2D plant replaces the weak deceleration-peak fallback.
     if candidates:
         target_ffc = br_ff - ffc_prior_s * fps
         ffc_ff = min(candidates, key=lambda c: abs(c - target_ffc))
         ffc_method = "front_foot_ground_touchdown"
         ffc_conf = 0.85 if f_ank_vis_ratio >= 0.40 else 0.28
         ffc_unc_ms = math.hypot(6.5, 600.0 / max(fps, 1.0))
+    elif ffc_2d is not None:
+        ffc_ff = ffc_2d
+        ffc_method = "front_foot_2d_plant_onset"
+        ffc_conf = 0.80 if f_ank_vis_ratio >= 0.40 else 0.28
+        ffc_unc_ms = math.hypot(8.0, 600.0 / max(fps, 1.0))
     else:
         win = np.arange(ffc_min, min(ffc_max + 1, n))
         h_penalty = np.maximum(f_y[win] - ground_y, 0.0) / 0.10
@@ -388,9 +687,9 @@ def detect_delivery_events(
     # Honest boundary / causality clamp flagging (EXP-007 B7)
     ffc_clamped = False
     if ffc_ff >= br_ff - 0.5:
-        ffc_ff = max(0.0, br_ff - max(1.0, 0.08 * fps))
+        ffc_ff = max(0.0, br_ff - max(1.0, 0.08 * tempo * fps))
         ffc_clamped = True
-    elif ffc_ff <= ffc_min + 0.25 and not candidates:
+    elif ffc_ff <= ffc_min + 0.25 and not candidates and ffc_2d is None:
         ffc_clamped = True
 
     if ffc_clamped:
@@ -403,7 +702,7 @@ def detect_delivery_events(
         )
     if not is_complete:
         ffc_conf = min(ffc_conf, 0.20)
-    ffc_ev = _make_event(ffc_ff, fps, n, ffc_conf, ffc_method, ffc_unc_ms, source_frame_indices)
+    ffc_ev = _make_event(ffc_ff, fps, n, ffc_conf, ffc_method, ffc_unc_ms, source_frame_indices, ft_arr)
 
     # 3. UPPER ARM HORIZONTAL (UAH) — strictly inside [FFC, BR)
     uarm_vec = b_elb - b_sho
@@ -424,6 +723,7 @@ def detect_delivery_events(
                         "humerus_horizontal_crossing",
                         math.hypot(4.0, 450.0 / max(fps, 1.0)),
                         source_frame_indices,
+                        ft_arr,
                     )
                     break
         if uah_ev is None:
@@ -440,11 +740,12 @@ def detect_delivery_events(
                     "humerus_horizontal_nearest_in_ffc_br",
                     math.hypot(7.0, 600.0 / max(fps, 1.0)),
                     source_frame_indices,
+                    ft_arr,
                 )
 
-    # 4. BACK FOOT CONTACT (BFC) — Felton (2019) prior = 192 ms before FFC, window [FFC - 360 ms, FFC - 90 ms]
-    bfc_min = max(0, int(math.floor(ffc_ff - 0.36 * fps)))
-    bfc_max = max(bfc_min + 1, min(int(math.floor(ffc_ff - max(1.0, 0.09 * fps))), n - 2))
+    # 4. BACK FOOT CONTACT (BFC): repo search prior 192 ms before FFC, window [FFC - 360 ms, FFC - 90 ms] x tempo
+    bfc_min = max(0, int(math.floor(ffc_ff - 0.36 * tempo * fps)))
+    bfc_max = max(bfc_min + 1, min(int(math.floor(ffc_ff - max(1.0, 0.09 * tempo * fps))), n - 2))
     if bfc_max >= int(ffc_ff):
         bfc_max = max(0, int(ffc_ff) - 1)
         bfc_min = max(0, min(bfc_min, bfc_max))
@@ -485,13 +786,23 @@ def detect_delivery_events(
                 c_td = min(float(bfc_max), c_hi + min(0.025 / v_down, 0.020) * fps)
             bfc_candidates.append(c_td)
 
-    stride_prior_s = FELTON_2019_STRIDE_MS / 1000.0
+    stride_prior_s = tempo * EVENT_PRIOR_STRIDE_MS / 1000.0
+    bfc_2d = (
+        plants_2d.rear_plant_onset(ffc_ff, lo=ffc_ff - 0.45 * tempo * fps, hi=ffc_ff - max(1.0, 0.05 * tempo * fps))
+        if (plants_2d is not None and is_complete)
+        else None
+    )
     if bfc_candidates:
         target_bfc = ffc_ff - stride_prior_s * fps
         bfc_ff = min(bfc_candidates, key=lambda c: abs(c - target_bfc))
         bfc_conf = 0.85 if r_ank_vis_ratio >= 0.40 else 0.28
         bfc_method = "rear_foot_ground_touchdown"
         bfc_unc_ms = math.hypot(10.5, 700.0 / max(fps, 1.0))
+    elif bfc_2d is not None:
+        bfc_ff = bfc_2d
+        bfc_conf = 0.80 if r_ank_vis_ratio >= 0.40 else 0.28
+        bfc_method = "rear_foot_2d_plant_onset"
+        bfc_unc_ms = math.hypot(10.0, 650.0 / max(fps, 1.0))
     else:
         b_height_score = -((r_y[win_b] - r_ground) / 0.06)
         b_vel_score = -np.abs(r_vy[win_b]) / max(float(np.max(np.abs(r_vy[win_b]))), 0.5)
@@ -510,9 +821,8 @@ def detect_delivery_events(
     if bfc_ff >= ffc_ff - 0.5:
         bfc_ff = max(0.0, ffc_ff - 1.0)
         bfc_clamped = True
-    elif (bfc_ff <= bfc_min + 0.25 or bfc_ff >= bfc_max - 0.25) and not bfc_candidates:
+    elif (bfc_ff <= bfc_min + 0.25 or bfc_ff >= bfc_max - 0.25) and not bfc_candidates and bfc_2d is None:
         bfc_clamped = True
-
     if bfc_clamped:
         bfc_method += "_boundary_clamped"
         bfc_conf = min(bfc_conf, 0.24)
@@ -523,7 +833,7 @@ def detect_delivery_events(
         )
     if not is_complete:
         bfc_conf = min(bfc_conf, 0.20)
-    bfc_ev = _make_event(bfc_ff, fps, n, bfc_conf, bfc_method, bfc_unc_ms, source_frame_indices)
+    bfc_ev = _make_event(bfc_ff, fps, n, bfc_conf, bfc_method, bfc_unc_ms, source_frame_indices, ft_arr)
 
     # 5. FOLLOW-THROUGH PEAK (FT)
     ft_start = min(n - 1, int(math.ceil(br_ff + max(1.0, 0.04 * fps))))
@@ -541,6 +851,7 @@ def detect_delivery_events(
             "post_release_trunk_flexion_peak",
             math.hypot(8.0, 600.0 / max(fps, 1.0)),
             source_frame_indices,
+            ft_arr,
         )
 
     stride_ms = max((ffc_ev.timestamp_s - bfc_ev.timestamp_s) * 1000.0, 1.0)

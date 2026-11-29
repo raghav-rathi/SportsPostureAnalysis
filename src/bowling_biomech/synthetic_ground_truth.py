@@ -12,10 +12,10 @@ import math
 from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
-import cv2
 import numpy as np
 
-from bowling_biomech.constants import JOINT_IDX, MCC_PITCH_LANDMARKS_M, SMPL24_JOINTS
+# JOINT_IDX, MCC_PITCH_LANDMARKS_M and SMPL24_JOINTS are re-exported for the validation scripts.
+from bowling_biomech.constants import JOINT_IDX, MCC_PITCH_LANDMARKS_M, SMPL24_JOINTS  # noqa: F401
 from bowling_biomech.schemas import BowlingArm
 from bowling_biomech.stage1_pitch_calibration import (
     MCC_LAW7_LANDMARKS_M,
@@ -43,13 +43,27 @@ class SyntheticDeliveryParams:
     shoulder_yaw_bfc_deg: float = 210.0
     shoulder_counter_rot_deg: float = 16.0
     delayed_arm_ffc_deg: float = 148.0     # Bowling arm behind global vertical at FFC
-    br_phi_deg: float = 8.0                # True arm angle past vertical at BR (randomize in benchmarks!)
+    br_phi_deg: float = 8.0                # True arm angle past vertical at BR; vary it with sample_release_arm_angle_deg
     rear_hip_bfc_deg: float = 145.0        # Trunk-thigh rear hip angle at BFC
     pelvic_drop_ffc_deg: float = 4.0       # Frontal pelvic tilt at FFC
     follow_through_drift_deg: float = 6.0  # Lateral drift post-release
     sprint_lean_deg: float = 4.0           # Pre-BFC forward sprint lean (set 12-18 deg for stress tests)
     approach_angle_deg: float = 0.0        # Non-zero angled run-up relative to +X pitch axis
     stature_m: float = 1.85
+    second_arm_pass: bool = False          # N20: a slower second overhead arm swing after follow-through (needs duration_s >= br_time_s + 0.85)
+
+
+# Between-bowler SD of the bowling-shoulder angle at release (Worthington, King & Ranson 2013: 219.4 +- 15.3 deg).
+RELEASE_ARM_ANGLE_SD_DEG = 15.3
+
+
+def sample_release_arm_angle_deg(rng: np.random.Generator, mean_deg: float = 8.0) -> float:
+    """Draw a true release arm angle (deg past vertical) with the published between-bowler spread.
+
+    The detector's arm-angle prior sits at +8 deg; drawing the truth from N(mean, 15.3 deg) clipped to
+    [-25, 40] deg makes benchmarks and tests exercise release timing away from that prior (N9).
+    """
+    return float(np.clip(rng.normal(mean_deg, RELEASE_ARM_ANGLE_SD_DEG), -25.0, 40.0))
 
 
 def _rot_y(deg: float) -> np.ndarray:
@@ -190,6 +204,7 @@ def generate_synthetic_delivery(
 
     # Track exact arm horizontal time (UAH)
     uah_frame_float = None
+    side_bend_series = np.zeros(n_frames, dtype=np.float64)
 
     for i, t in enumerate(times):
         pelv_yaw, sh_yaw, drop_u = _pelv_yaw_and_drop_u(t)
@@ -313,7 +328,7 @@ def generate_synthetic_delivery(
                 s_u = _smoothstep(u_s, 0.0, 1.0)
                 f_y_bfc = 0.14 + 0.12 * abs(math.sin(2.0 * math.pi * 2.4 * params.bfc_time_s))
                 f_dx_bfc = 0.10 * math.sin(2.0 * math.pi * 2.4 * params.bfc_time_s)
-                f_hip_bfc_x = x_bfc + float((f_off_ffc if False else _hip_offsets_from_pelv(p_yaw_bfc, d_u_bfc)[0])[0])
+                f_hip_bfc_x = x_bfc + float(_hip_offsets_from_pelv(p_yaw_bfc, d_u_bfc)[0][0])
                 f_x_start = f_hip_bfc_x + f_dx_bfc
                 f_y_sw = f_y_bfc * (1.0 - s_u) + 0.18 * math.sin(math.pi * u_s) * (1.0 - 0.20 * u_s)
                 f_x_sw = f_x_start + (float(f_ank_fixed[0]) - f_x_start) * s_u
@@ -364,11 +379,15 @@ def generate_synthetic_delivery(
             phi = phi_ffc + (phi_br - phi_ffc) * (0.35 * u + 0.65 * u * u)
         else:
             dt = t - params.br_time_s
-            # Realistic follow-through deceleration settling smoothly ~115 deg past BR (does not loop overhead!)
+            # Follow-through deceleration settling smoothly ~115 deg past BR
             omega_br = (phi_br - phi_ffc) * 1.65 / max(params.br_time_s - params.ffc_time_s, 1e-5)
             max_ft_sweep = 115.0
             k_damp = max(omega_br / max_ft_sweep, 8.0)
             phi = phi_br + max_ft_sweep * (1.0 - math.exp(-k_damp * dt))
+            if params.second_arm_pass:
+                # N20 stress case: one more full forward circumduction (behind the shoulder, then over the top)
+                # starting 0.30 s after release and lasting 0.45 s, peak ~1200 deg/s, i.e. slower than the delivery.
+                phi += 360.0 * _smoothstep(t, params.br_time_s + 0.30, params.br_time_s + 0.75)
 
         if uah_frame_float is None and t >= params.ffc_time_s and phi >= -90.0:
             uah_frame_float = float(i)
@@ -381,7 +400,7 @@ def generate_synthetic_delivery(
         b_sho = rsho if is_right else lsho
         nb_sho = lsho if is_right else rsho
 
-        # Nearly straight bowling arm (172° internal elbow angle, legal <15° change)
+        # Straight bowling arm: shoulder, elbow, wrist and hand are collinear (180 deg internal elbow angle)
         b_elb = b_sho + upper_arm_l * b_arm_dir
         b_wri = b_elb + forearm_l * b_arm_dir
         b_han = b_wri + hand_l * b_arm_dir
@@ -417,6 +436,10 @@ def generate_synthetic_delivery(
             dtype=np.float64,
         )
         joints[i] = frame_j
+        hip_axis = rhip - lhip
+        side_bend_series[i] = math.degrees(
+            math.asin(float(np.clip(-sign_arm * np.dot(spine_dir, hip_axis) / max(float(np.linalg.norm(hip_axis)), 1e-9), -1.0, 1.0)))
+        )
 
     gt = {
         "bfc_frame": params.bfc_time_s * params.fps,
@@ -435,6 +458,10 @@ def generate_synthetic_delivery(
         "thorax_lat_flex_br_deg": params.thorax_lat_flex_br_deg,
         "shoulder_counter_rotation_deg": params.shoulder_counter_rot_deg,
         "delayed_arm_ffc_deg": params.delayed_arm_ffc_deg,
+        "br_phi_deg": params.br_phi_deg,
+        # Joint-style trunk side bend relative to the generator's own hip line (spine direction vs hip axis)
+        "trunk_side_bend_rel_pelvis_ffc_deg": float(np.interp(params.ffc_time_s * params.fps, np.arange(n_frames), side_bend_series)),
+        "trunk_side_bend_rel_pelvis_br_deg": float(np.interp(params.br_time_s * params.fps, np.arange(n_frames), side_bend_series)),
     }
     return joints, gt
 

@@ -1,0 +1,979 @@
+{
+  "benchmark": "independent_synthetic_v6",
+  "description": "Independent generator (no shared formulas with the extractor or synthetic_ground_truth.py); ground truth from generator parameters at true event times; production event detection, kinematics and Stage 4 on pose-like corrupted joints. Synthetic coverage is not real-video accuracy.",
+  "config": {
+    "trials_per_cell": 40,
+    "fps": [
+      30.0,
+      60.0,
+      120.0,
+      240.0
+    ],
+    "views": [
+      "side_on",
+      "rear",
+      "oblique"
+    ],
+    "seed": 20261128
+  },
+  "trials": 480,
+  "incomplete_deliveries": 7,
+  "release_locked_on_second_arm_pass": 9,
+  "left_right_swap_frames": 2317,
+  "event_timing": {
+    "30": {
+      "bfc": {
+        "mae_ms": 49.9,
+        "median_abs_ms": 10.2,
+        "bias_ms": 16.8
+      },
+      "ffc": {
+        "mae_ms": 50.0,
+        "median_abs_ms": 9.9,
+        "bias_ms": 32.2
+      },
+      "br": {
+        "mae_ms": 47.0,
+        "median_abs_ms": 10.5,
+        "bias_ms": 29.3
+      }
+    },
+    "60": {
+      "bfc": {
+        "mae_ms": 23.4,
+        "median_abs_ms": 10.8,
+        "bias_ms": -1.2
+      },
+      "ffc": {
+        "mae_ms": 20.1,
+        "median_abs_ms": 9.0,
+        "bias_ms": 5.3
+      },
+      "br": {
+        "mae_ms": 19.3,
+        "median_abs_ms": 8.9,
+        "bias_ms": 5.0
+      }
+    },
+    "120": {
+      "bfc": {
+        "mae_ms": 41.7,
+        "median_abs_ms": 12.4,
+        "bias_ms": 8.1
+      },
+      "ffc": {
+        "mae_ms": 34.1,
+        "median_abs_ms": 8.3,
+        "bias_ms": 22.2
+      },
+      "br": {
+        "mae_ms": 36.0,
+        "median_abs_ms": 9.6,
+        "bias_ms": 21.3
+      }
+    },
+    "240": {
+      "bfc": {
+        "mae_ms": 23.1,
+        "median_abs_ms": 10.3,
+        "bias_ms": -1.1
+      },
+      "ffc": {
+        "mae_ms": 24.4,
+        "median_abs_ms": 10.2,
+        "bias_ms": 2.6
+      },
+      "br": {
+        "mae_ms": 28.2,
+        "median_abs_ms": 12.1,
+        "bias_ms": -3.9
+      }
+    }
+  },
+  "per_metric": {
+    "runup_speed_mps": {
+      "n": 463,
+      "suppressed": 17,
+      "coverage_95_pct": 98.7,
+      "bias": -0.034,
+      "rmse": 0.299,
+      "median_sigma": 0.36,
+      "unit": "m/s",
+      "floor_sigma": 0.3,
+      "grades": {
+        "moderate": 294,
+        "high": 163,
+        "low": 6
+      },
+      "top_suppression_reasons": {
+        "Suppressed: clip did not contain a verified high-speed overhead ball release (truncated, g": 7,
+        "Suppressed: anchor event detection confidence too low (0.24": 5,
+        "Suppressed: high 3D joint localization uncertainty (0.18 m) due to occlusion or motion blu": 3
+      },
+      "by_fps": {
+        "30": {
+          "n": 114,
+          "coverage_95_pct": 99.1,
+          "rmse": 0.356
+        },
+        "60": {
+          "n": 117,
+          "coverage_95_pct": 99.1,
+          "rmse": 0.206
+        },
+        "120": {
+          "n": 115,
+          "coverage_95_pct": 97.4,
+          "rmse": 0.359
+        },
+        "240": {
+          "n": 117,
+          "coverage_95_pct": 99.1,
+          "rmse": 0.249
+        }
+      }
+    },
+    "stride_length_pct_stature": {
+      "n": 432,
+      "suppressed": 48,
+      "coverage_95_pct": 95.4,
+      "bias": -8.498,
+      "rmse": 11.576,
+      "median_sigma": 8.33,
+      "unit": "% stature",
+      "floor_sigma": 5.75,
+      "grades": {
+        "low": 88,
+        "moderate": 344
+      },
+      "top_suppression_reasons": {
+        "Suppressed: clip did not contain a verified high-speed overhead ball release (truncated, g": 7,
+        "Suppressed: anchor event detection confidence too low (0.24": 6,
+        "Suppressed: high 3D joint localization uncertainty (0.18 m) due to occlusion or motion blu": 3
+      },
+      "by_fps": {
+        "30": {
+          "n": 102,
+          "coverage_95_pct": 98.0,
+          "rmse": 10.792
+        },
+        "60": {
+          "n": 108,
+          "coverage_95_pct": 97.2,
+          "rmse": 9.482
+        },
+        "120": {
+          "n": 109,
+          "coverage_95_pct": 96.3,
+          "rmse": 12.428
+        },
+        "240": {
+          "n": 113,
+          "coverage_95_pct": 90.3,
+          "rmse": 13.124
+        }
+      }
+    },
+    "front_knee_ffc_deg": {
+      "n": 192,
+      "suppressed": 288,
+      "coverage_95_pct": 93.2,
+      "bias": -0.842,
+      "rmse": 12.747,
+      "median_sigma": 11.105,
+      "unit": "deg",
+      "floor_sigma": 7.87,
+      "grades": {
+        "moderate": 140,
+        "high": 38,
+        "low": 14
+      },
+      "top_suppression_reasons": {
+        "Suppressed: camera azimuth (2 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 14,
+        "Suppressed: camera azimuth (14 deg, view=rear_behind_bowler) cannot reliably resolve sagit": 14,
+        "Suppressed: camera azimuth (7 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 12
+      },
+      "by_fps": {
+        "30": {
+          "n": 46,
+          "coverage_95_pct": 95.7,
+          "rmse": 10.263
+        },
+        "60": {
+          "n": 50,
+          "coverage_95_pct": 92.0,
+          "rmse": 12.993
+        },
+        "120": {
+          "n": 48,
+          "coverage_95_pct": 95.8,
+          "rmse": 11.702
+        },
+        "240": {
+          "n": 48,
+          "coverage_95_pct": 89.6,
+          "rmse": 15.368
+        }
+      }
+    },
+    "front_knee_br_deg": {
+      "n": 211,
+      "suppressed": 269,
+      "coverage_95_pct": 96.2,
+      "bias": -2.716,
+      "rmse": 10.154,
+      "median_sigma": 10.43,
+      "unit": "deg",
+      "floor_sigma": 7.87,
+      "grades": {
+        "high": 62,
+        "moderate": 135,
+        "low": 14
+      },
+      "top_suppression_reasons": {
+        "Suppressed: camera azimuth (2 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 14,
+        "Suppressed: camera azimuth (14 deg, view=rear_behind_bowler) cannot reliably resolve sagit": 14,
+        "Suppressed: camera azimuth (7 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 12
+      },
+      "by_fps": {
+        "30": {
+          "n": 55,
+          "coverage_95_pct": 94.5,
+          "rmse": 10.547
+        },
+        "60": {
+          "n": 54,
+          "coverage_95_pct": 98.1,
+          "rmse": 9.29
+        },
+        "120": {
+          "n": 54,
+          "coverage_95_pct": 96.3,
+          "rmse": 10.693
+        },
+        "240": {
+          "n": 48,
+          "coverage_95_pct": 95.8,
+          "rmse": 10.0
+        }
+      }
+    },
+    "front_knee_change_deg": {
+      "n": 147,
+      "suppressed": 333,
+      "coverage_95_pct": 98.6,
+      "bias": -1.071,
+      "rmse": 10.274,
+      "median_sigma": 12.5,
+      "unit": "deg",
+      "floor_sigma": 7.87,
+      "grades": {
+        "high": 15,
+        "moderate": 125,
+        "low": 7
+      },
+      "top_suppression_reasons": {
+        "Suppressed: camera azimuth (2 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 14,
+        "Suppressed: camera azimuth (14 deg, view=rear_behind_bowler) cannot reliably resolve sagit": 14,
+        "Suppressed: camera azimuth (7 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 12
+      },
+      "by_fps": {
+        "30": {
+          "n": 36,
+          "coverage_95_pct": 97.2,
+          "rmse": 10.297
+        },
+        "60": {
+          "n": 38,
+          "coverage_95_pct": 100.0,
+          "rmse": 9.059
+        },
+        "120": {
+          "n": 37,
+          "coverage_95_pct": 97.3,
+          "rmse": 12.736
+        },
+        "240": {
+          "n": 36,
+          "coverage_95_pct": 100.0,
+          "rmse": 8.463
+        }
+      }
+    },
+    "trunk_flexion_ffc_deg": {
+      "n": 315,
+      "suppressed": 165,
+      "coverage_95_pct": 100.0,
+      "bias": 0.69,
+      "rmse": 6.928,
+      "median_sigma": 21.89,
+      "unit": "deg",
+      "floor_sigma": 21.197,
+      "grades": {
+        "low": 315
+      },
+      "top_suppression_reasons": {
+        "Suppressed: camera azimuth (2 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 14,
+        "Suppressed: camera azimuth (14 deg, view=rear_behind_bowler) cannot reliably resolve sagit": 14,
+        "Suppressed: camera azimuth (7 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 12
+      },
+      "by_fps": {
+        "30": {
+          "n": 71,
+          "coverage_95_pct": 100.0,
+          "rmse": 7.23
+        },
+        "60": {
+          "n": 85,
+          "coverage_95_pct": 100.0,
+          "rmse": 6.281
+        },
+        "120": {
+          "n": 78,
+          "coverage_95_pct": 100.0,
+          "rmse": 7.282
+        },
+        "240": {
+          "n": 81,
+          "coverage_95_pct": 100.0,
+          "rmse": 6.954
+        }
+      }
+    },
+    "trunk_flexion_br_deg": {
+      "n": 299,
+      "suppressed": 181,
+      "coverage_95_pct": 100.0,
+      "bias": -2.191,
+      "rmse": 9.95,
+      "median_sigma": 22.29,
+      "unit": "deg",
+      "floor_sigma": 21.197,
+      "grades": {
+        "low": 299
+      },
+      "top_suppression_reasons": {
+        "Suppressed: camera azimuth (2 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 14,
+        "Suppressed: camera azimuth (14 deg, view=rear_behind_bowler) cannot reliably resolve sagit": 14,
+        "Suppressed: camera azimuth (7 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 12
+      },
+      "by_fps": {
+        "30": {
+          "n": 74,
+          "coverage_95_pct": 100.0,
+          "rmse": 9.383
+        },
+        "60": {
+          "n": 81,
+          "coverage_95_pct": 100.0,
+          "rmse": 8.148
+        },
+        "120": {
+          "n": 70,
+          "coverage_95_pct": 100.0,
+          "rmse": 8.849
+        },
+        "240": {
+          "n": 74,
+          "coverage_95_pct": 100.0,
+          "rmse": 12.856
+        }
+      }
+    },
+    "trunk_flexion_delta_deg": {
+      "n": 274,
+      "suppressed": 206,
+      "coverage_95_pct": 98.5,
+      "bias": -3.176,
+      "rmse": 9.016,
+      "median_sigma": 13.655,
+      "unit": "deg",
+      "floor_sigma": 11.097,
+      "grades": {
+        "moderate": 257,
+        "low": 17
+      },
+      "top_suppression_reasons": {
+        "Suppressed: camera azimuth (2 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 14,
+        "Suppressed: camera azimuth (14 deg, view=rear_behind_bowler) cannot reliably resolve sagit": 14,
+        "Suppressed: camera azimuth (7 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 12
+      },
+      "by_fps": {
+        "30": {
+          "n": 63,
+          "coverage_95_pct": 100.0,
+          "rmse": 7.493
+        },
+        "60": {
+          "n": 77,
+          "coverage_95_pct": 100.0,
+          "rmse": 7.038
+        },
+        "120": {
+          "n": 65,
+          "coverage_95_pct": 100.0,
+          "rmse": 8.077
+        },
+        "240": {
+          "n": 69,
+          "coverage_95_pct": 94.2,
+          "rmse": 12.441
+        }
+      }
+    },
+    "thorax_lat_flex_ffc_deg": {
+      "n": 270,
+      "suppressed": 210,
+      "coverage_95_pct": 99.6,
+      "bias": -0.104,
+      "rmse": 7.525,
+      "median_sigma": 10.815,
+      "unit": "deg",
+      "floor_sigma": 9.1,
+      "grades": {
+        "moderate": 227,
+        "high": 43
+      },
+      "top_suppression_reasons": {
+        "Suppressed: camera azimuth (92 deg, view=side_on_right) cannot reliably resolve coronal (f": 11,
+        "Suppressed: camera azimuth (103 deg, view=side_on_right) cannot reliably resolve coronal (": 8,
+        "Suppressed: camera azimuth (99 deg, view=side_on_right) cannot reliably resolve coronal (f": 7
+      },
+      "by_fps": {
+        "30": {
+          "n": 62,
+          "coverage_95_pct": 100.0,
+          "rmse": 6.377
+        },
+        "60": {
+          "n": 70,
+          "coverage_95_pct": 98.6,
+          "rmse": 7.618
+        },
+        "120": {
+          "n": 68,
+          "coverage_95_pct": 100.0,
+          "rmse": 7.959
+        },
+        "240": {
+          "n": 70,
+          "coverage_95_pct": 100.0,
+          "rmse": 7.925
+        }
+      }
+    },
+    "thorax_lat_flex_br_deg": {
+      "n": 234,
+      "suppressed": 246,
+      "coverage_95_pct": 97.4,
+      "bias": -1.744,
+      "rmse": 10.392,
+      "median_sigma": 11.375,
+      "unit": "deg",
+      "floor_sigma": 9.1,
+      "grades": {
+        "moderate": 224,
+        "high": 10
+      },
+      "top_suppression_reasons": {
+        "Suppressed: camera azimuth (92 deg, view=side_on_right) cannot reliably resolve coronal (f": 11,
+        "Suppressed: camera azimuth (103 deg, view=side_on_right) cannot reliably resolve coronal (": 8,
+        "Suppressed: camera azimuth (99 deg, view=side_on_right) cannot reliably resolve coronal (f": 7
+      },
+      "by_fps": {
+        "30": {
+          "n": 57,
+          "coverage_95_pct": 100.0,
+          "rmse": 9.6
+        },
+        "60": {
+          "n": 61,
+          "coverage_95_pct": 95.1,
+          "rmse": 10.397
+        },
+        "120": {
+          "n": 61,
+          "coverage_95_pct": 100.0,
+          "rmse": 8.371
+        },
+        "240": {
+          "n": 55,
+          "coverage_95_pct": 94.5,
+          "rmse": 12.896
+        }
+      }
+    },
+    "pelvis_alignment_bfc_deg": {
+      "n": 395,
+      "suppressed": 85,
+      "coverage_95_pct": 99.5,
+      "bias": 1.642,
+      "rmse": 12.225,
+      "median_sigma": 19.02,
+      "unit": "deg",
+      "floor_sigma": 17.61,
+      "grades": {
+        "low": 196,
+        "moderate": 199
+      },
+      "top_suppression_reasons": {
+        "Suppressed: clip did not contain a verified high-speed overhead ball release (truncated, g": 7,
+        "Suppressed: anchor event detection confidence too low (0.24": 5,
+        "Suppressed: high 3D joint localization uncertainty (0.18 m) due to occlusion or motion blu": 3
+      },
+      "by_fps": {
+        "30": {
+          "n": 94,
+          "coverage_95_pct": 98.9,
+          "rmse": 14.326
+        },
+        "60": {
+          "n": 98,
+          "coverage_95_pct": 100.0,
+          "rmse": 10.028
+        },
+        "120": {
+          "n": 101,
+          "coverage_95_pct": 99.0,
+          "rmse": 14.061
+        },
+        "240": {
+          "n": 102,
+          "coverage_95_pct": 100.0,
+          "rmse": 9.86
+        }
+      }
+    },
+    "shoulder_alignment_bfc_deg": {
+      "n": 435,
+      "suppressed": 45,
+      "coverage_95_pct": 99.5,
+      "bias": -0.174,
+      "rmse": 12.216,
+      "median_sigma": 18.65,
+      "unit": "deg",
+      "floor_sigma": 17.61,
+      "grades": {
+        "low": 180,
+        "moderate": 255
+      },
+      "top_suppression_reasons": {
+        "Suppressed: clip did not contain a verified high-speed overhead ball release (truncated, g": 7,
+        "Suppressed: anchor event detection confidence too low (0.24": 5,
+        "Suppressed: high 3D joint localization uncertainty (0.18 m) due to occlusion or motion blu": 3
+      },
+      "by_fps": {
+        "30": {
+          "n": 104,
+          "coverage_95_pct": 99.0,
+          "rmse": 16.279
+        },
+        "60": {
+          "n": 110,
+          "coverage_95_pct": 100.0,
+          "rmse": 9.021
+        },
+        "120": {
+          "n": 109,
+          "coverage_95_pct": 99.1,
+          "rmse": 13.525
+        },
+        "240": {
+          "n": 112,
+          "coverage_95_pct": 100.0,
+          "rmse": 8.694
+        }
+      }
+    },
+    "shoulder_counter_rotation_deg": {
+      "n": 381,
+      "suppressed": 99,
+      "coverage_95_pct": 99.5,
+      "bias": 0.18,
+      "rmse": 13.753,
+      "median_sigma": 18.86,
+      "unit": "deg",
+      "floor_sigma": 17.61,
+      "grades": {
+        "low": 180,
+        "moderate": 201
+      },
+      "top_suppression_reasons": {
+        "Suppressed: clip did not contain a verified high-speed overhead ball release (truncated, g": 7,
+        "Suppressed: anchor event detection confidence too low (0.24": 6,
+        "Suppressed: high 3D joint localization uncertainty (0.18 m) due to occlusion or motion blu": 3
+      },
+      "by_fps": {
+        "30": {
+          "n": 93,
+          "coverage_95_pct": 98.9,
+          "rmse": 18.253
+        },
+        "60": {
+          "n": 96,
+          "coverage_95_pct": 100.0,
+          "rmse": 6.843
+        },
+        "120": {
+          "n": 97,
+          "coverage_95_pct": 99.0,
+          "rmse": 18.493
+        },
+        "240": {
+          "n": 95,
+          "coverage_95_pct": 100.0,
+          "rmse": 5.993
+        }
+      }
+    },
+    "hip_shoulder_sep_bfc_deg": {
+      "n": 346,
+      "suppressed": 134,
+      "coverage_95_pct": 99.1,
+      "bias": 1.874,
+      "rmse": 12.887,
+      "median_sigma": 19.43,
+      "unit": "deg",
+      "floor_sigma": 17.61,
+      "grades": {
+        "low": 198,
+        "moderate": 148
+      },
+      "top_suppression_reasons": {
+        "Suppressed: clip did not contain a verified high-speed overhead ball release (truncated, g": 7,
+        "Suppressed: anchor event detection confidence too low (0.24": 5,
+        "Suppressed: this clip's measurement uncertainty (+-17.1 deg, before the literature accurac": 4
+      },
+      "by_fps": {
+        "30": {
+          "n": 75,
+          "coverage_95_pct": 97.3,
+          "rmse": 15.269
+        },
+        "60": {
+          "n": 88,
+          "coverage_95_pct": 98.9,
+          "rmse": 11.915
+        },
+        "120": {
+          "n": 92,
+          "coverage_95_pct": 100.0,
+          "rmse": 12.379
+        },
+        "240": {
+          "n": 91,
+          "coverage_95_pct": 100.0,
+          "rmse": 12.129
+        }
+      }
+    },
+    "max_hip_shoulder_sep_deg": {
+      "n": 352,
+      "suppressed": 128,
+      "coverage_95_pct": 97.7,
+      "bias": 3.561,
+      "rmse": 34.373,
+      "median_sigma": 19.195,
+      "unit": "deg",
+      "floor_sigma": 17.61,
+      "grades": {
+        "low": 202,
+        "moderate": 150
+      },
+      "top_suppression_reasons": {
+        "Suppressed: clip did not contain a verified high-speed overhead ball release (truncated, g": 7,
+        "Suppressed: anchor event detection confidence too low (0.24": 6,
+        "Suppressed: this clip's measurement uncertainty (+-15.7 deg, before the literature accurac": 4
+      },
+      "by_fps": {
+        "30": {
+          "n": 88,
+          "coverage_95_pct": 97.7,
+          "rmse": 15.055
+        },
+        "60": {
+          "n": 93,
+          "coverage_95_pct": 98.9,
+          "rmse": 35.94
+        },
+        "120": {
+          "n": 87,
+          "coverage_95_pct": 94.3,
+          "rmse": 55.292
+        },
+        "240": {
+          "n": 84,
+          "coverage_95_pct": 100.0,
+          "rmse": 10.828
+        }
+      }
+    },
+    "delayed_arm_ffc_deg": {
+      "n": 147,
+      "suppressed": 333,
+      "coverage_95_pct": 97.3,
+      "bias": -4.223,
+      "rmse": 23.409,
+      "median_sigma": 18.82,
+      "unit": "deg",
+      "floor_sigma": 17.59,
+      "grades": {
+        "moderate": 109,
+        "low": 38
+      },
+      "top_suppression_reasons": {
+        "Suppressed: effective rate is 60.0 fps (~38 deg/frame)": 118,
+        "Suppressed: effective rate is 30.0 fps (~77 deg/frame)": 113,
+        "Suppressed: camera azimuth (2 deg, view=rear_behind_bowler) cannot reliably resolve high-v": 9
+      },
+      "by_fps": {
+        "120": {
+          "n": 72,
+          "coverage_95_pct": 97.2,
+          "rmse": 23.559
+        },
+        "240": {
+          "n": 75,
+          "coverage_95_pct": 97.3,
+          "rmse": 23.265
+        }
+      }
+    },
+    "rear_hip_bfc_deg": {
+      "n": 265,
+      "suppressed": 215,
+      "coverage_95_pct": 100.0,
+      "bias": -5.827,
+      "rmse": 10.277,
+      "median_sigma": 19.3,
+      "unit": "deg",
+      "floor_sigma": 17.61,
+      "grades": {
+        "moderate": 169,
+        "low": 96
+      },
+      "top_suppression_reasons": {
+        "Suppressed: camera azimuth (14 deg, view=rear_behind_bowler) cannot reliably resolve sagit": 14,
+        "Suppressed: camera azimuth (2 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 13,
+        "Suppressed: camera azimuth (7 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 12
+      },
+      "by_fps": {
+        "30": {
+          "n": 63,
+          "coverage_95_pct": 100.0,
+          "rmse": 9.0
+        },
+        "60": {
+          "n": 69,
+          "coverage_95_pct": 100.0,
+          "rmse": 9.935
+        },
+        "120": {
+          "n": 69,
+          "coverage_95_pct": 100.0,
+          "rmse": 12.221
+        },
+        "240": {
+          "n": 64,
+          "coverage_95_pct": 100.0,
+          "rmse": 9.496
+        }
+      }
+    },
+    "pelvic_drop_ffc_deg": {
+      "n": 303,
+      "suppressed": 177,
+      "coverage_95_pct": 100.0,
+      "bias": -0.308,
+      "rmse": 5.84,
+      "median_sigma": 18.2,
+      "unit": "deg",
+      "floor_sigma": 17.61,
+      "grades": {
+        "moderate": 289,
+        "low": 14
+      },
+      "top_suppression_reasons": {
+        "Suppressed: camera azimuth (92 deg, view=side_on_right) cannot reliably resolve coronal (f": 11,
+        "Suppressed: camera azimuth (103 deg, view=side_on_right) cannot reliably resolve coronal (": 8,
+        "Suppressed: camera azimuth (99 deg, view=side_on_right) cannot reliably resolve coronal (f": 7
+      },
+      "by_fps": {
+        "30": {
+          "n": 74,
+          "coverage_95_pct": 100.0,
+          "rmse": 5.773
+        },
+        "60": {
+          "n": 77,
+          "coverage_95_pct": 100.0,
+          "rmse": 6.174
+        },
+        "120": {
+          "n": 75,
+          "coverage_95_pct": 100.0,
+          "rmse": 6.006
+        },
+        "240": {
+          "n": 77,
+          "coverage_95_pct": 100.0,
+          "rmse": 5.377
+        }
+      }
+    },
+    "non_bowling_arm_elev_ffc_deg": {
+      "n": 300,
+      "suppressed": 180,
+      "coverage_95_pct": 99.7,
+      "bias": -6.09,
+      "rmse": 12.262,
+      "median_sigma": 19.415,
+      "unit": "deg",
+      "floor_sigma": 17.59,
+      "grades": {
+        "low": 123,
+        "moderate": 177
+      },
+      "top_suppression_reasons": {
+        "Suppressed: camera azimuth (2 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 14,
+        "Suppressed: camera azimuth (14 deg, view=rear_behind_bowler) cannot reliably resolve sagit": 14,
+        "Suppressed: camera azimuth (7 deg, view=rear_behind_bowler) cannot reliably resolve sagitt": 12
+      },
+      "by_fps": {
+        "30": {
+          "n": 61,
+          "coverage_95_pct": 100.0,
+          "rmse": 11.532
+        },
+        "60": {
+          "n": 82,
+          "coverage_95_pct": 98.8,
+          "rmse": 13.914
+        },
+        "120": {
+          "n": 77,
+          "coverage_95_pct": 100.0,
+          "rmse": 11.096
+        },
+        "240": {
+          "n": 80,
+          "coverage_95_pct": 100.0,
+          "rmse": 12.064
+        }
+      }
+    },
+    "peak_arm_angular_vel_dps": {
+      "n": 113,
+      "suppressed": 367,
+      "coverage_95_pct": 94.7,
+      "bias": 129.178,
+      "rmse": 553.243,
+      "median_sigma": 423.7,
+      "unit": "deg/s",
+      "floor_sigma": 351.8,
+      "grades": {
+        "moderate": 113
+      },
+      "top_suppression_reasons": {
+        "Suppressed: effective rate is 60.0 fps (~38 deg/frame)": 118,
+        "Suppressed: effective rate is 30.0 fps (~77 deg/frame)": 113,
+        "Suppressed: camera azimuth (2 deg, view=rear_behind_bowler) cannot reliably resolve high-v": 9
+      },
+      "by_fps": {
+        "120": {
+          "n": 59,
+          "coverage_95_pct": 98.3,
+          "rmse": 349.07
+        },
+        "240": {
+          "n": 54,
+          "coverage_95_pct": 90.7,
+          "rmse": 712.295
+        }
+      }
+    },
+    "release_height_m": {
+      "n": 455,
+      "suppressed": 25,
+      "coverage_95_pct": 98.5,
+      "bias": -0.029,
+      "rmse": 0.108,
+      "median_sigma": 0.12,
+      "unit": "m",
+      "floor_sigma": 0.072,
+      "grades": {
+        "moderate": 442,
+        "low": 13
+      },
+      "top_suppression_reasons": {
+        "Suppressed: this clip's measurement uncertainty (+-0.2 m, before the literature accuracy f": 9,
+        "Suppressed: clip did not contain a verified high-speed overhead ball release (truncated, g": 7,
+        "Suppressed: high 3D joint localization uncertainty (0.18 m) due to occlusion or motion blu": 3
+      },
+      "by_fps": {
+        "30": {
+          "n": 110,
+          "coverage_95_pct": 99.1,
+          "rmse": 0.091
+        },
+        "60": {
+          "n": 118,
+          "coverage_95_pct": 100.0,
+          "rmse": 0.089
+        },
+        "120": {
+          "n": 116,
+          "coverage_95_pct": 99.1,
+          "rmse": 0.092
+        },
+        "240": {
+          "n": 111,
+          "coverage_95_pct": 95.5,
+          "rmse": 0.151
+        }
+      }
+    },
+    "follow_through_drift_deg": {
+      "n": 458,
+      "suppressed": 22,
+      "coverage_95_pct": 96.5,
+      "bias": -0.259,
+      "rmse": 5.869,
+      "median_sigma": 6.06,
+      "unit": "deg",
+      "floor_sigma": 4.118,
+      "grades": {
+        "high": 227,
+        "moderate": 231
+      },
+      "top_suppression_reasons": {
+        "Suppressed: clip did not contain a verified high-speed overhead ball release (truncated, g": 7,
+        "Suppressed: high 3D joint localization uncertainty (0.18 m) due to occlusion or motion blu": 3,
+        "Suppressed: high 3D joint localization uncertainty (0.17 m) due to occlusion or motion blu": 2
+      },
+      "by_fps": {
+        "30": {
+          "n": 114,
+          "coverage_95_pct": 97.4,
+          "rmse": 5.598
+        },
+        "60": {
+          "n": 114,
+          "coverage_95_pct": 95.6,
+          "rmse": 5.787
+        },
+        "120": {
+          "n": 114,
+          "coverage_95_pct": 98.2,
+          "rmse": 5.976
+        },
+        "240": {
+          "n": 116,
+          "coverage_95_pct": 94.8,
+          "rmse": 6.101
+        }
+      }
+    }
+  },
+  "runtime_s": 34.8
+}

@@ -1,307 +1,353 @@
-"""Studio v5 (Module 10): Spell / Over Consistency, 3D Release Tunnel Bullseye & Fatigue Drift Analytics.
+"""Session analytics: release cloud, ball-to-ball spread and drift for ONE session and ONE camera view.
 
-Aligned 1:1 with `web/src/types.ts` (`SpellAnalyticsResponse`, `ReleaseTunnel`, `ReleaseTunnelPoint`,
-`Ellipse95`, `RepeatabilityRow`, `FatigueDriftRow`).
+Spec 10.2 / 10.3 and ScienceAudit N3, N13, N30:
+- Scope: one session (session_id required) and one camera view; balls from another view are left
+  out and named in `notes`.
+- Drift: a random-effects linear trend over ball order. Each ball's per-ball measurement variance is
+  known (the shared calibration part is removed because it is identical for every ball and cannot
+  create a trend); ball-to-ball variance tau^2 is estimated by the DerSimonian-Laird moment method
+  for meta-regression, and the slope interval uses the Knapp-Hartung t-distribution with n - 2
+  degrees of freedom (variance factor floored at 1). Across metrics, p-values are Holm-corrected
+  before any drift is called real.
+- Release ellipses use the 2D 95% factor sqrt(chi2_2(0.95)) = 2.4477, not 1.96.
+- Spread at or below measurement noise is reported one-sided ("at most X cm").
+- No CV% (most angles have an arbitrary zero). No "fatigue" labels: within-spell technique is
+  generally maintained in 5 to 12 over spells (Maunder 2017 review).
 """
 
 from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
+from scipy import stats
 
 from .constants import MCC_STUMP_CENTER_HALF_SPACING_M, MCC_STUMP_HEIGHT_M, MCC_STUMP_OUTER_WIDTH_M
-from .schemas import BiomechanicalFactSheet
+from .schemas import BiomechanicalFactSheet, MetricEstimate
+
+ELLIPSE_95_2D = 2.4477  # sqrt of the chi-square(2 df) 95% quantile
+MIN_BALLS_FOR_TREND = 4
+MIN_BALLS_FOR_SPREAD = 3
+
+# (metric keys, plain label, unit): one entry per quantity. Where two keys measure the same quantity (the v6
+# release profile and the older stage), the keys are alternatives, never mixed across balls: the key measured on
+# the most balls is used (ties go to the first listed).
+DRIFT_METRICS: Tuple[Tuple[Tuple[str, ...], str, str], ...] = (
+    (("runup_speed_mps",), "Run-up speed", "m/s"),
+    (("front_knee_ffc_deg",), "Front knee at front-foot landing", "deg"),
+    (("front_knee_br_deg",), "Front knee at ball release", "deg"),
+    (("trunk_flexion_br_deg",), "Whole-trunk forward lean at release", "deg"),
+    (("thorax_lat_flex_br_deg",), "Trunk side bend at release", "deg"),
+    (("shoulder_counter_rotation_deg",), "Shoulder counter-rotation", "deg"),
+    (("arm_angle_release_deg",), "Arm angle at release", "deg"),
+    (("release_hand_height_m", "release_height_m"), "Bowling-hand height at release (wrist)", "m"),
+    (("release_side_m",), "Release point across the pitch", "m"),
+    (("peak_arm_angular_vel_dps",), "Peak bowling-arm swing speed", "deg/s"),
+    (("ffc_to_br_ms", "tempo_braking_to_br_ms"), "Front-foot landing to release time", "ms"),
+)
 
 
-_TRACKED_DRIFT_SPECS = [
-    ("front_knee_br_deg", "Front-leg brace at release", "deg", -1.0, "Front-knee brace softened across the spell"),
-    ("release_height_m", "Ball release height", "m", -1.0, "Release height dropped across the spell"),
-    ("thorax_lat_flex_br_deg", "Sideways trunk tilt at release", "deg", +1.0, "Sideways trunk tilt increased across the spell"),
-    ("shoulder_counter_rotation_deg", "Shoulder counter-rotation", "deg", +1.0, "Shoulder twist crept upward across the spell"),
-    ("trunk_flexion_delta_deg", "Forward chest whip", "deg", -1.0, "Forward chest drive decreased across the spell"),
-    ("peak_arm_angular_vel_dps", "Peak upper-arm whip speed", "deg/s", -1.0, "Upper-arm whip speed declined across the spell"),
-    ("runup_speed_mps", "Approach speed", "m/s", -1.0, "Run-up speed slowed across the spell"),
-    ("tempo_gather_to_whip_ratio", "Gather-to-snap tempo ratio", "ratio", +1.0, "Delivery tempo ratio shifted across the spell"),
-]
+def per_ball_sigma(m: MetricEstimate) -> float:
+    """Per-ball 1-sigma for comparisons within one session and one camera view.
+
+    The literature accuracy floor is shared by every ball from the same setup and cancels in differences and
+    trends, so only the clip-specific part (`sigma_random`) is used. Older payloads recover it from sigma_total
+    minus the key's floor (Stage 4 `clip_sigma_from_total`).
+    """
+    from .stage4_uncertainty import clip_sigma_from_total
+
+    if m.sigma_random is not None and m.sigma_random > 0:
+        return float(m.sigma_random)
+    total = float(m.sigma_total) if m.sigma_total else (float(m.ci_high) - float(m.ci_low)) / 2.0 / 1.96  # type: ignore[arg-type]
+    return max(clip_sigma_from_total(m.key, total), 1e-6)
 
 
-def compute_spell_analytics(
-    delivery_rows: List[Dict[str, Any]],
-    bowler_id: str = "bwl_demo",
-    session_id: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Compute Release-Point Tunnel Bullseye, Debiased Repeatability CV%, and Fatigue Drift across deliveries."""
-    completed: List[Tuple[Dict[str, Any], BiomechanicalFactSheet]] = []
+def _measured(m: Optional[MetricEstimate]) -> bool:
+    return m is not None and not m.suppressed and m.value is not None and m.ci_low is not None and m.ci_high is not None
+
+
+def random_effects_slope(x: np.ndarray, y: np.ndarray, s: np.ndarray) -> Dict[str, float]:
+    """Random-effects linear trend y = a + b x + u + e with known per-point sd s and unknown tau^2.
+
+    DerSimonian-Laird tau^2 for meta-regression, Knapp-Hartung variance (factor floored at 1) and a
+    t interval with n - 2 df. Returns slope, se, ci_low, ci_high, p, tau, df.
+    """
+    n = len(x)
+    X = np.column_stack([np.ones(n), x])
+    w = 1.0 / np.maximum(s, 1e-9) ** 2
+    W = np.diag(w)
+    xtwx_inv = np.linalg.inv(X.T @ W @ X)
+    beta_fe = xtwx_inv @ X.T @ W @ y
+    resid = y - X @ beta_fe
+    q = float(np.sum(w * resid ** 2))
+    p_par = 2
+    denom = float(np.sum(w) - np.trace(xtwx_inv @ (X.T @ np.diag(w ** 2) @ X)))
+    tau2 = max(0.0, (q - (n - p_par)) / denom) if denom > 0 else 0.0
+    w_re = 1.0 / (s ** 2 + tau2)
+    W_re = np.diag(w_re)
+    cov = np.linalg.inv(X.T @ W_re @ X)
+    beta = cov @ X.T @ W_re @ y
+    resid_re = y - X @ beta
+    df = n - p_par
+    kh = max(1.0, float(np.sum(w_re * resid_re ** 2)) / df) if df > 0 else float("inf")
+    se = math.sqrt(kh * float(cov[1, 1]))
+    tcrit = float(stats.t.ppf(0.975, df))
+    slope = float(beta[1])
+    t_stat = slope / se if se > 0 else 0.0
+    p = float(2.0 * stats.t.sf(abs(t_stat), df))
+    return {"slope": slope, "se": se, "ci_low": slope - tcrit * se, "ci_high": slope + tcrit * se, "p": p, "tau": math.sqrt(tau2), "df": float(df)}
+
+
+def holm_adjust(pvals: List[float]) -> List[float]:
+    """Holm step-down adjusted p-values (monotone, capped at 1)."""
+    m = len(pvals)
+    order = sorted(range(m), key=lambda i: pvals[i])
+    adj = [1.0] * m
+    running = 0.0
+    for rank, i in enumerate(order):
+        running = max(running, min(1.0, (m - rank) * pvals[i]))
+        adj[i] = running
+    return adj
+
+
+def _ellipse(cov: np.ndarray) -> Dict[str, float]:
+    vals, vecs = np.linalg.eigh(cov)
+    vals = np.maximum(vals, 0.0)
+    major_i = int(np.argmax(vals))
+    ang = math.degrees(math.atan2(float(vecs[1, major_i]), float(vecs[0, major_i])))
+    return {
+        "semi_major_m": round(ELLIPSE_95_2D * math.sqrt(float(vals[major_i])), 3),
+        "semi_minor_m": round(ELLIPSE_95_2D * math.sqrt(float(vals[1 - major_i])), 3),
+        "angle_deg": round(ang, 1),
+    }
+
+
+def _load_session(delivery_rows: List[Dict[str, Any]], session_id: str) -> Tuple[List[Tuple[Dict[str, Any], BiomechanicalFactSheet]], List[Dict[str, str]], List[str], Optional[str]]:
     excluded: List[Dict[str, str]] = []
-
-    # Deduplicate constituent single-camera views when their fused `dual_3d_ray_fusion` delivery is present
-    superseded_ids: Set[str] = set()
-    present_ids = {str(r.get("id", "")) for r in delivery_rows}
+    notes: List[str] = []
+    superseded: Set[str] = set()
+    present = {str(r.get("id", "")) for r in delivery_rows}
     for row in delivery_rows:
         if str(row.get("pipeline_mode", "")) == "dual_3d_ray_fusion" and row.get("data_dir"):
             meta_p = Path(str(row["data_dir"])) / "meta.json"
             if meta_p.exists():
                 try:
-                    meta_obj = json.loads(meta_p.read_text(encoding="utf-8"))
-                    for src_id in meta_obj.get("source_delivery_ids") or []:
-                        if str(src_id) in present_ids:
-                            superseded_ids.add(str(src_id))
-                except Exception:
-                    pass
-
+                    meta = json.loads(meta_p.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    meta = {}
+                for src in meta.get("source_delivery_ids") or []:
+                    if str(src) in present:
+                        superseded.add(str(src))
+    loaded: List[Tuple[Dict[str, Any], BiomechanicalFactSheet]] = []
     for row in delivery_rows:
         did = str(row.get("id", ""))
         lbl = str(row.get("label") or did)
-        if did in superseded_ids:
-            excluded.append({"delivery_id": did, "label": lbl, "reason_plain": "Combined into Dual-Phone 3D fused delivery."})
+        if row.get("session_id") is not None and str(row.get("session_id")) != session_id:
+            excluded.append({"delivery_id": did, "label": lbl, "reason_plain": "From a different session."})
             continue
         if not row.get("fact_sheet_json"):
             excluded.append({"delivery_id": did, "label": lbl, "reason_plain": "Analysis not ready."})
             continue
         try:
             fs = BiomechanicalFactSheet.model_validate_json(row["fact_sheet_json"])
-        except Exception:
-            excluded.append({"delivery_id": did, "label": lbl, "reason_plain": "Invalid FactSheet data."})
+        except ValueError:
+            excluded.append({"delivery_id": did, "label": lbl, "reason_plain": "Stored analysis could not be read."})
             continue
-        if not fs.events.is_complete_delivery:
-            excluded.append({"delivery_id": did, "label": lbl, "reason_plain": "Incomplete clip (no verified ball release)."})
+        if not fs.events.is_complete_delivery or not fs.usable:
+            excluded.append({"delivery_id": did, "label": lbl, "reason_plain": "No complete delivery in this clip."})
             continue
-        completed.append((row, fs))
-
-    # 1. Release-Point Bullseye ("Release Tunnel")
-    world_pts: List[Dict[str, Any]] = []
-    body_pts: List[Dict[str, Any]] = []
-    excluded_world: List[Dict[str, str]] = list(excluded)
-
-    for order_idx, (row, fs) in enumerate(completed):
-        did = str(row["id"])
-        lbl = str(row.get("label") or f"Ball {order_idx + 1}")
-        all_m = fs.all_metric_estimates()
-        rh = all_m.get("release_height_m")
-        z_stump = all_m.get("release_lateral_from_stump_m")
-        z_ank = all_m.get("release_lateral_from_ankle_m")
-        br_idx = int(fs.events.br.frame_idx)
-
-        if rh is None or rh.suppressed or rh.value is None:
-            excluded_world.append({"delivery_id": did, "label": lbl, "reason_plain": "Release height withheld on this clip."})
-            continue
-
-        sig_y = float(rh.sigma_total or 0.05)
-        if z_stump is not None and (not z_stump.suppressed) and z_stump.value is not None:
-            sig_z = float(z_stump.sigma_total or 0.06)
-            maj = round(1.96 * max(sig_z, sig_y), 3)
-            mnr = round(1.96 * min(sig_z, sig_y), 3)
-            ang = 0.0 if sig_z >= sig_y else 90.0
-            world_pts.append(
-                {
-                    "delivery_id": did,
-                    "label": lbl,
-                    "order": order_idx + 1,
-                    "lateral_m": round(float(z_stump.value), 3),
-                    "height_m": round(float(rh.value), 3),
-                    "sigma_lateral_m": round(sig_z, 3),
-                    "sigma_height_m": round(sig_y, 3),
-                    "ellipse_95": {"semi_major_m": maj, "semi_minor_m": mnr, "angle_deg": ang},
-                    "frame_idx": br_idx,
-                    "observability": z_stump.observability.value,
-                }
-            )
+        loaded.append((row, fs))
+    if not loaded:
+        return [], excluded, notes, None
+    # One camera view. A fused 3D ball and its two source clips are the same delivery: if the fused view
+    # wins, its sources are dropped; otherwise the fused ball is left out and its matching source stays.
+    fused_ids = {str(r.get("id")) for r, fs in loaded if fs.calibration.view_class.value == "dual_view_fused"}
+    singles = Counter(fs.calibration.view_class.value for r, fs in loaded if str(r.get("id")) not in fused_ids)
+    best_single = singles.most_common(1)[0] if singles else (None, 0)
+    view = "dual_view_fused" if len(fused_ids) > best_single[1] else str(best_single[0])
+    kept: List[Tuple[Dict[str, Any], BiomechanicalFactSheet]] = []
+    for row, fs in loaded:
+        did = str(row.get("id"))
+        lbl = str(row.get("label") or did)
+        if view == "dual_view_fused" and did in superseded:
+            excluded.append({"delivery_id": did, "label": lbl, "reason_plain": "Combined into the dual-phone 3D ball."})
+        elif fs.calibration.view_class.value != view:
+            excluded.append({"delivery_id": did, "label": lbl, "reason_plain": f"Filmed from a different camera view ({fs.calibration.view_class.value})."})
+            notes.append(f"{lbl} was left out: it was filmed from a different camera view, and balls are only compared within one view.")
         else:
-            excluded_world.append(
-                {
-                    "delivery_id": did,
-                    "label": lbl,
-                    "reason_plain": "Needs static pitch/stump calibration for stump-referenced release coordinates.",
-                }
-            )
+            kept.append((row, fs))
+    return kept, excluded, notes, view
 
-        if z_ank is not None and (not z_ank.suppressed) and z_ank.value is not None:
-            sig_za = float(z_ank.sigma_total or 0.06)
-            maj_a = round(1.96 * max(sig_za, sig_y), 3)
-            mnr_a = round(1.96 * min(sig_za, sig_y), 3)
-            ang_a = 0.0 if sig_za >= sig_y else 90.0
-            body_pts.append(
-                {
-                    "delivery_id": did,
-                    "label": lbl,
-                    "order": order_idx + 1,
-                    "lateral_m": round(float(z_ank.value), 3),
-                    "height_m": round(float(rh.value), 3),
-                    "sigma_lateral_m": round(sig_za, 3),
-                    "sigma_height_m": round(sig_y, 3),
-                    "ellipse_95": {"semi_major_m": maj_a, "semi_minor_m": mnr_a, "angle_deg": ang_a},
-                    "frame_idx": br_idx,
-                    "observability": z_ank.observability.value,
-                }
-            )
 
-    use_world = len(world_pts) >= 2 or (len(world_pts) >= 1 and len(body_pts) == 0)
-    active_pts = world_pts if use_world else body_pts
-    tunnel_mode = "world_stump_m" if use_world else "body_corridor_m"
+def _spread(points: List[Tuple[float, float, float, float]]) -> Optional[Dict[str, Any]]:
+    """Debiased radial spread (cm) of (side, height, s_side, s_height) points with a chi-square interval."""
+    n = len(points)
+    if n < MIN_BALLS_FOR_SPREAD:
+        return None
+    arr = np.array(points, dtype=np.float64)
+    obs = float(np.var(arr[:, 0], ddof=1) + np.var(arr[:, 1], ddof=1))
+    noise = float(np.mean(arr[:, 2] ** 2) + np.mean(arr[:, 3] ** 2))
+    df = 2 * (n - 1)
+    var_lo = obs * df / float(stats.chi2.ppf(0.975, df))
+    var_hi = obs * df / float(stats.chi2.ppf(0.025, df))
+    est = obs - noise
+    hi_cm = 100.0 * math.sqrt(max(var_hi - noise, 0.0))
+    if est <= 0.0:
+        # Spec 9.4: never report zero. The spread cannot be resolved below the per-ball measurement noise,
+        # so the one-sided bound is at least the noise level itself.
+        bound_cm = max(hi_cm, 100.0 * math.sqrt(noise), 0.1)
+        return {"value": round(bound_cm, 1), "ci_low": 0.0, "ci_high": round(bound_cm, 1), "one_sided": True,
+                "note": f"Spread is at or below measurement noise: at most {bound_cm:.1f} cm."}
+    return {"value": round(100.0 * math.sqrt(est), 1), "ci_low": round(100.0 * math.sqrt(max(var_lo - noise, 0.0)), 1),
+            "ci_high": round(hi_cm, 1), "one_sided": False, "note": ""}
 
-    centroid = None
-    raw_rad_sd: Optional[float] = None
-    deb_rad_sd: Optional[float] = None
-    spread_ci_cm: Optional[List[float]] = None
-    group_ellipse = None
 
-    if len(active_pts) >= 2:
-        zs = np.array([p["lateral_m"] for p in active_pts], dtype=np.float64)
-        ys = np.array([p["height_m"] for p in active_pts], dtype=np.float64)
-        sz = np.array([p["sigma_lateral_m"] for p in active_pts], dtype=np.float64)
-        sy = np.array([p["sigma_height_m"] for p in active_pts], dtype=np.float64)
+def _release_cloud(balls: List[Tuple[Dict[str, Any], BiomechanicalFactSheet]]) -> Tuple[Dict[str, Any], List[Dict[str, str]]]:
+    pts: List[Dict[str, Any]] = []
+    raw: List[Tuple[float, float, float, float]] = []
+    skipped: List[Dict[str, str]] = []
+    side_key = height_key = None
+    # Pick one key pair for the whole session (never mix definitions across balls).
+    for sk, hk in (("release_side_m", "release_hand_height_m"), ("release_lateral_from_stump_m", "release_height_m")):
+        if sum(1 for _, fs in balls if _measured(fs.all_metric_estimates().get(sk)) and _measured(fs.all_metric_estimates().get(hk))) >= 1:
+            side_key, height_key = sk, hk
+            break
+    for row, fs in balls:
+        did = str(row.get("id"))
+        am = fs.all_metric_estimates()
+        side = am.get(side_key) if side_key else None
+        hgt = am.get(height_key) if height_key else None
+        if not (_measured(side) and _measured(hgt)):
+            skipped.append({"delivery_id": did, "label": str(row.get("label") or did), "reason_plain": "Release point not measured (needs a calibrated behind-the-bowler or fused view)."})
+            continue
+        # Point ellipses describe absolute position, so they use the full sigma (floor included);
+        # the spread below compares balls within one setup, so it removes only the per-ball noise.
+        t_z = float(side.sigma_total) if side.sigma_total else (float(side.ci_high) - float(side.ci_low)) / 3.92  # type: ignore[union-attr,arg-type]
+        t_y = float(hgt.sigma_total) if hgt.sigma_total else (float(hgt.ci_high) - float(hgt.ci_low)) / 3.92  # type: ignore[union-attr,arg-type]
+        pts.append({
+            "delivery_id": did,
+            "side_m": round(float(side.value), 3),  # type: ignore[union-attr,arg-type]
+            "height_m": round(float(hgt.value), 3),  # type: ignore[union-attr,arg-type]
+            "ellipse95": _ellipse(np.diag([t_z ** 2, t_y ** 2])),
+        })
+        raw.append((float(side.value), float(hgt.value), per_ball_sigma(side), per_ball_sigma(hgt)))  # type: ignore[union-attr,arg-type]
+    session_ellipse = None
+    if len(raw) >= MIN_BALLS_FOR_SPREAD:
+        arr = np.array(raw)
+        session_ellipse = _ellipse(np.cov(arr[:, :2].T, ddof=1))
+    centroid = {"side_m": round(float(np.mean([p[0] for p in raw])), 3), "height_m": round(float(np.mean([p[1] for p in raw])), 3)} if raw else None
+    return {
+        "points": pts,
+        "session_ellipse95": session_ellipse,
+        "centroid": centroid,
+        "spread_cm": _spread(raw),
+        "keys": {"side": side_key, "height": height_key},
+        "stump_dims_m": {"height": MCC_STUMP_HEIGHT_M, "outer_width": MCC_STUMP_OUTER_WIDTH_M, "center_half_spacing": MCC_STUMP_CENTER_HALF_SPACING_M},
+    }, skipped
 
-        var_z_obs = float(np.var(zs, ddof=1))
-        var_y_obs = float(np.var(ys, ddof=1))
-        var_z_true = max(var_z_obs - float(np.mean(sz**2)), 0.0)
-        var_y_true = max(var_y_obs - float(np.mean(sy**2)), 0.0)
 
-        raw_rad = math.sqrt(var_z_obs + var_y_obs)
-        deb_rad = math.sqrt(var_z_true + var_y_true)
-        raw_rad_sd = round(raw_rad, 4)
-        deb_rad_sd = round(deb_rad, 4)
-
-        se_cm = max(100.0 * raw_rad / math.sqrt(2.0 * max(len(active_pts) - 1, 1)), 1.5)
-        val_cm = 100.0 * deb_rad
-        spread_ci_cm = [round(max(0.0, val_cm - 1.96 * se_cm), 1), round(val_cm + 1.96 * se_cm, 1)]
-        centroid = {"lateral_m": round(float(np.mean(zs)), 3), "height_m": round(float(np.mean(ys)), 3)}
-        rx_g = 2.4477 * math.sqrt(max(var_z_obs, 0.0004))
-        ry_g = 2.4477 * math.sqrt(max(var_y_obs, 0.0004))
-        group_ellipse = {
-            "semi_major_m": round(max(rx_g, ry_g), 3),
-            "semi_minor_m": round(min(rx_g, ry_g), 3),
-            "angle_deg": 0.0 if rx_g >= ry_g else 90.0,
-        }
-    elif len(active_pts) == 1:
-        centroid = {"lateral_m": active_pts[0]["lateral_m"], "height_m": active_pts[0]["height_m"]}
-
-    # 2. Repeatability CV% Table & 3. Inverse-Variance Weighted Spell Fatigue Drift
-    repeatability_table: List[Dict[str, Any]] = []
-    fatigue_drift: List[Dict[str, Any]] = []
-
-    for m_key, m_title, unit, fatigue_dir, fatigue_desc in _TRACKED_DRIFT_SPECS:
-        pts_m: List[Dict[str, Any]] = []
-        for order_idx, (row, fs) in enumerate(completed):
-            me = fs.all_metric_estimates().get(m_key)
-            if me is None or me.suppressed or me.value is None:
+def _drift_and_spread(balls: List[Tuple[Dict[str, Any], BiomechanicalFactSheet]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    drift: List[Dict[str, Any]] = []
+    spread_rows: List[Dict[str, Any]] = []
+    tested: List[int] = []
+    for keys, label, unit in DRIFT_METRICS:
+        per_key = {k: [(order, row, fs.all_metric_estimates().get(k)) for order, (row, fs) in enumerate(balls, start=1)] for k in keys}
+        key = max(keys, key=lambda k: (sum(_measured(m) for _, _, m in per_key[k]), -keys.index(k)))
+        pts: List[Dict[str, Any]] = []
+        for order, row, m in per_key[key]:
+            if not _measured(m):
                 continue
-            pts_m.append(
-                {
-                    "delivery_id": str(row["id"]),
-                    "order": order_idx + 1,
-                    "label": str(row.get("label") or f"Ball {order_idx + 1}"),
-                    "value": float(me.value),
-                    "ci_low": float(me.ci_low if me.ci_low is not None else me.value),
-                    "ci_high": float(me.ci_high if me.ci_high is not None else me.value),
-                    "sigma": max(float(me.sigma_total or 1.0), 1e-3),
-                }
-            )
+            pts.append({"delivery_id": str(row.get("id")), "order": order, "value": round(float(m.value), 3),  # type: ignore[union-attr,arg-type]
+                        "ci_low": round(float(m.ci_low), 3), "ci_high": round(float(m.ci_high), 3), "_s": per_ball_sigma(m)})  # type: ignore[union-attr,arg-type]
+        if len(pts) < 2:
+            continue
+        vals = np.array([p["value"] for p in pts])
+        sig = np.array([p["_s"] for p in pts])
+        obs_var = float(np.var(vals, ddof=1))
+        noise_var = float(np.mean(sig ** 2))
+        debiased = obs_var - noise_var
+        spread_rows.append({
+            "metric_key": key, "label": label, "unit": unit, "n_balls": len(pts), "mean": round(float(np.mean(vals)), 3),
+            "raw_sd": round(math.sqrt(obs_var), 3), "measurement_sd": round(math.sqrt(noise_var), 3),
+            "ball_to_ball_sd": round(math.sqrt(debiased), 3) if debiased > 0 else None,
+            "one_sided": debiased <= 0,
+            "plain": (f"Ball-to-ball spread is below measurement noise: at most {math.sqrt(noise_var):.2f} {unit}." if debiased <= 0
+                      else f"Ball-to-ball spread about {math.sqrt(debiased):.2f} {unit} after removing measurement noise."),
+        })
+        trend: Dict[str, Any] = {"slope_per_ball": None, "ci_low": None, "ci_high": None, "verdict": "insufficient", "p_holm": None, "tau": None}
+        if len(pts) >= MIN_BALLS_FOR_TREND:
+            x = np.array([float(p["order"]) for p in pts])
+            r = random_effects_slope(x, vals, sig)
+            trend = {"slope_per_ball": round(r["slope"], 4), "ci_low": round(r["ci_low"], 4), "ci_high": round(r["ci_high"], 4),
+                     "verdict": "pending", "p": r["p"], "p_holm": None, "tau": round(r["tau"], 4), "df": int(r["df"])}
+            tested.append(len(drift))
+        drift.append({"metric_key": key, "label": label, "unit": unit,
+                      "points": [{k: v for k, v in p.items() if k != "_s"} for p in pts], "trend": trend})
+    adj = holm_adjust([drift[i]["trend"]["p"] for i in tested]) if tested else []
+    for i, p_h in zip(tested, adj):
+        t = drift[i]["trend"]
+        t["p_holm"] = round(p_h, 4)
+        t["verdict"] = "real_drift" if p_h < 0.05 else "no_detectable_drift"
+        t.pop("p", None)
+        u = drift[i]["unit"]
+        if t["verdict"] == "real_drift":
+            t["plain"] = f"Changed by {t['slope_per_ball']:+.3g} {u} per ball across the session, beyond ball-to-ball variation and measurement noise (Holm-corrected across {len(tested)} metrics)."
+        else:
+            t["plain"] = "No detectable drift across the session once ball-to-ball variation and measurement noise are allowed for."
+    for d in drift:
+        if d["trend"]["verdict"] == "insufficient":
+            d["trend"]["plain"] = f"Needs at least {MIN_BALLS_FOR_TREND} balls with this metric measured."
+    return drift, spread_rows
 
-        if len(pts_m) >= 2:
-            vals = np.array([p["value"] for p in pts_m], dtype=np.float64)
-            sigs = np.array([p["sigma"] for p in pts_m], dtype=np.float64)
-            obs_var = float(np.var(vals, ddof=1))
-            meas_var = float(np.mean(sigs**2))
-            deb_sd = math.sqrt(max(obs_var - meas_var, 0.0))
-            mean_v = float(np.mean(vals))
-            cv_pct = 100.0 * deb_sd / max(abs(mean_v), 1.0)
-            meas_lim = meas_var >= 0.80 * max(obs_var, 1e-9)
-            grade = "measurement_limited" if meas_lim else ("tight" if cv_pct <= 3.5 else ("moderate" if cv_pct <= 7.5 else "variable"))
-            repeatability_table.append(
-                {
-                    "metric_key": m_key,
-                    "label_plain": m_title,
-                    "unit": unit,
-                    "n_balls": len(pts_m),
-                    "mean": round(mean_v, 2),
-                    "raw_sd": round(math.sqrt(obs_var), 2),
-                    "mean_measurement_sigma": round(math.sqrt(meas_var), 2),
-                    "debiased_sd": round(deb_sd, 2),
-                    "debiased_cv_pct": round(cv_pct, 2),
-                    "grade": grade,
-                }
-            )
 
-        if len(pts_m) >= 3:
-            xs = np.array([float(p["order"]) for p in pts_m], dtype=np.float64)
-            ys_m = np.array([p["value"] for p in pts_m], dtype=np.float64)
-            ws = 1.0 / np.maximum(np.array([p["sigma"] for p in pts_m], dtype=np.float64) ** 2, 1e-6)
-            w_sum = float(np.sum(ws))
-            x_bar = float(np.sum(ws * xs) / w_sum)
-            y_bar = float(np.sum(ws * ys_m) / w_sum)
-            s_xx = float(np.sum(ws * ((xs - x_bar) ** 2)))
-            if s_xx > 1e-9:
-                slope = float(np.sum(ws * (xs - x_bar) * (ys_m - y_bar)) / s_xx)
-                se_slope = 1.0 / math.sqrt(s_xx)
-            else:
-                slope, se_slope = 0.0, 999.0
+def session_summary(delivery_rows: List[Dict[str, Any]], session_id: str) -> Dict[str, Any]:
+    """Release cloud, crease margins and drift for one session, one view (GET /api/sessions/{id}/summary)."""
+    if not session_id:
+        raise ValueError("session_id is required: analytics are limited to one session.")
+    balls, excluded, notes, view = _load_session(delivery_rows, session_id)
+    cloud, skipped = _release_cloud(balls)
+    drift, _ = _drift_and_spread(balls)
+    crease: List[Dict[str, Any]] = []
+    for row, fs in balls:
+        m = fs.all_metric_estimates().get("front_heel_crease_margin_cm")
+        if _measured(m):
+            crease.append({"delivery_id": str(row.get("id")), "margin_cm": round(float(m.value), 1),  # type: ignore[union-attr,arg-type]
+                           "ci_low": round(float(m.ci_low), 1), "ci_high": round(float(m.ci_high), 1)})  # type: ignore[union-attr,arg-type]
+    if cloud["spread_cm"] is None and len(cloud["points"]) > 0:
+        notes.append(f"Release spread needs at least {MIN_BALLS_FOR_SPREAD} balls with a measured release point.")
+    return {
+        "view": view,
+        "release_cloud": cloud,
+        "crease": crease,
+        "drift": drift,
+        "notes": notes,
+        "excluded": excluded + skipped,
+    }
 
-            p_first, p_last = pts_m[0], pts_m[-1]
-            endpoints_non_overlap = (p_last["ci_high"] < p_first["ci_low"]) or (p_last["ci_low"] > p_first["ci_high"])
-            slope_sig = abs(slope) >= 1.96 * se_slope
-            flagged = bool(slope_sig and endpoints_non_overlap)
 
-            total_shift = slope * (xs[-1] - xs[0])
-            if flagged:
-                if slope * fatigue_dir > 0:
-                    status_plain = f"{fatigue_desc} ({total_shift:+.1f} {unit} across spell, beyond measurement noise)."
-                else:
-                    status_plain = f"{m_title} shifted {total_shift:+.1f} {unit} across the spell (beyond measurement noise)."
-            else:
-                status_plain = "Variation across balls stays within single-delivery uncertainty intervals."
-
-            fatigue_drift.append(
-                {
-                    "metric_key": m_key,
-                    "label_plain": m_title,
-                    "unit": unit,
-                    "n_balls": len(pts_m),
-                    "slope_per_ball": round(slope, 3),
-                    "slope_se": round(se_slope, 3),
-                    "spell_shift": round(total_shift, 2),
-                    "status": "verified_drift" if flagged else "within_measurement_noise",
-                    "status_plain": status_plain,
-                    "points": [
-                        {
-                            "delivery_id": p["delivery_id"],
-                            "order": p["order"],
-                            "value": round(p["value"], 2),
-                            "ci_low": round(p["ci_low"], 2),
-                            "ci_high": round(p["ci_high"], 2),
-                        }
-                        for p in pts_m
-                    ],
-                }
-            )
-
+def compute_spell_analytics(
+    delivery_rows: List[Dict[str, Any]],
+    bowler_id: str,
+    session_id: str,
+) -> Dict[str, Any]:
+    """Session summary plus the ball-to-ball spread table (GET /api/bowlers/{id}/spell-analytics)."""
+    if not session_id:
+        raise ValueError("session_id is required: analytics are limited to one session.")
+    summ = session_summary(delivery_rows, session_id)
+    balls, _, _, _ = _load_session(delivery_rows, session_id)
+    _, spread_rows = _drift_and_spread(balls)
     return {
         "bowler_id": bowler_id,
         "session_id": session_id,
-        "completed_count": len(completed),
-        "release_spread_ci_cm": spread_ci_cm,
-        "release_tunnel": {
-            "mode": tunnel_mode,
-            "mode_label_plain": (
-                "Pitch-calibrated stump view (metres from middle stump)"
-                if tunnel_mode == "world_stump_m"
-                else "Body-referenced release corridor (metres from planted front foot)"
-            ),
-            "points": active_pts,
-            "centroid": centroid,
-            "raw_radial_sd_m": raw_rad_sd,
-            "debiased_radial_sd_m": deb_rad_sd,
-            "ellipse_95": group_ellipse,
-            "stump_dims_m": {
-                "height": MCC_STUMP_HEIGHT_M,
-                "outer_width": MCC_STUMP_OUTER_WIDTH_M,
-                "center_half_spacing": MCC_STUMP_CENTER_HALF_SPACING_M,
-            },
-            "excluded": excluded_world if use_world else excluded,
-        },
-        "repeatability_table": repeatability_table,
-        "fatigue_drift": fatigue_drift,
+        "completed_count": len(balls),
+        **summ,
+        "spread_table": spread_rows,
+        "method_note": (
+            "One session and one camera view. Drift uses a random-effects trend (ball-to-ball variation allowed for), "
+            "t-based 95% intervals and Holm correction across metrics. Ellipses cover 95% in two dimensions (factor 2.4477)."
+        ),
     }

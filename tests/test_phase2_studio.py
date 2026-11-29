@@ -27,6 +27,8 @@ import pytest
 from bowling_biomech.constants import JOINT_IDX
 from bowling_biomech.schemas import BowlingArm, CameraViewClass, ObservabilityGrade, VideoAudit
 from bowling_biomech.server.app import create_app
+from bowling_biomech.server.recompute import _DEMO_SEED_VERSION
+from conftest import make_client, wait_for_job
 from bowling_biomech.stage0_net_clipper import detect_delivery_candidates_from_signal
 from bowling_biomech.stage1_pan_tracker import track_camera_rotation_3dof_frames
 from bowling_biomech.stage1_pitch_calibration import (
@@ -39,13 +41,13 @@ from bowling_biomech.stage2_ball_release import (
     fit_ballistic_speed_ransac,
 )
 from bowling_biomech.stage2_dual_sync_fusion import (
+    DualFusionRefused,
     fuse_dual_view_3d_trajectories,
     synchronize_dual_view_trajectories,
 )
 from bowling_biomech.stage2_event_spotting import detect_delivery_events
 from bowling_biomech.stage2_isb_anatomy import (
     BML_MOVI_87_IDX,
-    effective_sample_size,
     extract_isb_anatomy_kinematics,
 )
 from bowling_biomech.stage6_coach_copilot import ask_grounded_coach, verify_coach_response
@@ -123,10 +125,8 @@ def test_m2b_3dof_rotational_pan_tracker_recovery_and_rejection():
 
 
 @pytest.mark.parametrize("arm", [BowlingArm.RIGHT, BowlingArm.LEFT])
-def test_m2b_isb_bml_movi_87_rigid_body_anatomy_and_neff_guardrail(arm: BowlingArm):
-    """Non-circular verification of ISB Pelvis/Thorax/Foot frames & correlated-depth N_eff guardrail."""
-    assert effective_sample_size(4, 0.85) < 1.25  # Never fake sqrt(4)=2x variance reduction!
-    assert effective_sample_size(6, 0.85) < 1.25
+def test_m2b_isb_bml_movi_87_rigid_body_anatomy_and_error_model(arm: BowlingArm):
+    """Non-circular verification of ISB Pelvis/Thorax/Foot frames; marker-difference error model (N11)."""
 
     params = SyntheticDeliveryParams(bowler_arm=arm, fps=120.0)
     jw, _ = generate_synthetic_delivery(params)
@@ -167,7 +167,7 @@ def test_m2b_isb_bml_movi_87_rigid_body_anatomy_and_neff_guardrail(arm: BowlingA
     m87[:, BML_MOVI_87_IDX[hee_k]] = np.array([1.0, 0.02, 0.0])
     m87[:, BML_MOVI_87_IDX[toe_k]] = np.array([1.0 + 0.24 * math.cos(f_ang), 0.06, -sign_arm * 0.24 * math.sin(f_ang)])
 
-    res = extract_isb_anatomy_kinematics(m87, ev, bowling_arm=arm, rho_corr=0.85)
+    res = extract_isb_anatomy_kinematics(m87, ev, bowling_arm=arm)
     assert abs(res.scalars["anterior_pelvic_tilt_ffc_deg"] - 18.0) < 0.5
     assert abs(res.scalars["lumbopelvic_angle_ffc_deg"] - 20.0) < 0.5
     assert abs(res.scalars["front_foot_angle_ffc_deg"] - 22.0) < 0.5
@@ -199,7 +199,7 @@ def test_m2b_isb_bml_movi_87_rigid_body_anatomy_and_neff_guardrail(arm: BowlingA
     m_rigid[:, BML_MOVI_87_IDX[hee_k]] = np.array([1.0, 0.02, 0.0])
     m_rigid[:, BML_MOVI_87_IDX[toe_k]] = np.array([1.0 + 0.24 * math.cos(f_closed), 0.02, -sign_arm * 0.24 * math.sin(f_closed)])
 
-    res_rigid = extract_isb_anatomy_kinematics(m_rigid, ev, bowling_arm=arm, rho_corr=0.85)
+    res_rigid = extract_isb_anatomy_kinematics(m_rigid, ev, bowling_arm=arm)
     assert abs(res_rigid.scalars["lumbopelvic_angle_ffc_deg"]) < 0.1, (
         f"Rigid side-on spine reported non-zero lumbopelvic angle: {res_rigid.scalars['lumbopelvic_angle_ffc_deg']}"
     )
@@ -207,14 +207,14 @@ def test_m2b_isb_bml_movi_87_rigid_body_anatomy_and_neff_guardrail(arm: BowlingA
 
     # P0-2 Guardrail #3: Incomplete delivery suppresses ALL ISB metrics; rear-on camera suppresses sagittal ISB metrics!
     ev_inc = ev.model_copy(update={"is_complete_delivery": False})
-    res_inc = extract_isb_anatomy_kinematics(m87, ev_inc, bowling_arm=arm, rho_corr=0.85)
+    res_inc = extract_isb_anatomy_kinematics(m87, ev_inc, bowling_arm=arm)
     assert res_inc.front_foot_strike_mode == "suppressed"
     assert all(me.suppressed and me.value is None for me in res_inc.metrics.values())
 
     lm_keys = ["bowling_crease_off", "bowling_crease_leg", "popping_crease_off", "popping_crease_leg", "stump_middle_base", "stump_middle_top"]
     Kr, Rr, tr, _ = make_virtual_camera(azimuth_deg=0.0, elevation_deg=6.0)
     cal_rear = calibrate_from_mcc_landmarks(project_mcc_landmarks(Kr, Rr, tr, lm_keys), 1280, 720, K=Kr)
-    res_rear = extract_isb_anatomy_kinematics(m87, ev, bowling_arm=arm, rho_corr=0.85, cal=cal_rear)
+    res_rear = extract_isb_anatomy_kinematics(m87, ev, bowling_arm=arm, cal=cal_rear)
     assert res_rear.metrics["anterior_pelvic_tilt_ffc_deg"].suppressed is True
     assert res_rear.metrics["lumbopelvic_angle_ffc_deg"].suppressed is True
 
@@ -276,17 +276,15 @@ def test_m2c_unsynchronized_dual_phone_sync_ray_fusion_and_collinear_gate():
     assert m["icc_elbow_legality_verdict"].observability == ObservabilityGrade.REFUSED
     assert m["icc_elbow_legality_verdict"].suppressed is True
 
-    # 3. Collinear Loophole Gate: two nearly collinear side cameras (85 deg & 94 deg -> 9 deg apart!)
+    # 3. Collinear gate: two nearly collinear side cameras (90 deg & 85 deg) are refused outright (spec 10.2)
     Kc, Rc, tc, _ = make_virtual_camera(azimuth_deg=85.0, elevation_deg=5.0, distance_m=12.0, fov_deg=55.0)
     cal_c = calibrate_from_mcc_landmarks(project_mcc_landmarks(Kc, Rc, tc, lm_keys, 0.8, rng), 1280, 720, K=Kc)
     _, jc_c = project_world_points(jw_b, Kc, Rc, tc)
     jwc_est = transform_cam_to_pitch_world(jc_c + rng.normal(0.0, [0.012, 0.012, 0.045], size=jc_c.shape), cal_c)
-    collinear = fuse_dual_view_3d_trajectories(
-        "CollinearTest", BowlingArm.RIGHT, jwa_est, cal_a, aud_a, jwc_est, cal_c, aud_b
-    )
-    assert collinear.baseline_sin < 0.25
-    assert collinear.fact_sheet.calibration.view_class != CameraViewClass.DUAL_VIEW_FUSED
-    assert collinear.fact_sheet.metrics["thorax_lat_flex_br_deg"].suppressed is True
+    with pytest.raises(DualFusionRefused, match="degrees apart"):
+        fuse_dual_view_3d_trajectories(
+            "CollinearTest", BowlingArm.RIGHT, jwa_est, cal_a, aud_a, jwc_est, cal_c, aud_b
+        )
 
 
 def test_m2b_net_session_auto_clipper_recall_and_zero_fp():
@@ -353,10 +351,9 @@ def test_m2d_wrist_roi_ballistic_speed_accuracy_and_hard_gates():
     assert res_pan.metric.suppressed is True
 
 
-def test_m2d_numeric_verifier_blocks_adversarial_hallucinations(tmp_path: Path):
+def test_m2d_numeric_verifier_blocks_adversarial_hallucinations(studio_client: TestClient):
     """Gate 2D: 0% hallucinated or leaked-suppressed numbers survive verify_coach_response."""
-    app = create_app(data_root=tmp_path, seed_demo=True)
-    client = TestClient(app)
+    client = studio_client
     d = client.get("/api/deliveries/del_demo_rear_240").json()
     from bowling_biomech.schemas import BiomechanicalFactSheet
 
@@ -405,10 +402,9 @@ def test_m2d_numeric_verifier_blocks_adversarial_hallucinations(tmp_path: Path):
     assert ans_u17.verification_passed is True, f"Adolescent workload failed verification: {ans_u17.blocked_violations}"
 
 
-def test_m2a_fastapi_studio_end_to_end_hitl_dual_and_reel(tmp_path: Path):
+def test_m2a_fastapi_studio_end_to_end_hitl_dual_and_reel(studio_client: TestClient):
     """Gate 2A: End-to-end FastAPI Studio verification (<150 ms CPU HITL, 4-click cal, compare, dual fuse, 9:16 reel)."""
-    app = create_app(data_root=tmp_path, seed_demo=True)
-    client = TestClient(app)
+    client = studio_client
 
     # 1. Health & demo session bootstrap
     h = client.get("/api/health")
@@ -461,10 +457,13 @@ def test_m2a_fastapi_studio_end_to_end_hitl_dual_and_reel(tmp_path: Path):
         f"/api/sessions/{sid}/fuse-dual",
         json={"delivery_id_a": "del_demo_side_240", "delivery_id_b": "del_demo_rear_240", "label": "Fused API Ball 1"},
     )
-    assert fuse.status_code == 200
-    f_json = fuse.json()
-    fused_id = f_json["delivery_id"]
-    assert f_json["baseline_sin"] > 0.95
+    assert fuse.status_code == 202
+    job = wait_for_job(client, fuse.json()["job_id"])
+    assert job["status"] == "done", job
+    fused_id = job["result"]["delivery_id"]
+    assert job["delivery_ids"] == [fused_id]
+    assert job["result"]["baseline_sin"] > 0.95
+    f_json = client.get(f"/api/deliveries/{fused_id}").json()
     assert f_json["fact_sheet"]["metrics"]["front_knee_br_deg"]["suppressed"] is False
     assert f_json["fact_sheet"]["metrics"]["thorax_lat_flex_br_deg"]["suppressed"] is False
     sig_before = f_json["fact_sheet"]["metrics"]["thorax_lat_flex_br_deg"]["sigma_total"]
@@ -504,31 +503,32 @@ def test_m2a_fastapi_studio_end_to_end_hitl_dual_and_reel(tmp_path: Path):
 
 def test_p0_p1_audit_regressions_psd_covariance_1080p_reel_and_video_ball_speed(tmp_path: Path):
     """Non-circular regressions for EXP-009 audit findings:
-    - P0-4: PSD matrix-sqrt cross-covariance satisfies Cauchy-Schwarz under asymmetric FFC/BR drop-out
+    - P0-4 / N4: the pose sigma of a change satisfies Cauchy-Schwarz under asymmetric FFC/BR drop-out
     - P0-3: 9:16 Reel scales 1920x1080 joints2d onto a 1280x720 proxy with zero 1.5x blowup
     - P1-1: Pixel-level estimate_ball_release_speed_video recovers 140 km/h on 1080p 120 fps video
             with moving follow-through forearm masked out!
     """
     from bowling_biomech.constants import JOINT_IDX
     from bowling_biomech.stage2_ball_release import estimate_ball_release_speed_video
-    from bowling_biomech.stage2_dual_sync_fusion import _pose_sigma_from_cov_tensor
+    from bowling_biomech.stage4_uncertainty import pose_sigma, tensor_cov_provider
     from bowling_biomech.stage3_kinematics import extract_fast_bowling_kinematics
     from bowling_biomech.stage6_visualizer import render_truthful_breakdown_reel_9x16
 
-    # 1. P0-4 Cauchy-Schwarz PSD cross-covariance check
+    # 1. Cauchy-Schwarz check on the pose sigma of a change (errors at the two instants independent: no fitted tau)
     p = SyntheticDeliveryParams(fps=120.0, front_knee_br_deg=165.0)
     jw, _ = generate_synthetic_delivery(p)
     ev = detect_delivery_events(jw, fps=120.0)
     kin = extract_fast_bowling_kinematics(jw, ev, fps=120.0)
     n = jw.shape[0]
     cov = np.zeros((n, 24, 3, 3), dtype=np.float64)
-    # Tiny covariance at FFC, huge covariance at BR -> naive 0.5*(C1+C2) violates Cauchy-Schwarz!
+    # Tiny covariance at FFC, huge covariance at BR: sigma(change) must be >= |sigma(BR) - sigma(FFC)|
     for f in range(n):
         sig = 0.01 if f <= ev.ffc.frame_idx + 2 else 0.18
         cov[f, :] = np.eye(3) * (sig**2)
-    s_ffc = _pose_sigma_from_cov_tensor("front_knee_ffc_deg", kin, cov)
-    s_br = _pose_sigma_from_cov_tensor("front_knee_br_deg", kin, cov)
-    s_chg = _pose_sigma_from_cov_tensor("front_knee_change_deg", kin, cov)
+    cov_fn = tensor_cov_provider(cov)
+    s_ffc = pose_sigma("front_knee_ffc_deg", kin, cov_fn).total
+    s_br = pose_sigma("front_knee_br_deg", kin, cov_fn).total
+    s_chg = pose_sigma("front_knee_change_deg", kin, cov_fn).total
     assert s_chg >= abs(s_br - s_ffc) - 0.15, f"Cauchy-Schwarz violated: {s_chg:.2f} < |{s_br:.2f} - {s_ffc:.2f}|"
 
     # 2. P1-1 Pixel-level 1080p 120 fps synthetic Side-On video with 140 km/h ball + moving forearm distraction
@@ -603,7 +603,7 @@ def test_p0_p1_audit_regressions_psd_covariance_1080p_reel_and_video_ball_speed(
     assert float(patch_buggy.max()) < 60.0, "1.5x unscaled joint ghost still present at x=810!"
 
 
-def test_studio_v3_analysis_fixes_drills_notes_annotations_and_bowlers(tmp_path: Path):
+def test_studio_v3_analysis_fixes_drills_notes_annotations_and_bowlers(studio_client: TestClient, tmp_path: Path):
     """EXP-010 Studio v3.0 Regression Suite:
     - Bug #1: Real-clip `unc_scale_factor=0.35` unlocks Steyn SCR & `action_class == mixed`
     - Bug #2: Noiseless synthetic demo skips Rician over-debiasing (front_knee_br_deg stays ~171 deg, not 180 deg)
@@ -611,17 +611,16 @@ def test_studio_v3_analysis_fixes_drills_notes_annotations_and_bowlers(tmp_path:
     - Bug #8: `capture_fps_override` clears `timebase_unreliable` only when clip is not frozen
     - Bug #9: `scan-video` issues session-bound `scan_id` and blocks cross-session/traversal attacks
     - Bug #10: `GET /api/bowlers` & `POST /api/sessions` with `bowler_id` reuses bowler without duplicating workload
-    - Features #1/#4/#5: Telestrator annotations, Coach notes, Delivery delete, Corrective drills + Copilot verifier
+    - Features #1/#4/#5: Telestrator annotations, Coach notes, Corrective drills + Copilot verifier
     """
     from bowling_biomech.schemas import BiomechanicalFactSheet
     from bowling_biomech.server.video_proxy import slice_video_segment
 
-    app = create_app(data_root=tmp_path, seed_demo=True)
-    client = TestClient(app)
+    client = studio_client
 
-    # Health v3.0 & pose_engine status
+    # Health & pose_engine status
     h = client.get("/api/health").json()
-    assert h["version"] == "3.0.0"
+    assert h["version"] == "6.0.0"
     assert h["pose_engine"] in ("remote_gpu_worker", "local_nlf_model", "cpu_recompute_only")
 
     # Bug #2: Noiseless synthetic Side-On demo must NOT over-debias 171.0 deg knee to 180.0 deg
@@ -629,18 +628,18 @@ def test_studio_v3_analysis_fixes_drills_notes_annotations_and_bowlers(tmp_path:
     fk_val = side["fact_sheet"]["metrics"]["front_knee_br_deg"]["value"]
     assert fk_val is not None and 167.0 <= fk_val <= 174.5, f"Rician over-debiasing bug regressed: {fk_val}"
 
-    # Bug #1: Dale Steyn fixture must unlock SCR & classify as mixed; at 25 fps its analytical CI straddles 30 deg
-    # so scientific non-straddling rule honestly routes it to inconclusive_observations (Watchlist), NOT false drills!
+    # The 25 fps behind-the-bowler net clip: without the removed 0.35 fitted scale (N4), the shoulder
+    # counter-rotation interval is too wide to report, so it is suppressed with a plain reason and no action
+    # type is claimed. Nothing becomes a drill; the watch-list still explains what could not be called.
     steyn = client.get("/api/deliveries/del_real_steyn").json()
     st_fs = BiomechanicalFactSheet.model_validate(steyn["fact_sheet"])
-    assert st_fs.metrics["shoulder_counter_rotation_deg"].suppressed is False
-    assert st_fs.metrics["shoulder_counter_rotation_deg"].value is not None
-    assert st_fs.metrics["shoulder_counter_rotation_deg"].value >= 30.0
-    assert st_fs.action_class.value == "mixed"
+    scr = st_fs.metrics["shoulder_counter_rotation_deg"]
+    assert scr.suppressed is True and scr.value is None and scr.suppression_reason
+    assert st_fs.action_class.value == "unknown"
     assert len(st_fs.inconclusive_observations) >= 1
 
-    # Feature #4: A crisp 240 fps delivery with a non-straddling limiter (front knee collapse ~138 deg)
-    # MUST generate evidence-grounded corrective_drills AND pass Coach Copilot verifier 100%!
+    # Feature #4 (spec 11.5, U12): drills come only from measured limiters (verdict watch or focus). With the
+    # literature accuracy floor the pipeline interval is wide, so the limiter is set directly on the estimate.
     from bowling_biomech.stage3_kinematics import extract_fast_bowling_kinematics
     from bowling_biomech.stage4_uncertainty import quantify_and_gate_metrics
     from bowling_biomech.stage5_evaluator import build_fact_sheet
@@ -653,9 +652,13 @@ def test_studio_v3_analysis_fixes_drills_notes_annotations_and_bowlers(tmp_path:
     cal_lim = calibrate_from_mcc_landmarks(project_mcc_landmarks(Ks, Rs, ts_v, lm_keys), 1280, 720, K=Ks)
     kin_lim = extract_fast_bowling_kinematics(jw_lim, ev_lim, fps=240.0, camera_R_w2c=Rs, debias_near_straight=False)
     met_lim = quantify_and_gate_metrics(kin_lim, _dummy_audit(240.0, len(jw_lim)), cal_lim, events=ev_lim)
+    met_lim["front_knee_br_deg"] = met_lim["front_knee_br_deg"].model_copy(
+        update={"value": 100.0, "ci_low": 90.0, "ci_high": 110.0, "suppressed": False, "suppression_reason": None, "observability": ObservabilityGrade.HIGH}
+    )
     fs_lim = build_fact_sheet("DrillTest", BowlingArm.RIGHT, kin_lim.action_class, "test", _dummy_audit(240.0, len(jw_lim)), cal_lim, ev_lim, met_lim)
+    assert fs_lim.metrics["front_knee_br_deg"].verdict.status == "focus"
     assert len(fs_lim.corrective_drills) >= 1
-    assert any(d.target_limiter_metric in ("front_knee_br_deg", "front_knee_change_deg") for d in fs_lim.corrective_drills)
+    assert any(d.target_limiter_metric == "front_knee_br_deg" for d in fs_lim.corrective_drills)
     drill_ans = ask_grounded_coach("What drills should I practice to fix my limiters?", fs_lim)
     assert drill_ans.verification_passed is True, f"Drill copilot failed verifier: {drill_ans.blocked_violations}"
     drill_ans_st = ask_grounded_coach("What drills should I practice?", st_fs)
@@ -718,9 +721,12 @@ def test_studio_v3_analysis_fixes_drills_notes_annotations_and_bowlers(tmp_path:
     vw.release()
     with mini_vid.open("rb") as f:
         scan_r = client.post("/api/sessions/ses_demo/scan-video", files={"video": ("mini_net.mp4", f, "video/mp4")})
-    assert scan_r.status_code == 200
-    scan_id = scan_r.json()["scan_id"]
-    assert scan_id.startswith("scan_")
+    assert scan_r.status_code == 202
+    scan_job = wait_for_job(client, scan_r.json()["job_id"])
+    assert scan_job["status"] == "done", scan_job
+    scan_id = scan_job["result"]["scan_id"]
+    assert scan_id.startswith("scan_") and scan_id == scan_r.json()["scan_id"]
+    assert "upload_path" not in scan_job["result"]
     # Cross-session access to scan_id must be blocked (403) and malformed scan_id blocked (400)
     bad_fmt = client.post(
         "/api/sessions/ses_demo/deliveries/from-scan",
@@ -735,13 +741,8 @@ def test_studio_v3_analysis_fixes_drills_notes_annotations_and_bowlers(tmp_path:
     sliced = slice_video_segment(mini_vid, tmp_path / "sliced.mp4", 5, 19)
     assert sliced.exists() and sliced.stat().st_size > 1000
 
-    # Delete delivery + cascading check
-    del_r = client.delete("/api/deliveries/del_demo_side_b2")
-    assert del_r.status_code == 200 and del_r.json()["deleted"] is True
-    assert client.get("/api/deliveries/del_demo_side_b2").status_code == 404
 
-
-def test_studio_v4_coaching_story_contract_jargon_free_and_verifier_clean(tmp_path: Path):
+def test_studio_v4_coaching_story_contract_jargon_free_and_verifier_clean(studio_client: TestClient):
     """Studio v4 Gate: CoachingStory 1:1 contract, zero consumer jargon, 100% verify_coach_response pass."""
     import re
     from bowling_biomech.schemas import BiomechanicalFactSheet, CoachingStory
@@ -749,18 +750,21 @@ def test_studio_v4_coaching_story_contract_jargon_free_and_verifier_clean(tmp_pa
     from bowling_biomech.stage4_uncertainty import quantify_and_gate_metrics
     from bowling_biomech.stage5_evaluator import build_coaching_story, build_fact_sheet
 
-    app = create_app(data_root=tmp_path, seed_demo=True)
-    client = TestClient(app)
+    client = studio_client
 
-    # 1. Overview endpoint & Dale Steyn #1 featured sample
+    # 1. Overview endpoint: the real net clip is the first featured sample, labelled without a player's name
     ov = client.get("/api/overview")
     assert ov.status_code == 200
     ov_json = ov.json()
     assert ov_json["is_first_run"] is True
     assert ov_json["samples"][0]["delivery_id"] == "del_real_steyn"
+    assert all(s["title"].startswith("Sample") for s in ov_json["samples"])
+    assert not any(name in s["title"] for s in ov_json["samples"] for name in ("Steyn", "McGrath"))
     real_steyn_clip = Path(__file__).resolve().parents[1] / "data" / "public_clips" / "uiZN5FHWjJk.mp4"
     if real_steyn_clip.exists():
         assert ov_json["samples"][0]["kind"] == "real"
+    else:
+        assert ov_json["samples"][0]["kind"] == "synthetic"
     assert len(ov_json["recent_deliveries"]) >= 5
 
     # 2. Check Steyn, Side-240, Rear-240, McGrath, and Dual-Fused stories
@@ -768,8 +772,11 @@ def test_studio_v4_coaching_story_contract_jargon_free_and_verifier_clean(tmp_pa
         "/api/sessions/ses_demo/fuse-dual",
         json={"delivery_id_a": "del_demo_side_240", "delivery_id_b": "del_demo_rear_240", "label": "Dual 3D Ball"},
     )
-    assert fuse_r.status_code == 200
-    fused_story = CoachingStory.model_validate(fuse_r.json()["story"])
+    assert fuse_r.status_code == 202
+    fuse_job = wait_for_job(client, fuse_r.json()["job_id"])
+    assert fuse_job["status"] == "done", fuse_job
+    fuse_det = client.get(f"/api/deliveries/{fuse_job['result']['delivery_id']}").json()
+    fused_story = CoachingStory.model_validate(fuse_det["story"])
     assert fused_story.capture.view == "dual_fused"
     assert fused_story.capture.view_label == "Dual-camera 3D"
 
@@ -780,19 +787,20 @@ def test_studio_v4_coaching_story_contract_jargon_free_and_verifier_clean(tmp_pa
         "front_leg_brace", "trunk_whip", "side_bend", "shoulder_alignment", "runup_stride"
     ]
     cp_st = {c.id: c for c in st_story.checkpoints}
-    assert cp_st["shoulder_alignment"].status == "watch"
-    assert cp_st["shoulder_alignment"].status_label == "Borderline"
+    assert cp_st["shoulder_alignment"].status == "not_visible"
     assert cp_st["front_leg_brace"].status == "not_visible"
     assert cp_st["front_leg_brace"].status_label == "Needs Better Angle"
     assert st_story.drills == []
-    assert st_story.action_style is not None and st_story.action_style.code == "mixed"
+    assert st_story.action_style is None
 
     side_det = client.get("/api/deliveries/del_demo_side_240").json()
     side_story = CoachingStory.model_validate(side_det["story"])
     cp_side = {c.id: c for c in side_story.checkpoints}
-    assert cp_side["front_leg_brace"].status == "strong"
+    side_fs_v = BiomechanicalFactSheet.model_validate(side_det["fact_sheet"])
+    # Checkpoint statuses are the Stage 5 verdicts of their primary metric (spec 11.5), never a default label.
+    assert cp_side["front_leg_brace"].status == side_fs_v.metrics["front_knee_br_deg"].verdict.status
     sup_keys_whip = [s.metric_key for s in cp_side["trunk_whip"].supporting]
-    assert "trunk_flexion_br_deg" in sup_keys_whip and "delayed_arm_ffc_deg" in sup_keys_whip
+    assert "trunk_flexion_delta_deg" in sup_keys_whip and "delayed_arm_ffc_deg" in sup_keys_whip
     assert len(side_story.detail_rows) >= 22
 
     mc_det = client.get("/api/deliveries/del_real_mcgrath").json()
@@ -802,13 +810,19 @@ def test_studio_v4_coaching_story_contract_jargon_free_and_verifier_clean(tmp_pa
     assert mc_story.action_style is None
     assert mc_story.capture.grade == "unusable"
 
-    # 3. Verify runup_stride fallback to runup_speed_mps when stride is suppressed
+    # 3. Verify runup_stride fallback to runup_speed_mps when stride is suppressed and run-up speed is measured.
+    #    The sample clip starts too late for the refined v6 run-up speed (it is honestly suppressed there), so the
+    #    test supplies a measured run-up speed explicitly to exercise the fallback rule itself.
     side_fs = BiomechanicalFactSheet.model_validate(side_det["fact_sheet"])
     mod_metrics = dict(side_fs.metrics)
     mod_metrics["stride_length_pct_stature"] = mod_metrics["stride_length_pct_stature"].model_copy(
         update={"value": None, "ci_low": None, "ci_high": None, "suppressed": True, "suppression_reason": "Ankle cropped out of frame."}
     )
-    fb_story = build_coaching_story(side_fs.model_copy(update={"metrics": mod_metrics}), delivery_id="fb_test")
+    mod_v6 = {k: v for k, v in side_fs.v6_metrics.items() if k != "runup_speed_mps"}
+    assert not mod_metrics["runup_speed_mps"].suppressed
+    fb_story = build_coaching_story(
+        side_fs.model_copy(update={"metrics": mod_metrics, "v6_metrics": mod_v6}), delivery_id="fb_test"
+    )
     cp_fb = {c.id: c for c in fb_story.checkpoints}["runup_stride"]
     assert cp_fb.metric_key == "runup_speed_mps"
     assert cp_fb.status != "not_visible"
@@ -823,6 +837,9 @@ def test_studio_v4_coaching_story_contract_jargon_free_and_verifier_clean(tmp_pa
     cal_lim = calibrate_from_mcc_landmarks(project_mcc_landmarks(Ks, Rs, ts_v, lm_keys), 1280, 720, K=Ks)
     kin_lim = extract_fast_bowling_kinematics(jw_lim, ev_lim, fps=240.0, camera_R_w2c=Rs, debias_near_straight=False)
     met_lim = quantify_and_gate_metrics(kin_lim, _dummy_audit(240.0, len(jw_lim)), cal_lim, events=ev_lim)
+    met_lim["front_knee_br_deg"] = met_lim["front_knee_br_deg"].model_copy(
+        update={"value": 100.0, "ci_low": 90.0, "ci_high": 110.0, "suppressed": False, "suppression_reason": None, "observability": ObservabilityGrade.HIGH}
+    )
     fs_lim = build_fact_sheet("LimiterBall", BowlingArm.RIGHT, kin_lim.action_class, "test", _dummy_audit(240.0, len(jw_lim)), cal_lim, ev_lim, met_lim)
     assert fs_lim.coaching_story is not None
     assert fs_lim.coaching_story.top_takeaway.kind == "focus"
@@ -835,7 +852,7 @@ def test_studio_v4_coaching_story_contract_jargon_free_and_verifier_clean(tmp_pa
         (BiomechanicalFactSheet.model_validate(client.get("/api/deliveries/del_demo_rear_240").json()["fact_sheet"]),
          CoachingStory.model_validate(client.get("/api/deliveries/del_demo_rear_240").json()["story"])),
         (BiomechanicalFactSheet.model_validate(mc_det["fact_sheet"]), mc_story),
-        (BiomechanicalFactSheet.model_validate(fuse_r.json()["fact_sheet"]), fused_story),
+        (BiomechanicalFactSheet.model_validate(fuse_det["fact_sheet"]), fused_story),
         (fs_lim, fs_lim.coaching_story),
     ]
     for fs_item, st_item in all_pairs:
@@ -868,10 +885,11 @@ def test_studio_v4_coaching_story_contract_jargon_free_and_verifier_clean(tmp_pa
         assert ok_v is True, f"CoachingStory failed verify_coach_response ({fs_item.bowler_id}): {viols_v}"
 
 
-def test_studio_v4_endpoints_frames_patch_compare_progress_and_bowler_flows(tmp_path: Path):
-    """Studio v4 API Gate: Frame JPEGs, PATCH rename, CompareStory, Progress, Bowler-first scan/upload, DB migration."""
-    app = create_app(data_root=tmp_path, seed_demo=True)
-    client = TestClient(app)
+def test_studio_v4_endpoints_frames_compare_progress_and_bowler_flows(
+    studio_client: TestClient, studio_data_dir: Path, tmp_path: Path
+):
+    """Studio v4 API Gate: Frame JPEGs, CompareStory, Progress, Bowler-first scan, sample upgrade on boot."""
+    client = studio_client
 
     # 1. Frame JPEG extraction + cache hit
     fr_resp = client.get("/api/deliveries/del_demo_side_240/frame/173.jpg?w=480")
@@ -880,11 +898,8 @@ def test_studio_v4_endpoints_frames_patch_compare_progress_and_bowler_flows(tmp_
     img_dec = cv2.imdecode(np.frombuffer(fr_resp.content, dtype=np.uint8), cv2.IMREAD_COLOR)
     assert img_dec is not None and img_dec.shape[1] == 480
 
-    # 2. PATCH delivery rename -> returns {delivery: DeliveryCard, story: CoachingStory}
-    patch_r = client.patch("/api/deliveries/del_demo_side_b2", json={"label": "Friday Spell — Ball 2"})
-    assert patch_r.status_code == 200
-    assert patch_r.json()["delivery"]["label"] == "Friday Spell — Ball 2"
-    assert client.get("/api/deliveries/del_demo_side_b2").json()["delivery"]["label"] == "Friday Spell — Ball 2"
+    # 2. Frames past the end of the clip are refused instead of silently returning the last frame (F-22)
+    assert client.get("/api/deliveries/del_demo_side_240/frame/100000.jpg?w=480").status_code == 404
 
     # 3. Compare 2 Balls (same view vs cross-view)
     comp_same = client.get("/api/compare?a=del_demo_side_240&b=del_demo_side_b2")
@@ -902,13 +917,18 @@ def test_studio_v4_endpoints_frames_patch_compare_progress_and_bowler_flows(tmp_
     fk_row = next(r for r in comp_cross["rows"] if r["checkpoint_id"] == "front_leg_brace")
     assert fk_row["difference"] == "not_comparable"
 
-    # 4. Bowler Progress endpoint
+    # 4. Bowler progress: newest first, true counts, one series per metric with eligibility
     prog = client.get("/api/bowlers/bwl_demo/progress")
     assert prog.status_code == 200
     prog_json = prog.json()
-    assert len(prog_json["series"]) == 5
+    assert prog_json["total"] == prog_json["bowler"]["delivery_count"] == len(prog_json["deliveries"])
     assert prog_json["workload"] is not None
     assert len(prog_json["deliveries"]) >= 4
+    series_by_key = {s["metric_key"]: s for s in prog_json["series"]}
+    assert "front_knee_br_deg" in series_by_key
+    assert all("eligible" in s and "eligibility_note" in s for s in prog_json["series"])
+    knee_pts = series_by_key["front_knee_br_deg"]["points"]
+    assert knee_pts and all(p["ci_low"] <= p["value"] <= p["ci_high"] for p in knee_pts)
 
     # 5. Create bowler + bowler-first scan + cross-bowler security + friendly job failure when offline
     b_new = client.post("/api/bowlers", json={"name": "Club Quick", "bowling_arm": "left", "age_band": "u17"})
@@ -924,9 +944,10 @@ def test_studio_v4_endpoints_frames_patch_compare_progress_and_bowler_flows(tmp_
 
     with mini_vid.open("rb") as f:
         b_scan = client.post(f"/api/bowlers/{bid}/scan-video", files={"video": ("bowler_net.mp4", f, "video/mp4")})
-    assert b_scan.status_code == 200
-    b_scan_id = b_scan.json()["scan_id"]
+    assert b_scan.status_code == 202
     assert b_scan.json()["session_id"] != "ses_demo"
+    assert wait_for_job(client, b_scan.json()["job_id"])["status"] == "done"
+    b_scan_id = b_scan.json()["scan_id"]
 
     # Cross-bowler access to scan_id must be rejected with 403
     cross_b = client.post(
@@ -935,10 +956,11 @@ def test_studio_v4_endpoints_frames_patch_compare_progress_and_bowler_flows(tmp_
     )
     assert cross_b.status_code == 403
 
-    # Pre-v4 DB migration: removing `.demo_seed_version` triggers clean idempotent re-seed on boot
-    marker = tmp_path / "sessions" / "ses_demo" / ".demo_seed_version"
+    # Sample upgrade on boot (stale seed marker) keeps user data and is quick (F-02)
+    marker = studio_data_dir / "sessions" / "ses_demo" / ".demo_seed_version"
     assert marker.exists()
     marker.write_text("3.0", encoding="utf-8")
-    app_re = create_app(data_root=tmp_path, seed_demo=True)
-    assert marker.read_text(encoding="utf-8").strip() == "4.0"
-    assert TestClient(app_re).get("/api/overview").status_code == 200
+    app_re = create_app(data_root=studio_data_dir, seed_demo=True)
+    assert marker.read_text(encoding="utf-8").strip() == _DEMO_SEED_VERSION
+    assert make_client(app_re).get("/api/overview").status_code == 200
+    app_re.state.jobs.shutdown()

@@ -1,43 +1,52 @@
-"""Phase 2-3: Local-First FastAPI Coaching Studio Server.
+"""Local-first FastAPI coaching studio server.
 
-Serves:
-  - Longitudinal SQLite store (`bowlers`, `sessions`, `deliveries`, `calibration_profiles`, `workload_logs`,
-    `coach_notes`, `delivery_annotations`)
-  - Pre-seeded offline Demo Session (240 fps Dual-View MCC + real Steyn/McGrath fixtures) on first boot
-  - Video upload + 3-tier FPS resolver + All-Intra (`-g 1 -bf 0`) scrub proxy + 3-tier Pose Engine
-    (Tier 1: Warm Remote GPU Worker -> Tier 2: Local NLF TorchScript -> Tier 3: Actionable offline guide)
-    with full `pipeline.py` parity (bowler-ROI blur, bowler-masked 4-DOF pan detection, upright background gravity,
-    calibrated `unc_scale_factor=0.35`, `held_frame_mask`, `interp_gap_frames`)
-  - `<35 ms` Instant CPU HITL recompute (4-click MCC PnP, FPS override, causal event nudging, 3-DOF pan track)
-  - Multi-ball net-session auto-clipper (`scan-video` + `deliveries/from-scan` zero-reupload local slicing)
-  - Bowler re-selection (`retrack-bowler`), Pillar 3 repeatability & fatigue drift (`compare`)
-  - Unsynchronized Dual-Phone 3D Ray-Precision Fusion (`fuse-dual`) preserving real video proxy & scaled covariances
-  - Interactive Telestrator (`annotations`), Timestamped Coach Notes (`notes`), Deterministic Numeric-Verifier Copilot
-  - 1-Click `1080x1920` Truthful Breakdown Reel Export (`export-reel`)
-  - Static built frontend (`web/dist`) if compiled
+What it serves:
+- A SQLite store of bowlers, sessions, deliveries, notes, drawings, workload logs and background jobs (`db.py`).
+- Sample deliveries seeded once, additively, and never written over user data (`recompute.seed_demo_session`).
+- Video ingest as persisted background jobs (`jobs.py`): upload, net-session scan and import, two-phone fusion, live
+  sessions and re-tracking return `202 {job_id}` at once; poll `GET /api/jobs/{id}`, cancel with
+  `POST /api/jobs/{id}/cancel`. Calls to the 3D pose engine go through one GPU queue.
+- Instant CPU recompute after calibration, frame-rate, arm and event edits.
+- The built web UI (`web/dist`), or a page explaining how to build it.
+
+Security model (see `security.py`): loopback hosts only unless listed in `STUDIO_ALLOWED_HOSTS`, no cross-origin
+access unless listed in `STUDIO_ALLOWED_ORIGINS`, and a per-install token in the `X-SPA-Token` header on every
+state-changing request. The UI gets the token from `GET /api/session/bootstrap`.
+
+Every error is `{"detail": {"code", "message", "hint"}}`.
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+import csv
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+import hashlib
+import io
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import re
 import shutil
-from typing import Any, Dict, List, Optional, Tuple
+import threading
+import time
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Tuple
 import uuid
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from ..constants import JOINT_IDX, MCC_PITCH_LANDMARKS_M, SMPL24_JOINTS
 from ..archetypes import get_reference_archetypes
+from ..constants import JOINT_IDX, MCC_PITCH_LANDMARKS_M, SMPL24_JOINTS
+from ..gpu_worker.npz_contract import tracking_npz_fields
 from ..schemas import (
     BiomechanicalFactSheet,
     BowlingArm,
@@ -47,24 +56,30 @@ from ..schemas import (
     VideoAudit,
     WorkloadContext,
 )
+from ..pipeline import finalize_pose_cache
 from ..spell_analytics import compute_spell_analytics
-from ..stage0_audit import analyze_frame_cadence, audit_video, detect_camera_motion, measure_bowler_roi_blur
+from ..stage0_audit import analyze_frame_cadence, audit_video
 from ..stage0_net_clipper import scan_net_session_video
 from ..stage1_pitch_calibration import (
     auto_detect_two_wickets,
-    calibrate_from_3d_motion_and_gravity,
     calibrate_from_mcc_landmarks,
     transform_cam_to_pitch_world,
     world_up_from_calibration,
 )
 from ..stage2_ball_release import estimate_ball_release_speed_video
-from ..stage2_dual_sync_fusion import fuse_dual_view_3d_trajectories
-from ..stage5_evaluator import build_compare_story, build_workload_guidance, hydrate_coaching_story
+from ..stage2_dual_sync_fusion import (
+    assess_sync_quality,
+    fuse_dual_view_3d_trajectories,
+    synchronize_dual_view_trajectories,
+)
+from ..stage5_evaluator import build_compare_story, hydrate_coaching_story
 from ..stage6_coach_copilot import ask_grounded_coach
 from ..stage6_stroboscopic import render_stroboscopic_jpeg
 from ..stage6_visualizer import render_truthful_breakdown_reel_9x16
-from ..workload_acwr import compute_bowler_workload_analytics
+from ..workload_acwr import check_local_date, compute_bowler_workload_analytics
 from .db import StudioDatabase
+from .errors import ApiError, api_error, install_error_handlers, parse_form, sanitize_label, validation_detail
+from .jobs import JobCancelled, JobContext, JobManager
 from .recompute import (
     build_telemetry_v2,
     compute_session_comparison,
@@ -72,139 +87,315 @@ from .recompute import (
     recompute_delivery_cpu,
     seed_demo_session,
 )
+from .routes_v6 import add_compare_changes, build_v6_router, delivery_extras
+from .security import (
+    StudioSecurityMiddleware,
+    allowed_hosts_from_env,
+    allowed_origins_from_env,
+    load_or_create_install_token,
+)
+from .store_v6 import bowler_profile, pop_note_media, purge_expired
+from .uploads import ReceivedUpload, ensure_free_space, receive_multipart_upload, validate_video_file
 from .video_proxy import (
+    FrameOutOfRange,
     build_all_intra_scrub_proxy,
     extract_proxy_frame_jpeg,
+    file_signature,
     probe_video_metadata,
     render_synthetic_proxy_video,
     slice_video_segment,
+    snap_frame_width,
 )
 
-_ALLOWED_VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".m4v", ".webm"}
-_MAX_UPLOAD_BYTES = int(os.environ.get("STUDIO_MAX_UPLOAD_MB", "512")) * 1024 * 1024
+logger = logging.getLogger("bowling_biomech.studio")
+
+API_VERSION = "6.0.0"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+PROXY_FPS = 30.0
+DEFAULT_PITCH_LENGTH_M = 20.12
+_ANCHOR_HINT = "Tap the middle of the bowler's body on a frame where the bowler is visible."
 _SCAN_ID_RE = re.compile(r"^scan_[a-f0-9]{10}$")
+_LIVE_PRE_S = 3.0
+_LIVE_POST_S = 1.5
+_ORPHAN_DIR_AGE_S = 3600.0
+_VIEW_MAP = {
+    "side_on": "side_on",
+    "rear_on": "behind",
+    "front_on": "front_on",
+    "oblique": "oblique",
+    "dual_fused": "fused",
+    "unknown": "unknown",
+}
 
 
-async def _save_upload_bounded(upload: UploadFile, dest_dir: Path, stem: str) -> Path:
-    suffix = Path(upload.filename or f"{stem}.mp4").suffix.lower() or ".mp4"
-    if suffix not in _ALLOWED_VIDEO_SUFFIXES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported video file type '{suffix}'. Allowed: {sorted(_ALLOWED_VIDEO_SUFFIXES)}",
-        )
-    dest = dest_dir / f"{stem}{suffix}"
-    total = 0
+def _env_int(name: str, default: int) -> int:
     try:
-        with dest.open("wb") as f:
-            while True:
-                chunk = await upload.read(1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > _MAX_UPLOAD_BYTES:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"Video upload exceeds {_MAX_UPLOAD_BYTES // (1024 * 1024)} MB cap.",
-                    )
-                f.write(chunk)
-    except HTTPException:
-        dest.unlink(missing_ok=True)
-        raise
-    if total == 0:
-        dest.unlink(missing_ok=True)
-        raise HTTPException(status_code=400, detail="Empty video upload.")
-    return dest
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
 
 
-class CreateSessionRequest(BaseModel):
-    bowler_id: Optional[str] = None
+LEGACY_DATA_DIR = Path("data") / "studio"
+
+
+def resolve_data_root() -> Tuple[Path, str]:
+    """Pick the data folder and say why: `("env" | "legacy" | "default")`.
+
+    1. `STUDIO_DATA_DIR` when set.
+    2. `./data/studio` when `./data/studio/studio.db` already exists in the working directory (older installs), so an
+       update never opens an empty library.
+    3. Otherwise the per-user folder `~/.sportsposture/studio`.
+    """
+    env = os.environ.get("STUDIO_DATA_DIR", "").strip()
+    if env:
+        return Path(env).expanduser(), "env"
+    legacy = Path.cwd() / LEGACY_DATA_DIR
+    if (legacy / "studio.db").exists():
+        return legacy, "legacy"
+    return Path.home() / ".sportsposture" / "studio", "default"
+
+
+def legacy_data_notice(root: Path) -> str:
+    return (
+        f"Using the existing studio data in {root} (older default). To move it to the per-user folder, stop the studio "
+        f"and run: mkdir -p ~/.sportsposture && mv {root} ~/.sportsposture/studio (or set STUDIO_DATA_DIR={root})."
+    )
+
+
+def web_dist_dir() -> Path:
+    env = os.environ.get("STUDIO_WEB_DIST", "").strip()
+    return Path(env).expanduser() if env else REPO_ROOT / "web" / "dist"
+
+
+# ---- request models ------------------------------------------------------------------------------------------
+
+Arm = Literal["right", "left"]
+ViewHint = Literal["side_on", "behind", "front_on", "oblique", "unknown"]
+
+
+def _check_landmarks(value: Optional[Dict[str, List[float]]]) -> Optional[Dict[str, List[float]]]:
+    if value is None:
+        return None
+    unknown = sorted(set(value) - set(MCC_PITCH_LANDMARKS_M))
+    if unknown:
+        raise ValueError(f"unknown landmark names: {', '.join(unknown)}")
+    if len(value) < 4:
+        raise ValueError("tap at least 4 pitch landmarks")
+    out: Dict[str, List[float]] = {}
+    for key, pt in value.items():
+        if len(pt) != 2 or not all(math.isfinite(float(c)) and abs(float(c)) <= 20000.0 for c in pt):
+            raise ValueError(f"landmark '{key}' must be two finite pixel coordinates")
+        out[key] = [float(pt[0]), float(pt[1])]
+    return out
+
+
+LandmarkMap = Annotated[Dict[str, List[float]], AfterValidator(_check_landmarks)]
+Fps = Annotated[float, Field(ge=1.0, le=1000.0)]
+PitchLength = Annotated[float, Field(ge=14.0, le=20.12)]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CreateSessionRequest(_Strict):
+    bowler_id: Optional[str] = Field(default=None, max_length=64)
     bowler_name: Optional[str] = Field(default=None, max_length=120)
-    bowling_arm: str = Field(default="right", pattern="^(right|left)$")
-    age_band: str = Field(default="adult")
+    bowling_arm: Arm = "right"
+    age_band: str = Field(default="adult", max_length=32)
     title: str = Field(..., min_length=1, max_length=200)
-    notes: str = Field(default="")
+    notes: str = Field(default="", max_length=2000)
 
 
-class ScanClipItem(BaseModel):
-    start_frame: int = Field(..., ge=0)
-    end_frame: Optional[int] = Field(default=None, ge=1)
-    label: str = Field(default="Net Clip", min_length=1, max_length=160)
+class ScanClipItem(_Strict):
+    start_frame: int = Field(..., ge=0, le=10_000_000)
+    end_frame: Optional[int] = Field(default=None, ge=1, le=10_000_000)
+    label: str = Field(default="Net clip", min_length=1, max_length=160)
 
 
-class ImportFromScanRequest(BaseModel):
-    scan_id: str
+class ImportFromScanRequest(_Strict):
+    scan_id: str = Field(..., max_length=40)
     clips: List[ScanClipItem] = Field(..., min_length=1, max_length=30)
-    bowling_arm: Optional[str] = Field(default=None, pattern="^(right|left)$")
-    capture_fps_override: Optional[float] = None
-    mcc_landmarks_px: Optional[Dict[str, List[float]]] = None
+    bowling_arm: Optional[Arm] = None
+    capture_fps_override: Optional[Fps] = None
+    mcc_landmarks_px: Optional[LandmarkMap] = None
+    pitch_length_m: Optional[PitchLength] = None
 
 
-class RetrackBowlerRequest(BaseModel):
-    anchor_xy_norm: List[float] = Field(..., min_length=2, max_length=2)
+class RetrackBowlerRequest(_Strict):
+    anchor_xy_norm: Optional[Tuple[Annotated[float, Field(ge=0.0, le=1.0)], Annotated[float, Field(ge=0.0, le=1.0)]]] = None
+    anchor_frame_idx: Optional[int] = Field(default=None, ge=0, le=10_000_000)
 
 
-class RecomputeRequest(BaseModel):
-    mcc_landmarks_px: Optional[Dict[str, List[float]]] = None
-    two_wickets_px: Optional[Dict[str, float]] = None
-    capture_fps_override: Optional[float] = None
-    bowling_arm: Optional[str] = None
-    event_overrides: Optional[Dict[str, Optional[float]]] = None
+class TwoWicketsPx(_Strict):
+    h_near_px: float = Field(..., gt=0.0, le=20000.0)
+    base_near_y_px: float = Field(..., ge=-20000.0, le=20000.0)
+    h_far_px: float = Field(..., gt=0.0, le=20000.0)
+    base_far_y_px: float = Field(..., ge=-20000.0, le=20000.0)
+
+
+class RecomputeRequest(_Strict):
+    """Partial update of a delivery's overrides.
+
+    Merge rule (the client must apply the same rule, or simply replace its copy with the `overrides` echoed back):
+    1. Keys listed in `reset` are removed first.
+    2. A field present in the body replaces the stored value; `null` removes it. Absent fields keep their value.
+    3. `event_overrides` merges per event: each event key replaces that event, `null` removes that event's nudge.
+    """
+
+    mcc_landmarks_px: Optional[LandmarkMap] = None
+    two_wickets_px: Optional[TwoWicketsPx] = None
+    capture_fps_override: Optional[Fps] = None
+    bowling_arm: Optional[Arm] = None
+    event_overrides: Optional[
+        Dict[Literal["bfc_frame", "ffc_frame", "uah_frame", "br_frame", "ft_frame"], Optional[float]]
+    ] = None
     workload: Optional[Dict[str, Any]] = None
     enable_pan_tracking: Optional[bool] = None
-    pan_anchor_frame: Optional[int] = None
+    pan_anchor_frame: Optional[int] = Field(default=None, ge=0)
+    # Pitch length the marked crease corners and stump bases belong to (junior pitches, 16 to 22 yd)
+    pitch_length_m: Optional[PitchLength] = None
+    reset: List[
+        Literal[
+            "mcc_landmarks_px",
+            "two_wickets_px",
+            "capture_fps_override",
+            "bowling_arm",
+            "event_overrides",
+            "workload",
+            "enable_pan_tracking",
+            "pan_anchor_frame",
+            "pitch_length_m",
+        ]
+    ] = Field(default_factory=list, max_length=9)
 
 
-class PreviewCalibrationRequest(BaseModel):
-    mcc_landmarks_px: Dict[str, List[float]]
+class PreviewCalibrationRequest(_Strict):
+    mcc_landmarks_px: LandmarkMap
+    pitch_length_m: Optional[PitchLength] = None
 
 
-class CoachAskRequest(BaseModel):
+class ConfirmFpsRequest(_Strict):
+    """The rate the clip was filmed at (the answer to "What frame rate was it filmed at?")."""
+
+    capture_fps: Annotated[float, Field(ge=10.0, le=1000.0)]
+
+
+class CoachAskRequest(_Strict):
     question: str = Field(..., min_length=1, max_length=1000)
     use_external_llm: bool = False
 
 
-class DualFuseRequest(BaseModel):
-    delivery_id_a: str
-    delivery_id_b: str
-    label: str = "Dual-Phone 3D Fused Delivery"
+class DualFuseRequest(_Strict):
+    delivery_id_a: str = Field(..., max_length=64)
+    delivery_id_b: str = Field(..., max_length=64)
+    label: str = Field(default="Two-phone 3D ball", min_length=1, max_length=200)
 
 
-class WorkloadLogRequest(BaseModel):
-    log_date: str
+class WorkloadLogRequest(_Strict):
+    log_date: date
     deliveries_count: int = Field(..., ge=0, le=500)
-    session_type: str = "net"
-    notes: str = ""
-    rpe: Optional[int] = Field(default=6, ge=1, le=10)
+    session_type: str = Field(default="net", min_length=1, max_length=40, pattern=r"^[A-Za-z0-9 _-]+$")
+    notes: str = Field(default="", max_length=2000)
+    rpe: Optional[int] = Field(default=None, ge=1, le=10)
     max_spell_balls: Optional[int] = Field(default=None, ge=0, le=300)
     soreness_lumbar: Optional[int] = Field(default=None, ge=0, le=10)
     fatigue_level: Optional[int] = Field(default=None, ge=1, le=10)
-    pain_when_bowling: Optional[bool] = False
+    pain_when_bowling: bool = False
+    spells: Optional[int] = Field(default=None, ge=0, le=20)
+    intensity: Optional[Literal["light", "medium", "hard"]] = None
+
+    @field_validator("log_date")
+    @classmethod
+    def _not_in_future(cls, v: date) -> date:
+        if v > datetime.now(timezone.utc).date() + timedelta(days=1):
+            raise ValueError("the date cannot be in the future")
+        return v
 
 
-class SaveAnnotationsRequest(BaseModel):
-    annotations: List[Dict[str, Any]] = Field(default_factory=list)
+class SaveAnnotationsRequest(_Strict):
+    annotations: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
+
+    @field_validator("annotations")
+    @classmethod
+    def _bounded(cls, v: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if len(json.dumps(v)) > 1_000_000:
+            raise ValueError("drawings are larger than 1 MB")
+        return v
 
 
-class CreateNoteRequest(BaseModel):
-    frame_idx: Optional[int] = Field(default=None, ge=0)
-    timestamp_s: Optional[float] = Field(default=None, ge=0.0)
+class CreateNoteRequest(_Strict):
+    frame_idx: Optional[int] = Field(default=None, ge=0, le=10_000_000)
+    timestamp_s: Optional[float] = Field(default=None, ge=0.0, le=86400.0)
     tag: str = Field(default="observation", max_length=40)
     body: str = Field(..., min_length=1, max_length=2000)
 
 
-class CreateBowlerRequest(BaseModel):
+class CreateBowlerRequest(_Strict):
     name: str = Field(..., min_length=1, max_length=120)
-    bowling_arm: str = Field(default="right", pattern="^(right|left)$")
+    bowling_arm: Arm = "right"
     age_band: str = Field(default="adult", max_length=32)
 
 
-class PatchDeliveryRequest(BaseModel):
-    label: Optional[str] = Field(default=None, min_length=1, max_length=200)
+class UploadForm(_Strict):
+    label: str = Field(default="Uploaded ball", min_length=1, max_length=200)
+    start_frame: int = Field(default=0, ge=0, le=10_000_000)
+    end_frame: Optional[int] = Field(default=None, ge=1, le=10_000_000)
+    capture_fps_override: Optional[Fps] = None
+    bowling_arm: Optional[Arm] = None
+    mcc_landmarks_json: Optional[LandmarkMap] = None
+    pitch_length_m: Optional[PitchLength] = None
+    view_hint: Optional[ViewHint] = None
 
+    @field_validator("mcc_landmarks_json", mode="before")
+    @classmethod
+    def _parse_json(cls, v: Any) -> Any:
+        if v is None or v == "":
+            return None
+        if isinstance(v, str):
+            try:
+                return json.loads(v)
+            except ValueError as exc:
+                raise ValueError("landmarks must be valid JSON") from exc
+        return v
+
+    @field_validator("end_frame")
+    @classmethod
+    def _after_start(cls, v: Optional[int], info: Any) -> Optional[int]:
+        start = info.data.get("start_frame", 0)
+        if v is not None and v <= start:
+            raise ValueError("end_frame must be after start_frame")
+        return v
+
+
+class LiveMark(_Strict):
+    t_s: float = Field(..., ge=0.0, le=4 * 3600.0)
+
+
+class LiveSessionForm(_Strict):
+    marks_json: List[LiveMark] = Field(..., min_length=1, max_length=60)
+    fps_hint: Optional[Fps] = None
+    view_hint: Optional[ViewHint] = None
+    label: str = Field(default="Live ball", min_length=1, max_length=160)
+    bowling_arm: Optional[Arm] = None
+    pitch_length_m: Optional[PitchLength] = None
+
+    @field_validator("marks_json", mode="before")
+    @classmethod
+    def _parse_marks(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            try:
+                return json.loads(v)
+            except ValueError as exc:
+                raise ValueError("marks must be valid JSON") from exc
+        return v
+
+
+# ---- helpers -------------------------------------------------------------------------------------------------
 
 def _read_dotenv_optional() -> Dict[str, str]:
-    """Read non-secret pose-engine keys (`GPU_WORKER_URL`, `NLF_MODEL_PATH`) from repo `.env` if present."""
-    env_file = Path(__file__).resolve().parents[3] / ".env"
+    """Read pose-engine settings (`GPU_WORKER_URL`, `NLF_MODEL_PATH`) from the repo `.env` if present."""
+    env_file = REPO_ROOT / ".env"
     if not env_file.exists():
         return {}
     out: Dict[str, str] = {}
@@ -217,75 +408,366 @@ def _read_dotenv_optional() -> Dict[str, str]:
             k = k.strip()
             if k in ("GPU_WORKER_URL", "NLF_MODEL_PATH"):
                 out[k] = v.strip().strip("'\"")
-    except Exception:
+    except OSError:
         pass
     return out
 
 
-def _humanize_ingest_error(exc: Exception) -> str:
-    msg = str(getattr(exc, "detail", exc))
-    low = msg.lower()
-    if "pose backend" in low or "gpu_worker_url" in low or "could not reach gpu worker" in low:
-        return "Analysing new videos requires the 3D pose engine, which isn't connected right now. You can explore the sample deliveries meanwhile."
-    if "no frames" in low or "empty video" in low or "open video" in low:
-        return "We couldn't read video frames from that file. Try exporting a standard MP4 or MOV clip from your camera roll."
-    if "unsupported video" in low:
-        return "That file format isn't supported yet. Please upload an MP4, MOV, or WebM video."
-    if "exceeds" in low and "mb" in low:
-        return "That video file is larger than the upload size limit. Trim the clip around your bowling spell and try again."
-    return "We couldn't complete analysis on this clip. Make sure the bowler's full body stays inside the frame from run-up through release."
+def _job_error_from_exception(exc: Exception) -> Dict[str, Any]:
+    """Plain-language job error with a fix (F-05)."""
+    if isinstance(exc, ApiError):
+        return exc.as_dict()
+    logger.exception("Studio job failed", exc_info=exc)
+    low = str(exc).lower()
+    if "no frames" in low or "could not open" in low or "decode" in low:
+        return {
+            "code": "not_a_video",
+            "message": "We couldn't read video frames from that file.",
+            "hint": "Export a standard MP4 or MOV clip from your camera roll and try again.",
+        }
+    return {
+        "code": "analysis_failed",
+        "message": "We couldn't complete analysis on this clip.",
+        "hint": "Make sure the bowler's whole body stays in frame from run-up through release, then try again.",
+    }
 
 
-def _is_synthetic_or_fixture_delivery(rec: Dict[str, Any], fs: Optional[BiomechanicalFactSheet] = None) -> bool:
-    mode = str(rec.get("pipeline_mode", ""))
-    if mode in ("single_view_studio", "real_clip_fixture"):
-        return True
-    if fs is not None and str(fs.audit.video_path).startswith(("demo:", "fixture:", "dual:")):
-        return True
-    return False
+def _csv_cell(value: Any) -> Any:
+    """Neutralise spreadsheet formulas in text cells (F-23); numbers pass through unchanged."""
+    if isinstance(value, str):
+        text = sanitize_label(value, max_len=2000)
+        if text[:1] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + text
+        return text
+    return value
 
 
-def _unc_scale_for_delivery(ddir: Path, rec: Dict[str, Any]) -> float:
-    meta_p = ddir / "meta.json"
-    meta = json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.exists() else {}
-    mode = str(meta.get("pipeline_mode", rec.get("pipeline_mode", "single_view_studio")))
-    default_scale = 0.35 if mode in ("single_view_gpu_worker", "single_view_local_nlf", "real_clip_fixture") else 1.0
-    return float(meta.get("unc_scale_factor", default_scale))
+def _calibration_failed(exc: Exception) -> ApiError:
+    return api_error(
+        422,
+        "calibration_failed",
+        "The pitch calibration could not be solved from those points.",
+        "Check that each tap sits on the named crease corner or stump, then try again.",
+    )
 
+
+def _calibrate_landmarks(
+    lm: Optional[Dict[str, List[float]]], width: int, height: int, pitch_length_m: float
+) -> Optional[PitchCalibration]:
+    if not lm:
+        return None
+    for key, (x, y) in lm.items():
+        if not (-0.5 * width <= x <= 1.5 * width and -0.5 * height <= y <= 1.5 * height):
+            raise api_error(422, "invalid_input", f"The point for '{key}' is outside the video frame.",
+                            "Tap the landmarks on the video frame itself.")
+    lm_map = {k: (float(v[0]), float(v[1])) for k, v in lm.items()}
+    try:
+        return calibrate_from_mcc_landmarks(lm_map, width, height, pitch_length_m=pitch_length_m)
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise _calibration_failed(exc) from exc
+
+
+@dataclass
+class IngestOptions:
+    source: str
+    start_frame: int = 0
+    end_frame: Optional[int] = None
+    capture_fps_override: Optional[float] = None
+    bowling_arm: Optional[str] = None
+    mcc_landmarks_px: Optional[Dict[str, List[float]]] = None
+    pitch_length_m: float = DEFAULT_PITCH_LENGTH_M
+    view_hint: Optional[str] = None
+    extra_inputs: Dict[str, Any] = field(default_factory=dict)
+
+
+_REQUIRED_NPZ_KEYS = ("joints3d_cam_m", "joints2d_px", "joint_uncertainties_m", "joint_in_frame", "valid_mask")
+
+
+def _validate_pose_npz(path: Path) -> Tuple[int, Optional[VideoAudit]]:
+    """Check the pose engine's NPZ before anything uses it; return (frame count, the engine's own audit if sent)."""
+    bad = api_error(
+        502,
+        "engine_bad_output",
+        "The pose engine returned results we could not read.",
+        "Try again. If it repeats, restart the GPU worker.",
+    )
+    try:
+        z = np.load(path, allow_pickle=False)
+        missing = [k for k in _REQUIRED_NPZ_KEYS if k not in z]
+        if missing:
+            raise bad
+        j3 = z["joints3d_cam_m"]
+        n = int(j3.shape[0])
+        shapes_ok = (
+            j3.ndim == 3 and j3.shape[1:] == (24, 3)
+            and z["joints2d_px"].shape == (n, 24, 2)
+            and z["joint_uncertainties_m"].shape == (n, 24)
+            and z["joint_in_frame"].shape == (n, 24)
+            and z["valid_mask"].shape == (n,)
+        )
+        if not shapes_ok or n < 5:
+            raise bad
+        worker_audit = None
+        if "audit_json" in z and str(z["audit_json"]).strip():
+            try:
+                worker_audit = VideoAudit.model_validate_json(str(z["audit_json"]))
+            except ValidationError:
+                worker_audit = None
+        return n, worker_audit
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise bad from exc
+
+
+class WorkerMonitor:
+    """Cached GPU worker health (F-11, F-12). Status is one of cold, loading, ready, busy, error."""
+
+    def __init__(self, url: str, jobs: JobManager, ttl_s: float = 5.0, timeout_s: float = 3.0) -> None:
+        self.url = url
+        self.jobs = jobs
+        self.ttl_s = ttl_s
+        self.timeout_s = timeout_s
+        self._lock = threading.Lock()
+        self._cache: Optional[Dict[str, Any]] = None
+        self._at = 0.0
+
+    def _probe(self) -> Dict[str, Any]:
+        import httpx
+
+        base = {"configured": True, "busy": False, "queue_depth": 0, "model_sha256": None, "code_version": None}
+        try:
+            r = httpx.get(f"{self.url}/health", timeout=self.timeout_s)
+        except httpx.TimeoutException:
+            if self.jobs.gpu_active:
+                return {**base, "status": "busy", "message": "The GPU engine is busy with a clip."}
+            return {**base, "status": "error", "message": "The GPU engine did not answer within 3 seconds."}
+        except Exception:
+            return {**base, "status": "error", "message": "The GPU engine is not reachable."}
+        try:
+            body = r.json()
+        except ValueError:
+            body = {}
+        ws = str(body.get("status", ""))
+        out = {
+            **base,
+            "busy": bool(body.get("busy", False)),
+            "queue_depth": int(body.get("queue_depth", 0) or 0),
+            "model_sha256": body.get("model_sha256"),
+            "code_version": body.get("code_version"),
+        }
+        if r.status_code == 200 and ws == "warm":
+            if out["busy"]:
+                return {**out, "status": "busy", "message": "The GPU engine is busy with a clip."}
+            return {**out, "status": "ready", "message": "The GPU engine is ready."}
+        if ws == "loading":
+            return {**out, "status": "loading", "message": "The GPU engine is loading its model (about a minute)."}
+        if ws == "error" or body.get("load_error"):
+            return {**out, "status": "error", "message": "The GPU engine could not load its model.",
+                    "load_error": str(body.get("load_error") or "")[:300]}
+        if ws == "cold":
+            return {**out, "status": "cold", "message": "The GPU engine is running but has no model loaded."}
+        return {**out, "status": "error", "message": f"The GPU engine answered with HTTP {r.status_code}."}
+
+    def status(self) -> Dict[str, Any]:
+        if not self.url:
+            return {"configured": False, "status": "cold", "message": "No GPU engine is configured.", "busy": False,
+                    "queue_depth": 0}
+        now = time.monotonic()
+        if self._cache is None or now - self._at > self.ttl_s:
+            if self._lock.acquire(blocking=self._cache is None):
+                try:
+                    self._cache = self._probe()
+                    self._at = time.monotonic()
+                finally:
+                    self._lock.release()
+        snap = dict(self._cache or {"configured": True, "status": "loading", "message": "Checking the GPU engine."})
+        depth = self.jobs.gpu_queue_depth
+        if self.jobs.gpu_active and snap["status"] == "ready":
+            snap["status"] = "busy"
+            snap["message"] = "The GPU engine is busy with a clip."
+        snap["queue_depth"] = max(int(snap.get("queue_depth") or 0), depth)
+        return snap
+
+
+class _StudioStatic(StaticFiles):
+    """Hashed build assets are immutable; HTML must always revalidate."""
+
+    def file_response(self, full_path: Any, stat_result: os.stat_result, scope: Any, status_code: int = 200) -> Response:
+        resp = super().file_response(full_path, stat_result, scope, status_code)
+        path = str(scope.get("path", ""))
+        if path.startswith("/assets/"):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif path.endswith(".html") or path.endswith("/"):
+            resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return resp
+
+
+_BUILD_HINT_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Studio UI not built yet</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:4rem auto;padding:0 1rem;color:#1d2433}
+code,pre{background:#eef1f6;border-radius:6px;padding:.1rem .35rem}pre{padding:.8rem}</style></head>
+<body><h1>The studio server is running, but the web UI is not built yet</h1>
+<p>Build it once from the repository root:</p>
+<pre>cd web &amp;&amp; npm install &amp;&amp; npm run build</pre>
+<p>Then reload this page. The one-command launcher <code>bowling-biomech studio</code> does this for you when npm is
+installed. The API is already available under <code>/api/</code>, for example <a href="/api/health">/api/health</a>.</p>
+</body></html>
+"""
+
+
+# ---- application ---------------------------------------------------------------------------------------------
 
 def create_app(
     data_root: Optional[str | Path] = None,
     fixtures_dir: Optional[str | Path] = None,
     gpu_worker_url: Optional[str] = None,
     seed_demo: bool = True,
+    seed_in_background: bool = False,
+    public_clips_dir: Optional[str | Path] = None,
 ) -> FastAPI:
-    root = Path(data_root or os.environ.get("STUDIO_DATA_DIR", "data/studio"))
+    if data_root:
+        root = Path(data_root).expanduser()
+    else:
+        root, root_source = resolve_data_root()
+        if root_source == "legacy":
+            logger.warning(legacy_data_notice(root.resolve()))
     sessions_root = root / "sessions"
     uploads_root = root / "uploads"
-    sessions_root.mkdir(parents=True, exist_ok=True)
-    uploads_root.mkdir(parents=True, exist_ok=True)
+    staging_root = uploads_root / ".incoming"
+    for d in (sessions_root, uploads_root, staging_root):
+        d.mkdir(parents=True, exist_ok=True)
+
+    max_upload_bytes = _env_int("STUDIO_MAX_UPLOAD_MB", 512) * 1024 * 1024
+    min_free_mb = _env_int("STUDIO_MIN_FREE_MB", 500)
+    scan_ttl_s = _env_int("STUDIO_SCAN_TTL_HOURS", 24) * 3600
+    worker_timeout_s = float(_env_int("STUDIO_WORKER_TIMEOUT_S", 900))
+    worker_warmup_wait_s = float(_env_int("STUDIO_WORKER_WARMUP_WAIT_S", 240))
+    allow_external_llm = os.environ.get("STUDIO_ALLOW_EXTERNAL_LLM", "0") == "1"
 
     db = StudioDatabase(root / "studio.db")
-    repo_fixtures = Path(fixtures_dir) if fixtures_dir else (Path(__file__).resolve().parents[3] / "tests" / "fixtures")
-    if seed_demo:
-        seed_demo_session(db, sessions_root, fixtures_dir=repo_fixtures)
+    token = load_or_create_install_token(root)
+    jobs = JobManager(db, error_mapper=_job_error_from_exception, max_workers=_env_int("STUDIO_JOB_WORKERS", 2))
+    repo_fixtures = Path(fixtures_dir) if fixtures_dir else (REPO_ROOT / "tests" / "fixtures")
+    clips_dir = Path(public_clips_dir) if public_clips_dir else None
 
     dotenv_vals = _read_dotenv_optional()
     worker_url = (gpu_worker_url or os.environ.get("GPU_WORKER_URL") or dotenv_vals.get("GPU_WORKER_URL", "")).rstrip("/")
+    monitor = WorkerMonitor(worker_url, jobs)
 
-    app = FastAPI(title="SportsPostureAnalysis Coaching Studio API", version="3.0.0")
+    app = FastAPI(title="SportsPostureAnalysis Coaching Studio API", version=API_VERSION)
+    install_error_handlers(app)
     app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        GZipMiddleware,
+        minimum_size=1024,
+        exclude_content_types=(
+            "text/event-stream", "video/mp4", "video/webm", "audio/webm", "image/jpeg", "image/png",
+            "application/zip", "application/octet-stream",
+        ),
     )
+    app.add_middleware(
+        StudioSecurityMiddleware,
+        token=token,
+        allowed_hosts=allowed_hosts_from_env(),
+        allowed_origins=allowed_origins_from_env(),
+        max_upload_bytes=max_upload_bytes,
+    )
+    dev_origins = sorted(allowed_origins_from_env())
+    if dev_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=dev_origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+            allow_headers=["Content-Type", "X-SPA-Token"],
+        )
+
+    seeding: Dict[str, Any] = {"status": "off", "error": None}
     app.state.db = db
+    app.state.data_root = root
     app.state.sessions_root = sessions_root
     app.state.uploads_root = uploads_root
     app.state.gpu_worker_url = worker_url
-    app.state.jobs: Dict[str, Dict[str, Any]] = {}
+    app.state.jobs = jobs
+    app.state.worker_monitor = monitor
+    app.state.install_token = token
+    app.state.seeding = seeding
+    app.state.staging_root = staging_root
+    app.state.min_free_mb = min_free_mb
+
+    # ---- housekeeping (F-06) ----------------------------------------------------------------------------------
+    def _sweep_uploads() -> None:
+        now = time.time()
+        for p in staging_root.glob(".incoming-*"):
+            try:
+                if now - p.stat().st_mtime > 3600:
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for p in uploads_root.glob("scan_*"):
+            try:
+                if now - p.stat().st_mtime > scan_ttl_s:
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        for p in uploads_root.glob("live_*"):
+            try:
+                if now - p.stat().st_mtime > scan_ttl_s:
+                    p.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _sweep_orphan_delivery_dirs() -> None:
+        known = db.known_data_dirs()
+        now = time.time()
+        for ses_dir in sessions_root.iterdir() if sessions_root.exists() else []:
+            if not ses_dir.is_dir():
+                continue
+            for ddir in ses_dir.glob("del_*"):
+                try:
+                    if ddir.is_dir() and str(ddir.resolve()) not in known and now - ddir.stat().st_mtime > _ORPHAN_DIR_AGE_S:
+                        shutil.rmtree(ddir, ignore_errors=True)
+                except OSError:
+                    pass
+
+    def _remove_delivery_dir(ddir: Path, did: str) -> None:
+        try:
+            if db.row_exists("deliveries", did):
+                return
+            resolved = ddir.resolve()
+            if sessions_root.resolve() in resolved.parents and resolved.exists():
+                shutil.rmtree(resolved, ignore_errors=True)
+        except OSError:
+            pass
+
+    # Purge balls and sessions deleted more than 30 days ago before anything else touches the folders, so the
+    # background seed cannot race it (P2-8).
+    purge_expired(db, sessions_root)
+    _sweep_uploads()
+    _sweep_orphan_delivery_dirs()
+
+    # ---- sample seeding ---------------------------------------------------------------------------------------
+    def _run_seed() -> None:
+        seeding["status"] = "running"
+        try:
+            seed_demo_session(db, sessions_root, fixtures_dir=repo_fixtures, public_clips_dir=clips_dir)
+            seeding["status"] = "ready"
+        except Exception as exc:
+            logger.exception("Sample seeding failed")
+            seeding["status"] = "error"
+            seeding["error"] = str(exc)[:300]
+
+    if seed_demo:
+        if seed_in_background:
+            seeding["status"] = "running"
+            threading.Thread(target=_run_seed, name="studio-seed", daemon=True).start()
+        else:
+            _run_seed()
+            if seeding["status"] == "error":
+                raise RuntimeError(f"Sample seeding failed: {seeding['error']}")
 
     def _local_nlf_model_path() -> Optional[Path]:
         p_str = (os.environ.get("NLF_MODEL_PATH") or dotenv_vals.get("NLF_MODEL_PATH", "")).strip()
@@ -294,91 +776,97 @@ def create_app(
         p = Path(p_str)
         return p if p.exists() else None
 
-    def _create_job() -> str:
-        jid = f"job_{uuid.uuid4().hex[:10]}"
-        app.state.jobs[jid] = {
-            "status": "running",
-            "stage": "finding_bowler",
-            "progress": 0.12,
-            "message_plain": "Finding the bowler and checking video timing...",
-            "delivery_id": None,
-            "error_plain": None,
-        }
-        return jid
+    def _read_meta(ddir: Path) -> Dict[str, Any]:
+        meta_p = ddir / "meta.json"
+        try:
+            return json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.exists() else {}
+        except ValueError:
+            return {}
 
-    def _update_job(
-        jid: Optional[str],
-        *,
-        status: Optional[str] = None,
-        stage: Optional[str] = None,
-        progress: Optional[float] = None,
-        message_plain: Optional[str] = None,
-        delivery_id: Optional[str] = None,
-        error_plain: Optional[str] = None,
-    ) -> None:
-        if not jid or jid not in app.state.jobs:
+    def _sync_bowler_height(ddir: Path, bowler_id: Optional[str]) -> None:
+        """Mirror the bowler profile height into meta.json (`bowler_height_m`) for height-relative metrics."""
+        profile = bowler_profile(db, bowler_id) if bowler_id else None
+        height = profile.get("height_m") if profile else None
+        meta = _read_meta(ddir)
+        if meta.get("bowler_height_m") == height or (height is None and "bowler_height_m" not in meta):
             return
-        entry = app.state.jobs[jid]
-        if status is not None:
-            entry["status"] = status
-        if stage is not None:
-            entry["stage"] = stage
-        if progress is not None:
-            entry["progress"] = round(float(progress), 2)
-        if message_plain is not None:
-            entry["message_plain"] = message_plain
-        if delivery_id is not None:
-            entry["delivery_id"] = delivery_id
-        if error_plain is not None:
-            entry["error_plain"] = error_plain
+        if height is None:
+            meta.pop("bowler_height_m", None)
+        else:
+            meta["bowler_height_m"] = float(height)
+        tmp = ddir / f".meta.{uuid.uuid4().hex[:8]}.tmp"
+        tmp.write_text(json.dumps(meta), encoding="utf-8")
+        os.replace(tmp, ddir / "meta.json")
 
+    def _get_live_delivery(delivery_id: str) -> Dict[str, Any]:
+        """A ball that is neither soft-deleted itself nor inside a soft-deleted session."""
+        rec = db.get_delivery_with_bowler(delivery_id)
+        if not rec or rec.get("deleted_at") or rec.get("session_deleted_at"):
+            raise api_error(404, "not_found", "That ball was not found.", "It may have been deleted.")
+        return rec
+
+    def _get_session_or_404(session_id: str) -> Dict[str, Any]:
+        ses = db.get_session(session_id)
+        if not ses:
+            raise api_error(404, "not_found", "That session was not found.", None)
+        return ses
+
+    def _get_bowler_or_404(bowler_id: str) -> Dict[str, Any]:
+        b = db.get_bowler(bowler_id)
+        if not b:
+            raise api_error(404, "not_found", "That bowler was not found.", None)
+        return b
+
+    def _workload_profile(bowler_id: str, fallback: Dict[str, Any]) -> Dict[str, Any]:
+        """Bowler row plus profile fields (growth spurt, height) that the workload rules read."""
+        return bowler_profile(db, bowler_id) or fallback
+
+    def _proxy_fps_for(rec: Dict[str, Any]) -> float:
+        """Timebase of the proxy the browser plays (F-16): stored input, then meta.json, then the file itself."""
+        inputs = rec.get("inputs") or {}
+        if inputs.get("proxy_fps"):
+            return float(inputs["proxy_fps"])
+        meta = _read_meta(Path(rec["data_dir"]))
+        if meta.get("proxy_fps"):
+            return float(meta["proxy_fps"])
+        proxy = Path(rec.get("proxy_path") or "")
+        if proxy.exists():
+            fps = probe_video_metadata(proxy).container_fps
+            if fps and fps > 1.0:
+                return float(fps)
+        return PROXY_FPS
+
+    # ---- stories and cards ------------------------------------------------------------------------------------
     def _resolve_delivery_story_and_card(
         rec_in: Dict[str, Any],
     ) -> Tuple[BiomechanicalFactSheet, CoachingStory, DeliveryCardSummary]:
         rec = rec_in if "bowler_name" in rec_in else (db.get_delivery_with_bowler(rec_in["id"]) or rec_in)
         ddir = Path(rec["data_dir"])
-        meta_p = ddir / "meta.json"
-        meta = json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.exists() else {}
+        meta = _read_meta(ddir)
         fs = BiomechanicalFactSheet.model_validate_json(rec["fact_sheet_json"])
-
         mode = str(rec.get("pipeline_mode", ""))
         did = str(rec["id"])
         has_real_vid = bool(meta.get("has_real_video", False))
         if mode == "dual_3d_ray_fusion":
             card_kind = "fused_3d"
-            is_sample = bool(meta.get("is_noiseless_synthetic", False))
+            is_sample = bool(rec.get("is_sample")) or bool(meta.get("is_noiseless_synthetic", False))
             sample_kind: Optional[str] = "synthetic" if is_sample else None
-        elif did.startswith("del_real_") and has_real_vid:
-            card_kind = "sample_real"
-            is_sample = True
-            sample_kind = "real"
-        elif mode in ("single_view_studio", "real_clip_fixture") or did.startswith(("del_demo_", "del_real_")):
-            card_kind = "sample_demo"
-            is_sample = True
-            sample_kind = "synthetic"
+        elif rec.get("is_sample") and has_real_vid:
+            card_kind, is_sample, sample_kind = "sample_real", True, "real"
+        elif rec.get("is_sample") or mode in ("single_view_studio", "real_clip_fixture"):
+            card_kind, is_sample, sample_kind = "sample_demo", True, "synthetic"
         else:
-            card_kind = "upload"
-            is_sample = False
-            sample_kind = None
+            card_kind, is_sample, sample_kind = "upload", False, None
 
-        story = hydrate_coaching_story(
-            fs,
-            delivery_id=did,
-            is_sample=is_sample,
-            sample_kind=sample_kind,
-        )
-        thumb_frame = (
-            int(fs.events.br.frame_idx)
-            if fs.events.is_complete_delivery
-            else max(0, int(fs.audit.num_frames) // 2)
-        )
+        story = hydrate_coaching_story(fs, delivery_id=did, is_sample=is_sample, sample_kind=sample_kind)
+        thumb_frame = int(fs.events.br.frame_idx) if fs.events.is_complete_delivery else max(0, int(fs.audit.num_frames) // 2)
         proxy_p = Path(rec.get("proxy_path") or rec.get("video_path") or "")
         thumb_url = f"/api/deliveries/{did}/frame/{thumb_frame}.jpg?w=480" if proxy_p.exists() else None
         card = DeliveryCardSummary(
             id=did,
             session_id=str(rec["session_id"]),
-            bowler_id=str(rec.get("bowler_id", "bwl_demo")),
-            bowler_name=str(rec.get("bowler_name", fs.bowler_id)),
+            bowler_id=str(rec.get("bowler_id", "")),
+            bowler_name=str(rec.get("bowler_name", "")),
             label=str(rec["label"]),
             created_at=str(rec.get("created_at", "")),
             thumbnail_url=thumb_url,
@@ -391,9 +879,59 @@ def create_app(
         )
         return fs, story, card
 
+    # ---- pose engine ------------------------------------------------------------------------------------------
+    def _post_to_worker(ctx: JobContext, raw_vid: Path, form_data: Dict[str, str], out_npz: Path) -> None:
+        import httpx
+
+        deadline = time.monotonic() + worker_warmup_wait_s
+        timeout = httpx.Timeout(connect=10.0, read=worker_timeout_s, write=300.0, pool=10.0)
+        while True:
+            ctx.check_cancelled()
+            try:
+                with raw_vid.open("rb") as vf:
+                    resp = httpx.post(
+                        f"{worker_url}/infer",
+                        files={"video": (raw_vid.name, vf, "video/mp4")},
+                        data=form_data,
+                        timeout=timeout,
+                    )
+            except httpx.TimeoutException as exc:
+                raise api_error(504, "engine_timeout", "The GPU engine took too long on this clip.",
+                                "Trim the clip to the delivery (a few seconds) and try again.") from exc
+            except httpx.HTTPError as exc:
+                raise api_error(503, "engine_offline", "The GPU engine is not reachable.",
+                                "Check that the GPU worker and its tunnel are running, then try again.") from exc
+            body: Dict[str, Any] = {}
+            if resp.status_code != 200:
+                try:
+                    body = resp.json()
+                except ValueError:
+                    body = {}
+            detail = body.get("detail") if isinstance(body.get("detail"), dict) else {}
+            if resp.status_code == 503 and (body.get("status") == "loading" or detail.get("code") == "model_loading"):
+                if time.monotonic() > deadline:
+                    raise api_error(503, "engine_loading", "The GPU engine is still loading its model.",
+                                    "Wait a minute and try again.")
+                ctx.update(message="The GPU engine is warming up (about a minute on first use).")
+                time.sleep(5.0)
+                continue
+            if resp.status_code != 200:
+                if resp.status_code == 422 and detail.get("code") == "anchor_not_found":
+                    raise api_error(422, "anchor_not_found", str(detail.get("message") or "No person was found where you tapped."),
+                                    detail.get("hint") or _ANCHOR_HINT)
+                if detail.get("code") and detail.get("message"):
+                    raise api_error(502, f"engine_{detail['code']}", str(detail["message"]), detail.get("hint"))
+                raise api_error(502, "engine_failed", f"The GPU engine failed on this clip (HTTP {resp.status_code}).",
+                                "Try again. If it repeats, check the GPU worker's console.")
+            tmp = out_npz.with_name(f".{out_npz.name}.{uuid.uuid4().hex[:8]}.part")
+            tmp.write_bytes(resp.content)
+            os.replace(tmp, out_npz)
+            return
+
     def _run_pose_and_save_npz(
+        ctx: JobContext,
         raw_vid: Path,
-        ddir: Path,
+        out_npz: Path,
         audit: VideoAudit,
         src_indices: List[int],
         start_frame: int,
@@ -401,16 +939,18 @@ def create_app(
         eff_fps: Optional[float],
         bowling_arm: Optional[str],
         cal_pre: Optional[PitchCalibration],
+        pitch_length_m: float,
         anchor_xy_norm: Optional[Tuple[float, float]] = None,
+        anchor_frame_idx: Optional[int] = None,
     ) -> str:
-        """Execute Tier 1 (Warm Remote GPU Worker) -> Tier 2 (Local NLF) -> Tier 3 (503 guide)."""
+        """Remote GPU worker, else local NLF, else a 503 with a plain explanation. Runs in the single GPU queue."""
         if worker_url:
-            import httpx
-
-            form_data: Dict[str, Any] = {
+            form_data: Dict[str, str] = {
                 "start_frame": str(start_frame),
                 "num_aug": "1",
                 "extract_bml87": "true",
+                "source_frame_indices_json": json.dumps([int(i) for i in src_indices]),
+                "pitch_length_m": str(pitch_length_m),
             }
             if end_frame is not None:
                 form_data["end_frame"] = str(end_frame)
@@ -423,50 +963,61 @@ def create_app(
                 form_data["world_up_json"] = json.dumps(world_up_from_calibration(cal_pre).tolist())
             if anchor_xy_norm is not None:
                 form_data["anchor_xy_json"] = json.dumps([float(anchor_xy_norm[0]), float(anchor_xy_norm[1])])
-
-            try:
-                with raw_vid.open("rb") as vf:
-                    resp = httpx.post(
-                        f"{worker_url}/infer",
-                        files={"video": (raw_vid.name, vf, "video/mp4")},
-                        data=form_data,
-                        timeout=180.0,
-                    )
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Could not reach GPU worker at {worker_url}: {exc}",
-                )
-            if resp.status_code != 200:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"GPU worker failed ({resp.status_code}): {resp.text[:300]}",
-                )
-            (ddir / "raw_nlf.npz").write_bytes(resp.content)
+                if anchor_frame_idx is not None:
+                    form_data["anchor_frame_idx"] = str(int(anchor_frame_idx))
+            with ctx.gpu_slot():
+                ctx.update(message="Tracking the bowler in 3D on the GPU engine.")
+                _post_to_worker(ctx, raw_vid, form_data, out_npz)
             return "single_view_gpu_worker"
 
         local_nlf = _local_nlf_model_path()
         if local_nlf is not None:
-            import torch
-            from ..stage2_nlf_3d import extract_bml_movi_87_for_boxes, extract_bowler_3d_nlf
+            with ctx.gpu_slot():
+                _run_local_nlf(raw_vid, out_npz, audit, src_indices, start_frame, end_frame, bowling_arm, cal_pre,
+                               pitch_length_m, anchor_xy_norm, anchor_frame_idx, local_nlf)
+            return "single_view_local_nlf"
 
-            dev = os.environ.get("NLF_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
-            K_arr = np.asarray(cal_pre.camera_matrix_K, dtype=np.float64) if cal_pre is not None else None
-            up_arr = world_up_from_calibration(cal_pre) if cal_pre is not None else None
-            auto_cal_json = ""
-            if K_arr is None:
-                cal_tw = auto_detect_two_wickets(
-                    raw_vid,
-                    start_frame=start_frame,
-                    end_frame=end_frame,
-                    source_frame_indices=src_indices,
-                )
-                if cal_tw is not None:
-                    K_arr = np.asarray(cal_tw.camera_matrix_K, dtype=np.float64)
-                    up_arr = world_up_from_calibration(cal_tw)
-                    auto_cal_json = cal_tw.model_dump_json()
+        raise api_error(
+            503,
+            "engine_unavailable",
+            "Analysing new videos needs the 3D pose engine, which is not connected.",
+            "Start the GPU worker and set GPU_WORKER_URL, or set NLF_MODEL_PATH to a local model. The samples still work.",
+        )
 
-            arm_ov = BowlingArm(bowling_arm) if bowling_arm in ("right", "left") else None
+    def _run_local_nlf(
+        raw_vid: Path,
+        out_npz: Path,
+        audit: VideoAudit,
+        src_indices: List[int],
+        start_frame: int,
+        end_frame: Optional[int],
+        bowling_arm: Optional[str],
+        cal_pre: Optional[PitchCalibration],
+        pitch_length_m: float,
+        anchor_xy_norm: Optional[Tuple[float, float]],
+        anchor_frame_idx: Optional[int],
+        local_nlf: Path,
+    ) -> None:
+        import torch
+
+        from ..stage2_nlf_3d import BowlerAnchorNotFoundError, extract_bml_movi_87_for_boxes, extract_bowler_3d_nlf
+
+        dev = os.environ.get("NLF_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+        K_arr = np.asarray(cal_pre.camera_matrix_K, dtype=np.float64) if cal_pre is not None else None
+        up_arr = world_up_from_calibration(cal_pre) if cal_pre is not None else None
+        auto_cal_json = ""
+        if K_arr is None:
+            cal_tw = auto_detect_two_wickets(
+                raw_vid, start_frame=start_frame, end_frame=end_frame, source_frame_indices=src_indices,
+                pitch_length_m=pitch_length_m,
+            )
+            if cal_tw is not None:
+                K_arr = np.asarray(cal_tw.camera_matrix_K, dtype=np.float64)
+                up_arr = world_up_from_calibration(cal_tw)
+                auto_cal_json = cal_tw.model_dump_json()
+
+        arm_ov = BowlingArm(bowling_arm) if bowling_arm in ("right", "left") else None
+        try:
             tracked = extract_bowler_3d_nlf(
                 video_path=raw_vid,
                 model_path=local_nlf,
@@ -476,58 +1027,82 @@ def create_app(
                 world_up_vector=up_arr,
                 bowling_arm_override=arm_ov,
                 anchor_xy_norm=anchor_xy_norm,
+                anchor_frame_idx=anchor_frame_idx,
                 device=dev,
             )
-            bg_up_arr = (
-                np.asarray(tracked.background_upright_vectors, dtype=np.float32).reshape(-1, 3)
-                if tracked.background_upright_vectors
-                else np.zeros((0, 3), dtype=np.float32)
-            )
-            held_mask_arr = np.zeros(len(tracked.valid_mask), dtype=np.bool_)
-            if audit.timebase_status == "edited_or_frozen":
-                cad = analyze_frame_cadence(raw_vid, start_frame=start_frame, end_frame=end_frame)
-                hm = cad.get("held_mask")
-                if hm is not None and len(hm) == len(held_mask_arr):
-                    held_mask_arr = np.asarray(hm, dtype=np.bool_)
+        except BowlerAnchorNotFoundError as exc:
+            raise api_error(422, "anchor_not_found", str(exc), _ANCHOR_HINT) from exc
+        bg_up_arr = (
+            np.asarray(tracked.background_upright_vectors, dtype=np.float32).reshape(-1, 3)
+            if tracked.background_upright_vectors
+            else np.zeros((0, 3), dtype=np.float32)
+        )
+        held_mask_arr = np.zeros(len(tracked.valid_mask), dtype=np.bool_)
+        if audit.timebase_status == "edited_or_frozen":
+            cad = analyze_frame_cadence(raw_vid, start_frame=start_frame, end_frame=end_frame)
+            hm = cad.get("held_mask")
+            if hm is not None and len(hm) == len(held_mask_arr):
+                held_mask_arr = np.asarray(hm, dtype=np.bool_)
+        bml_cam, bml_unc = extract_bml_movi_87_for_boxes(
+            video_path=raw_vid,
+            model_path=local_nlf,
+            source_frame_indices=src_indices,
+            bowler_boxes_xyxy=tracked.bowler_boxes_xyxy,
+            intrinsic_matrix=K_arr,
+            world_up_vector=up_arr,
+            device=dev,
+        )
+        tmp = out_npz.with_name(f".{out_npz.stem}.{uuid.uuid4().hex[:8]}.npz")
+        np.savez_compressed(
+            tmp,
+            joints3d_cam_m=tracked.joints3d_cam_m.astype(np.float32),
+            joints2d_px=tracked.joints2d_px.astype(np.float32),
+            joint_uncertainties_m=tracked.joint_uncertainties_m.astype(np.float32),
+            joint_in_frame=tracked.joint_in_frame.astype(np.bool_),
+            valid_mask=tracked.valid_mask.astype(np.bool_),
+            interp_gap_frames=tracked.interp_gap_frames.astype(np.int32),
+            bowler_boxes_xyxy=tracked.bowler_boxes_xyxy.astype(np.float32),
+            background_upright_vectors=bg_up_arr,
+            held_frame_mask=held_mask_arr,
+            all_tracks_json=np.array(json.dumps(tracked.all_tracks_snapshot)),
+            audit_json=np.array(audit.model_dump_json()),
+            detected_bowling_arm=np.array(tracked.detected_bowling_arm.value),
+            model_sha256=np.array(tracked.model_sha256),
+            nlf_fx_used=np.array(float(K_arr[0, 0]) if K_arr is not None else 0.0, dtype=np.float64),
+            auto_cal_json=np.array(auto_cal_json),
+            bml_movi_87_cam_m=bml_cam.astype(np.float32),
+            bml_movi_87_unc_m=bml_unc.astype(np.float32),
+            **tracking_npz_fields(tracked),
+        )
+        os.replace(tmp, out_npz)
 
-            bml_cam, bml_unc = extract_bml_movi_87_for_boxes(
-                video_path=raw_vid,
-                model_path=local_nlf,
-                source_frame_indices=src_indices,
-                bowler_boxes_xyxy=tracked.bowler_boxes_xyxy,
-                intrinsic_matrix=K_arr,
-                world_up_vector=up_arr,
-                device=dev,
+    def _reconcile_frame_count(
+        npz_path: Path, audit: VideoAudit, src_indices: List[int]
+    ) -> Tuple[VideoAudit, List[int], Optional[str]]:
+        """Check the engine's frame count against our audit and proxy (F-07); re-align to the engine or refuse."""
+        n_pose, worker_audit = _validate_pose_npz(npz_path)
+        if n_pose == len(src_indices):
+            return audit, src_indices, None
+        if worker_audit is not None and len(worker_audit.source_frame_indices or []) == n_pose:
+            new_idx = [int(i) for i in worker_audit.source_frame_indices or []]
+            warning = (
+                f"The pose engine decoded {n_pose} frames where this computer found {len(src_indices)}; "
+                "playback was re-aligned to the pose engine's frames."
             )
-            np.savez_compressed(
-                ddir / "raw_nlf.npz",
-                joints3d_cam_m=tracked.joints3d_cam_m.astype(np.float32),
-                joints2d_px=tracked.joints2d_px.astype(np.float32),
-                joint_uncertainties_m=tracked.joint_uncertainties_m.astype(np.float32),
-                joint_in_frame=tracked.joint_in_frame.astype(np.bool_),
-                valid_mask=tracked.valid_mask.astype(np.bool_),
-                interp_gap_frames=tracked.interp_gap_frames.astype(np.int32),
-                bowler_boxes_xyxy=tracked.bowler_boxes_xyxy.astype(np.float32),
-                background_upright_vectors=bg_up_arr,
-                held_frame_mask=held_mask_arr,
-                all_tracks_json=np.array(json.dumps(tracked.all_tracks_snapshot)),
-                audit_json=np.array(audit.model_dump_json()),
-                detected_bowling_arm=np.array(tracked.detected_bowling_arm.value),
-                model_sha256=np.array(tracked.model_sha256),
-                nlf_fx_used=np.array(float(K_arr[0, 0]) if K_arr is not None else 0.0, dtype=np.float64),
-                auto_cal_json=np.array(auto_cal_json),
-                bml_movi_87_cam_m=bml_cam.astype(np.float32),
-                bml_movi_87_unc_m=bml_unc.astype(np.float32),
+            audit_new = audit.model_copy(
+                update={
+                    "source_frame_indices": new_idx,
+                    "num_frames": n_pose,
+                    "duration_s": round(n_pose / max(float(audit.fps), 1.0), 3),
+                    "warnings": [*audit.warnings, warning],
+                }
             )
-            return "single_view_local_nlf"
-
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Raw video 3D pose inference needs a pose backend: either connect the Warm Remote GPU Worker "
-                "(set GPU_WORKER_URL=http://127.0.0.1:8090) OR point NLF_MODEL_PATH to a local nlf_l_multi.torchscript "
-                "checkpoint. Pre-loaded demo and real-clip fixtures still run instant <35 ms CPU recompute offline."
-            ),
+            return audit_new, new_idx, warning
+        raise api_error(
+            502,
+            "frame_count_mismatch",
+            f"The pose engine returned {n_pose} frames for a clip with {len(src_indices)} frames, so the overlay would drift.",
+            "Re-export the clip as a standard constant-frame-rate MP4 and upload it again.",
         )
 
     def _finalize_ingested_npz(
@@ -538,296 +1113,322 @@ def create_app(
         bowling_arm: Optional[str],
         cal_pre: Optional[PitchCalibration],
         pipeline_mode: str,
-    ) -> Tuple[VideoAudit, PitchCalibration, str, float]:
-        """Full `pipeline.py` post-NLF parity: bowler-ROI blur, bowler-masked 4-DOF pan, upright gravity self-cal."""
-        z = np.load(ddir / "raw_nlf.npz", allow_pickle=False)
-        det_arm = str(z["detected_bowling_arm"]) if "detected_bowling_arm" in z else (bowling_arm or "right")
-        fx_used = float(z["nlf_fx_used"]) if "nlf_fx_used" in z else 0.0
-        boxes = z["bowler_boxes_xyxy"].astype(np.float64) if "bowler_boxes_xyxy" in z else None
-
-        # 1. Stage 0C: Refine blur strictly inside bowler ROI & refresh warnings (pipeline.py parity!)
-        if boxes is not None and len(boxes) == len(src_indices):
-            roi_lap, roi_blur = measure_bowler_roi_blur(raw_vid, src_indices, boxes)
-            if roi_lap > 0.0:
-                refreshed_warnings = [
-                    w for w in audit.warnings
-                    if "Low interior sharpness" not in w and "motion blur inside bowler ROI" not in w
-                ]
-                if roi_blur == "severe_blur":
-                    refreshed_warnings.append(
-                        f"Severe motion blur inside bowler ROI (Laplacian var={roi_lap:.1f}); "
-                        "3D landmark uncertainty inflated and low-SNR metrics gated."
-                    )
-                elif roi_blur == "moderate_blur":
-                    refreshed_warnings.append(
-                        f"Moderate motion blur inside bowler ROI (Laplacian var={roi_lap:.1f}); "
-                        "3D pose intervals widened for shutter-speed blur."
-                    )
-                audit = audit.model_copy(
-                    update={
-                        "median_laplacian_var": roi_lap,
-                        "blur_grade": roi_blur,
-                        "blur_roi_method": "bowler_roi",
-                        "warnings": refreshed_warnings,
-                    }
-                )
-
-        # 2. Bowler-masked 4-DOF camera motion check (pan + tilt + zoom — NEVER skipped on auto_cal / MCC!)
-        is_panning, _, motion_metrics = detect_camera_motion(
-            video_path=raw_vid,
-            bowler_boxes_xyxy=boxes,
-            source_frame_indices=src_indices,
-            fps_hint=audit.fps,
+        pitch_length_m: float,
+    ) -> Tuple[VideoAudit, PitchCalibration, str]:
+        """Post-pose steps shared with the CLI (`pipeline.finalize_pose_cache`)."""
+        return finalize_pose_cache(
+            raw_vid, ddir, audit, src_indices, bowling_arm, cal_pre, pipeline_mode, pitch_length_m, PROXY_FPS
         )
 
-        # 3. Stage 1B: Finalize Calibration with exact `pipeline.py` panning & gravity rules
-        if cal_pre is None and "auto_cal_json" in z and str(z["auto_cal_json"]).strip():
-            cal_pre = PitchCalibration.model_validate_json(str(z["auto_cal_json"]))
-
-        if cal_pre is not None:
-            cal_final = cal_pre.model_copy(
-                update={
-                    "is_panning_camera": bool(is_panning),
-                    "is_metric_calibrated": bool(cal_pre.is_intrinsics_calibrated and (not is_panning)),
-                    "camera_motion_metrics": motion_metrics,
-                }
-            )
-        else:
-            j_cam = z["joints3d_cam_m"].astype(np.float64)
-            j_in = z["joint_in_frame"].astype(bool) if "joint_in_frame" in z else None
-            j_unc = z["joint_uncertainties_m"].astype(np.float64) if "joint_uncertainties_m" in z else None
-            v_mask = z["valid_mask"].astype(bool) if "valid_mask" in z else None
-            bg_up_list = (
-                [np.asarray(v, dtype=np.float64) for v in z["background_upright_vectors"]]
-                if ("background_upright_vectors" in z and z["background_upright_vectors"].size > 0)
-                else None
-            )
-            cal_final = calibrate_from_3d_motion_and_gravity(
-                pelvis_traj_cam_m=j_cam[:, JOINT_IDX["pelv"]],
-                up_vectors_cam=j_cam[:, JOINT_IDX["neck"]] - j_cam[:, JOINT_IDX["pelv"]],
-                width=audit.width,
-                height=audit.height,
-                joints3d_cam_m=j_cam,
-                joint_in_frame=j_in,
-                joint_uncertainties_m=j_unc,
-                valid_mask=v_mask,
-                bowling_arm_is_right=(det_arm == "right"),
-                is_panning_camera=is_panning,
-                background_upright_vectors=bg_up_list,
-            ).model_copy(update={"camera_motion_metrics": motion_metrics})
-
-        (ddir / "audit.json").write_text(audit.model_dump_json(indent=2), encoding="utf-8")
-        (ddir / "base_calibration.json").write_text(cal_final.model_dump_json(indent=2), encoding="utf-8")
-        (ddir / "meta.json").write_text(
-            json.dumps(
-                {
-                    "bowling_arm": det_arm,
-                    "pipeline_mode": pipeline_mode,
-                    "nlf_fx_used": fx_used if fx_used > 0 else float(cal_final.camera_matrix_K[0][0]),
-                    "unc_scale_factor": 0.35,
-                    "is_noiseless_synthetic": False,
-                }
-            ),
-            encoding="utf-8",
-        )
-        return audit, cal_final, det_arm, fx_used
-
-    def _ingest_saved_video_to_delivery(
+    # ---- ingest -----------------------------------------------------------------------------------------------
+    def _ingest_clip(
+        ctx: JobContext,
+        *,
         session_id: str,
         raw_vid: Path,
         ddir: Path,
         did: str,
         label: str,
-        start_frame: int = 0,
-        end_frame: Optional[int] = None,
-        capture_fps_override: Optional[float] = None,
-        bowling_arm: Optional[str] = None,
-        mcc_landmarks_px: Optional[Dict[str, List[float]]] = None,
-        job_id: Optional[str] = None,
+        opts: IngestOptions,
+        progress_base: float = 0.0,
+        progress_span: float = 1.0,
     ) -> Dict[str, Any]:
-        jid = job_id or _create_job()
+        """Analyse one saved clip into a delivery. On any failure the delivery folder is removed (F-06)."""
+
+        def step(p: float, stage: str, message: str) -> None:
+            ctx.update(stage=stage, progress=progress_base + progress_span * p, message=message)
+
         try:
-            _update_job(jid, stage="finding_bowler", progress=0.18, message_plain="Checking video quality and preparing smooth playback...")
+            step(0.03, "checking_video", "Checking video quality and timing.")
             probed = probe_video_metadata(raw_vid)
-            eff_fps = capture_fps_override or (probed.quicktime_capture_fps if probed.is_probable_slomo_container else None)
+            eff_fps = opts.capture_fps_override or (
+                probed.quicktime_capture_fps if probed.is_probable_slomo_container else None
+            )
             audit = audit_video(
                 raw_vid,
-                start_frame=start_frame,
-                end_frame=end_frame,
+                start_frame=opts.start_frame,
+                end_frame=opts.end_frame,
                 capture_fps_override=eff_fps,
                 dedup_regular_pulldown=True,
+                fps_status="confirmed" if opts.capture_fps_override else ("metadata" if eff_fps else None),
             )
-            src_indices = audit.source_frame_indices or list(range(start_frame, start_frame + audit.num_frames))
-            proxy_mp4 = build_all_intra_scrub_proxy(raw_vid, ddir / "scrub_proxy.mp4", source_frame_indices=src_indices, proxy_fps=30.0)
+            if audit.num_frames < 5:
+                raise api_error(422, "clip_too_short", "The clip has too few frames to analyse.",
+                                "Upload a clip that covers the run-up, delivery stride and release.")
+            src_indices = audit.source_frame_indices or list(range(opts.start_frame, opts.start_frame + audit.num_frames))
+            step(0.12, "building_proxy", "Preparing smooth frame-by-frame playback.")
+            proxy_mp4 = build_all_intra_scrub_proxy(raw_vid, ddir / "scrub_proxy.mp4", source_frame_indices=src_indices,
+                                                    proxy_fps=PROXY_FPS)
+            cal_pre = _calibrate_landmarks(opts.mcc_landmarks_px, audit.width, audit.height, opts.pitch_length_m)
 
-            cal_pre = None
-            if mcc_landmarks_px and len(mcc_landmarks_px) >= 4:
-                lm_map = {k: (float(v[0]), float(v[1])) for k, v in mcc_landmarks_px.items()}
-                cal_pre = calibrate_from_mcc_landmarks(lm_map, audit.width, audit.height)
-
-            _update_job(jid, stage="finding_bowler", progress=0.45, message_plain="Tracking the bowler in 3D across every frame...")
+            step(0.25, "tracking", "Tracking the bowler in 3D across every frame.")
             pipeline_mode = _run_pose_and_save_npz(
-                raw_vid=raw_vid,
-                ddir=ddir,
-                audit=audit,
-                src_indices=src_indices,
-                start_frame=start_frame,
-                end_frame=end_frame,
-                eff_fps=eff_fps,
-                bowling_arm=bowling_arm,
-                cal_pre=cal_pre,
+                ctx, raw_vid, ddir / "raw_nlf.npz", audit, src_indices, opts.start_frame, opts.end_frame, eff_fps,
+                opts.bowling_arm, cal_pre, opts.pitch_length_m,
             )
-            _update_job(jid, stage="spotting_moments", progress=0.72, message_plain="Spotting back-foot land, front-foot plant, and ball release...")
-            _finalize_ingested_npz(
-                raw_vid=raw_vid,
-                ddir=ddir,
-                audit=audit,
-                src_indices=src_indices,
-                bowling_arm=bowling_arm,
-                cal_pre=cal_pre,
-                pipeline_mode=pipeline_mode,
+            audit, src_indices, realign_warning = _reconcile_frame_count(ddir / "raw_nlf.npz", audit, src_indices)
+            if realign_warning:
+                proxy_mp4 = build_all_intra_scrub_proxy(raw_vid, ddir / "scrub_proxy.mp4", source_frame_indices=src_indices,
+                                                        proxy_fps=PROXY_FPS)
+
+            step(0.75, "spotting_moments", "Finding back-foot landing, front-foot landing and release.")
+            audit, cal_final, det_arm = _finalize_ingested_npz(
+                raw_vid, ddir, audit, src_indices, opts.bowling_arm, cal_pre, pipeline_mode, opts.pitch_length_m
             )
             overrides: Dict[str, Any] = {}
-            if mcc_landmarks_px and len(mcc_landmarks_px) >= 4:
-                overrides["mcc_landmarks_px"] = mcc_landmarks_px
-            _update_job(jid, stage="measuring", progress=0.88, message_plain="Measuring body positions and uncertainty ranges...")
-            res = recompute_delivery_cpu(ddir, bowler_id=label, overrides=overrides, video_path=raw_vid, proxy_fps=30.0)
-            saved_rec = db.upsert_delivery(
+            if opts.mcc_landmarks_px:
+                overrides["mcc_landmarks_px"] = opts.mcc_landmarks_px
+            step(0.88, "measuring", "Measuring body positions and their uncertainty ranges.")
+            ses_row = db.get_session(session_id)
+            _sync_bowler_height(ddir, ses_row.get("bowler_id") if ses_row else None)
+            res = recompute_delivery_cpu(ddir, bowler_id=label, overrides=overrides, video_path=raw_vid)
+            inputs = {
+                "source": opts.source,
+                "bowling_arm": opts.bowling_arm,
+                "detected_bowling_arm": det_arm,
+                "capture_fps_override": opts.capture_fps_override,
+                "probed_capture_fps": probed.quicktime_capture_fps,
+                "container_fps": probed.container_fps,
+                "effective_fps": float(audit.fps),
+                "proxy_fps": PROXY_FPS,
+                "start_frame": int(opts.start_frame),
+                "end_frame": opts.end_frame,
+                "frame_count": int(audit.num_frames),
+                "intrinsics_K": cal_pre.camera_matrix_K if cal_pre is not None else None,
+                "pitch_length_m": float(opts.pitch_length_m),
+                "view_hint": opts.view_hint,
+                **opts.extra_inputs,
+            }
+            ctx.check_cancelled()
+            db.upsert_delivery(
                 delivery_id=did,
                 session_id=session_id,
                 label=label,
                 data_dir=ddir,
-                video_path=str(raw_vid),
-                proxy_path=str(proxy_mp4),
+                video_path=raw_vid,
+                proxy_path=proxy_mp4,
                 pipeline_mode=pipeline_mode,
-                start_frame=start_frame,
-                end_frame=end_frame,
+                start_frame=opts.start_frame,
+                end_frame=opts.end_frame,
                 status="ready",
                 fact_sheet_json=res["fact_sheet"].model_dump_json(),
                 isb_summary=res["isb_summary"],
                 pan_summary=res["pan_summary"],
                 overrides=overrides,
+                inputs=inputs,
+                is_sample=False,
             )
-            _, story_obj, card_obj = _resolve_delivery_story_and_card(saved_rec)
-            _update_job(jid, status="done", stage="writing_story", progress=1.0, message_plain="Analysis complete.", delivery_id=did)
+            ctx.add_delivery(did)
             return {
-                "job_id": jid,
-                "session_id": session_id,
                 "delivery_id": did,
+                "session_id": session_id,
                 "label": label,
                 "pipeline_mode": pipeline_mode,
-                "probed_meta": probed.__dict__,
-                "recompute_ms": res["recompute_ms"],
-                "fact_sheet": res["fact_sheet"].model_dump(),
-                "story": story_obj.model_dump(),
-                "card": card_obj.model_dump(),
+                "warnings": [realign_warning] if realign_warning else [],
+                "fps_prompt": res["fps_prompt"],
+                "refusal": res["refusal"],
+                "probed_meta": {
+                    "container_fps": probed.container_fps,
+                    "quicktime_capture_fps": probed.quicktime_capture_fps,
+                    "is_probable_slomo_container": probed.is_probable_slomo_container,
+                    "width": probed.width,
+                    "height": probed.height,
+                    "num_frames": probed.num_frames,
+                    "duration_s": probed.duration_s,
+                },
             }
-        except Exception as exc:
-            _update_job(jid, status="failed", error_plain=_humanize_ingest_error(exc), message_plain="Could not complete analysis.")
+        except BaseException:
+            _remove_delivery_dir(ddir, did)
             raise
 
-    @app.get("/api/health")
-    def api_health() -> Dict[str, Any]:
-        worker_status: Dict[str, Any] = {"configured": bool(worker_url), "reachable": False}
-        if worker_url:
-            try:
-                import httpx
+    async def _receive_video(request: Request) -> ReceivedUpload:
+        received = await receive_multipart_upload(
+            request, staging_dir=staging_root, max_bytes=max_upload_bytes, reserve_mb=min_free_mb
+        )
+        assert received.path is not None
+        try:
+            await run_in_threadpool(validate_video_file, received.path)
+        except BaseException:
+            received.path.unlink(missing_ok=True)
+            raise
+        return received
 
-                r = httpx.get(f"{worker_url}/health", timeout=2.0)
-                if r.status_code == 200:
-                    worker_status = {"configured": True, "reachable": True, **r.json()}
-            except Exception as exc:
-                worker_status["error"] = str(exc)
+    def _accepted(job_id: str, **extra: Any) -> JSONResponse:
+        return JSONResponse(status_code=202, content={"job_id": job_id, "status_url": f"/api/jobs/{job_id}", **extra})
+
+    async def _accept_delivery_upload(request: Request, session_id: str, default_arm: Optional[str]) -> JSONResponse:
+        received = await _receive_video(request)
+        assert received.path is not None
+        try:
+            form: UploadForm = parse_form(UploadForm, received.fields)
+            did = f"del_{uuid.uuid4().hex[:10]}"
+            ddir = sessions_root / session_id / did
+            ddir.mkdir(parents=True, exist_ok=True)
+            raw_vid = ddir / f"source{received.path.suffix}"
+            os.replace(received.path, raw_vid)
+        except BaseException:
+            received.path.unlink(missing_ok=True)
+            raise
+        label = sanitize_label(form.label) or "Uploaded ball"
+        opts = IngestOptions(
+            source="upload",
+            start_frame=form.start_frame,
+            end_frame=form.end_frame,
+            capture_fps_override=form.capture_fps_override,
+            bowling_arm=form.bowling_arm or default_arm,
+            mcc_landmarks_px=form.mcc_landmarks_json,
+            pitch_length_m=form.pitch_length_m or DEFAULT_PITCH_LENGTH_M,
+            view_hint=form.view_hint,
+            extra_inputs={"filename": sanitize_label(received.filename, 200)},
+        )
+
+        def run(ctx: JobContext) -> Dict[str, Any]:
+            out = _ingest_clip(ctx, session_id=session_id, raw_vid=raw_vid, ddir=ddir, did=did, label=label, opts=opts)
+            out["_message"] = "Analysis complete."
+            return out
+
+        def abort() -> None:
+            # Cancelled before it started: `run` never ran, so its own cleanup did not either (P2-2).
+            raw_vid.unlink(missing_ok=True)
+            _remove_delivery_dir(ddir, did)
+
+        job_id = jobs.submit("upload", run, session_id=session_id, message="Upload received. Waiting to start.",
+                             params={"label": label}, on_abort=abort)
+        return _accepted(job_id, session_id=session_id)
+
+    # ---- routes: system ---------------------------------------------------------------------------------------
+    @app.get("/api/session/bootstrap")
+    def api_bootstrap() -> Dict[str, Any]:
+        """Same-origin bootstrap for the bundled UI: the install token for `X-SPA-Token`."""
+        return {"token": token, "api_version": API_VERSION}
+
+    def _health_payload() -> Dict[str, Any]:
+        gpu = monitor.status()
         has_local_nlf = _local_nlf_model_path() is not None
-        if worker_status.get("reachable"):
+        if gpu.get("configured") and gpu["status"] in ("ready", "busy", "loading"):
             pose_engine = "remote_gpu_worker"
         elif has_local_nlf:
             pose_engine = "local_nlf_model"
         else:
             pose_engine = "cpu_recompute_only"
+        try:
+            free_mb = shutil.disk_usage(str(root)).free // (1024 * 1024)
+        except OSError:
+            free_mb = None
         return {
             "status": "ok",
-            "version": "3.0.0",
+            "version": API_VERSION,
+            "api_version": API_VERSION,
             "mode": "local_first_studio",
             "pose_engine": pose_engine,
             "local_nlf_configured": has_local_nlf,
-            "gpu_worker": worker_status,
+            "gpu_worker": gpu,
+            "samples": {"status": seeding["status"], "error": seeding["error"]},
+            "storage": {"free_mb": free_mb, "min_free_mb": min_free_mb, "max_upload_mb": max_upload_bytes // (1024 * 1024)},
+            "external_llm_allowed": allow_external_llm,
             "mcc_landmark_keys": list(MCC_PITCH_LANDMARKS_M.keys()),
         }
 
+    @app.get("/api/health")
+    def api_health() -> Dict[str, Any]:
+        return _health_payload()
+
+    @app.get("/api/jobs/{job_id}")
+    def api_get_job(job_id: str) -> Dict[str, Any]:
+        job = jobs.get(job_id)
+        if not job:
+            raise api_error(404, "not_found", "That job was not found.", "It may be older than 14 days.")
+        return job
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def api_cancel_job(job_id: str) -> Dict[str, Any]:
+        job = jobs.cancel(job_id)
+        if not job:
+            raise api_error(404, "not_found", "That job was not found.", None)
+        return job
+
+    # ---- routes: overview, bowlers, sessions --------------------------------------------------------------------
+    _SAMPLE_ORDER = [
+        "del_real_steyn",
+        "del_real_indoor",
+        "del_demo_dual_240",
+        "del_real_side_240a",
+        "del_real_side_240b",
+        "del_demo_side_240",
+        "del_demo_side_b2",
+        "del_demo_side_b3",
+        "del_demo_side_b4",
+        "del_demo_rear_240",
+        "del_real_mcgrath",
+    ]
+
+    def _sample_subtitle(did: str, has_real: bool) -> str:
+        if did in ("del_real_steyn", "del_real_indoor"):
+            if has_real:
+                return "Real clip with its measured pose." if did == "del_real_steyn" else "Real slow-motion clip with its measured pose."
+            return "Pose measured from a real clip. The clip is not downloaded, so a stick figure plays instead."
+        if did == "del_real_mcgrath":
+            return "Shows how the studio withholds results when the release is missing."
+        if did in ("del_real_side_240a", "del_real_side_240b"):
+            return "Real 240 fps slow-motion clip from side-on, with its measured pose."
+        if did == "del_demo_dual_240":
+            return "Synthetic ball seen by two phones and fused in 3D."
+        if did == "del_demo_rear_240":
+            return "Synthetic ball from behind the bowler, with a simulated ball flight you can measure; pairs with ball 1."
+        return "Synthetic calibrated side-on ball."
+
     @app.get("/api/overview")
     def api_overview() -> Dict[str, Any]:
-        h = api_health()
-        pe = str(h.get("pose_engine", "cpu_recompute_only"))
+        h = _health_payload()
+        pe = str(h["pose_engine"])
+        gpu_status = h["gpu_worker"]["status"]
         can_analyse = pe in ("remote_gpu_worker", "local_nlf_model")
         if pe == "remote_gpu_worker":
-            engine_lbl = "Fast GPU analysis ready"
+            engine_lbl = {"ready": "GPU analysis ready", "busy": "GPU analysis busy, new clips will queue",
+                          "loading": "GPU engine warming up"}.get(gpu_status, "GPU analysis ready")
             reason_plain = None
         elif pe == "local_nlf_model":
             engine_lbl = "Local 3D pose model ready"
             reason_plain = None
         else:
-            engine_lbl = "Sample mode (3D pose engine offline)"
-            reason_plain = "Analysing new videos needs the 3D pose engine, which isn't connected right now. You can explore all sample deliveries immediately."
+            engine_lbl = "Samples only (3D pose engine offline)"
+            reason_plain = "Analysing new videos needs the 3D pose engine, which is not connected. You can explore the samples now."
 
-        all_rows = db.list_all_deliveries(limit=60, ascending=False)
+        rows, _ = db.page_deliveries(limit=60)
         cards: List[DeliveryCardSummary] = []
         cards_by_id: Dict[str, DeliveryCardSummary] = {}
-        for row in all_rows:
+        for row in rows:
             if not row.get("fact_sheet_json"):
                 continue
             try:
                 _, _, card = _resolve_delivery_story_and_card(row)
-                cards.append(card)
-                cards_by_id[card.id] = card
-            except Exception:
+            except (ValidationError, ValueError, OSError):
+                logger.exception("Could not build card for %s", row.get("id"))
                 continue
-
+            cards.append(card)
+            cards_by_id[card.id] = card
         has_user_upload = any(c.kind == "upload" for c in cards)
-        sample_defs = [
-            ("del_real_steyn", "Dale Steyn — Real Net Video", "Filmed from behind · 25 fps real clip"),
-            ("del_real_indoor", "Indoor Net 120fps — Real Front-On Video", "Filmed from front · real indoor slow-motion"),
-            ("del_demo_dual_240", "Spell Ball 1 — Dual-Phone 240 fps (Full 3D Sequence)", "Fused side + rear · full 4-lane sequence & all 22 checks"),
-            ("del_demo_side_240", "Spell Ball 1 — 240 fps Side-On", "Calibrated slow-motion · 19 of 22 checks visible"),
-            ("del_demo_side_b2", "Spell Ball 2 — Rhythm Check", "Side-on 240 fps · compare against Ball 1"),
-            ("del_demo_side_b4", "Spell Ball 4 — Late-Spell Fatigue", "Side-on 240 fps · front-knee yield & drill"),
-            ("del_demo_rear_240", "Spell Ball 1 — 240 fps Behind-Bowler", "Rear slow-motion · dual-phone fusion mate"),
-            ("del_real_mcgrath", "Incomplete Clip Guardrail Example", "Shows how truncated clips are safely withheld"),
-        ]
+
         samples: List[Dict[str, Any]] = []
-        for sid_d, s_title, s_sub in sample_defs:
+        for sid_d in _SAMPLE_ORDER:
             c = cards_by_id.get(sid_d)
             if c is None:
                 continue
             samples.append(
                 {
                     "delivery_id": c.id,
-                    "title": s_title if (sid_d not in ("del_real_steyn", "del_real_indoor") or c.kind == "sample_real") else s_title.replace("Real ", ""),
-                    "subtitle": s_sub,
+                    "title": c.label,
+                    "subtitle": _sample_subtitle(sid_d, c.kind == "sample_real"),
                     "kind": "real" if c.kind == "sample_real" else "synthetic",
                     "thumbnail_url": c.thumbnail_url,
                     "capture_grade": c.capture_grade,
                 }
             )
-
         if not has_user_upload:
-            preferred_order = [
-                "del_real_steyn",
-                "del_real_indoor",
-                "del_demo_dual_240",
-                "del_demo_side_240",
-                "del_demo_side_b2",
-                "del_demo_side_b3",
-                "del_demo_side_b4",
-                "del_demo_rear_240",
-                "del_real_mcgrath",
-            ]
-            rank = {did: idx for idx, did in enumerate(preferred_order)}
+            rank = {did: idx for idx, did in enumerate(_SAMPLE_ORDER)}
             recent = sorted(cards, key=lambda item: rank.get(item.id, 99))[:24]
         else:
-            uploads = [c for c in cards if c.kind == "upload"]
-            others = [c for c in cards if c.kind != "upload"]
-            recent = (uploads + others)[:24]
+            recent = ([c for c in cards if c.kind == "upload"] + [c for c in cards if c.kind != "upload"])[:24]
 
         bowlers_list = db.list_bowlers_with_stats()
         workload_snapshot: Optional[Dict[str, Any]] = None
@@ -835,52 +1436,52 @@ def create_app(
         if bowlers_list:
             primary_b = sorted(bowlers_list, key=lambda b_item: int(b_item.get("delivery_count") or 0), reverse=True)[0]
             pb_id = str(primary_b["id"])
-            w_an = compute_bowler_workload_analytics(primary_b, db.list_workload_logs(pb_id))
-            acwr_s = w_an["acwr_summary"]
+            w_an = compute_bowler_workload_analytics(_workload_profile(pb_id, primary_b), db.list_workload_logs(pb_id))
+            acwr_s = w_an.get("acwr_summary") or {}
             workload_snapshot = {
                 "bowler_id": pb_id,
-                "balls_7d": w_an["deliveries_last_7d"],
-                "days_bowled_7d": w_an["days_bowled_7d"],
-                "max_days_per_week": w_an["max_days_per_week"],
-                "acwr_zone": acwr_s["zone"],
-                "acwr_zone_label_plain": acwr_s["zone_label_plain"],
-                "acwr_value": acwr_s["acwr_ewma"] if acwr_s["acwr_ewma"] is not None else acwr_s["acwr_coupled"],
-                "daily_loop_sentence": w_an["daily_loop_summary"],
+                "balls_7d": w_an.get("deliveries_last_7d"),
+                "days_bowled_7d": w_an.get("days_bowled_7d"),
+                "max_days_per_week": w_an.get("max_days_per_week"),
+                "week_status": w_an.get("week_status"),
+                "week_note": w_an.get("week_note"),
+                "acwr_available": bool(acwr_s.get("available", acwr_s.get("acwr_ewma") is not None)),
+                "acwr_zone": acwr_s.get("zone"),
+                "acwr_zone_label_plain": acwr_s.get("zone_label_plain"),
+                "acwr_value": acwr_s.get("acwr_ewma") if acwr_s.get("acwr_ewma") is not None else acwr_s.get("acwr_coupled"),
+                "daily_loop_sentence": w_an.get("daily_loop_summary"),
             }
-            pb_rows = db.list_all_deliveries(bowler_id=pb_id, limit=60, ascending=True)
-            sp_an = compute_spell_analytics(pb_rows, bowler_id=pb_id)
-            rt = sp_an["release_tunnel"]
-            deb_sd_m = rt["debiased_radial_sd_m"] if rt else None
-            spell_snapshot = {
-                "bowler_id": pb_id,
-                "latest_session_id": str(pb_rows[-1]["session_id"]) if pb_rows else None,
-                "completed_count": sp_an["completed_count"],
-                "release_spread_cm": round(100.0 * float(deb_sd_m), 1) if deb_sd_m is not None else None,
-                "release_spread_ci_cm": sp_an.get("release_spread_ci_cm"),
-                "tunnel_mode": rt["mode"] if rt else None,
-            }
+            latest_rows, _ = db.page_deliveries(bowler_id=pb_id, limit=1)
+            if latest_rows:
+                latest_sid = str(latest_rows[0]["session_id"])
+                ses_rows = db.list_session_deliveries(latest_sid)
+                sp_an = compute_spell_analytics(ses_rows, bowler_id=pb_id, session_id=latest_sid)
+                cloud = sp_an.get("release_cloud") or {}
+                spell_snapshot = {
+                    "bowler_id": pb_id,
+                    "latest_session_id": latest_sid,
+                    "completed_count": sp_an.get("completed_count"),
+                    "view": sp_an.get("view"),
+                    "release_spread_cm": cloud.get("spread_cm"),
+                }
 
         return {
             "is_first_run": not has_user_upload,
             "health": {
                 "pose_engine": pe,
+                "engine_status": gpu_status,
                 "engine_label": engine_lbl,
                 "can_analyse_new_video": can_analyse,
                 "reason_plain": reason_plain,
+                "samples_status": seeding["status"],
             },
             "bowlers": bowlers_list,
             "samples": samples,
             "recent_deliveries": [c.model_dump() for c in recent],
+            "total_deliveries": db.count_deliveries(),
             "workload_snapshot": workload_snapshot,
             "spell_snapshot": spell_snapshot,
         }
-
-    @app.get("/api/jobs/{job_id}")
-    def api_get_job(job_id: str) -> Dict[str, Any]:
-        job = app.state.jobs.get(job_id)
-        if not job:
-            raise HTTPException(status_code=404, detail="Job not found.")
-        return job
 
     @app.get("/api/bowlers")
     def api_list_bowlers() -> Dict[str, Any]:
@@ -888,146 +1489,105 @@ def create_app(
 
     @app.post("/api/bowlers")
     def api_create_bowler(req: CreateBowlerRequest) -> Dict[str, Any]:
-        clean_name = req.name.strip()
+        clean_name = sanitize_label(req.name, 120)
         if not clean_name:
-            raise HTTPException(status_code=400, detail="Bowler name cannot be empty.")
+            raise api_error(422, "invalid_input", "The bowler's name cannot be empty.", "Type a name.")
         bowler = db.create_bowler(clean_name, bowling_arm=req.bowling_arm, age_band=req.age_band.strip().lower() or "adult")
-        bowler_with_stats = {**bowler, "delivery_count": 0, "last_delivery_at": None}
-        return {"bowler": bowler_with_stats}
+        return {"bowler": {**bowler, "delivery_count": 0, "last_delivery_at": None}}
 
     @app.get("/api/bowlers/{bowler_id}/progress")
-    def api_bowler_progress(bowler_id: str) -> Dict[str, Any]:
-        b = db.get_bowler(bowler_id)
-        if not b:
-            raise HTTPException(status_code=404, detail="Bowler not found.")
-        rows = db.list_all_deliveries(bowler_id=bowler_id, limit=60, ascending=True)
+    def api_bowler_progress(bowler_id: str, limit: int = 100, cursor: Optional[str] = None) -> Dict[str, Any]:
+        """Newest first with cursor paging; `total` is the true count. One series per metric across this page."""
+        b = _get_bowler_or_404(bowler_id)
+        lim = int(max(1, min(limit, 500)))
+        try:
+            rows, next_cursor = db.page_deliveries(bowler_id=bowler_id, limit=lim, cursor=cursor)
+        except ValueError as exc:
+            raise api_error(422, "invalid_input", "The paging cursor is not valid.", "Start again from the first page.") from exc
+        total = db.count_deliveries(bowler_id)
         deliv_items: List[Dict[str, Any]] = []
-        cp_titles = {
-            "front_leg_brace": "Front-Leg Brace",
-            "trunk_whip": "Trunk Whip",
-            "side_bend": "Side-Bend Load",
-            "shoulder_alignment": "Shoulder Alignment",
-            "runup_stride": "Run-Up & Stride",
-        }
-        series_map: Dict[str, List[Dict[str, Any]]] = {k: [] for k in cp_titles}
+        series_map: Dict[str, Dict[str, Any]] = {}
         complete_count = 0
-
         for r in rows:
             if not r.get("fact_sheet_json"):
                 continue
             try:
                 fs_i, st_i, card_i = _resolve_delivery_story_and_card(r)
-            except Exception:
+            except (ValidationError, ValueError, OSError):
+                logger.exception("Could not read delivery %s", r.get("id"))
                 continue
+            view = _VIEW_MAP.get(str(st_i.capture.view), "unknown")
             if fs_i.events.is_complete_delivery:
                 complete_count += 1
             deliv_items.append(
                 {
                     "id": card_i.id,
+                    "session_id": card_i.session_id,
                     "label": card_i.label,
                     "created_at": card_i.created_at,
                     "thumbnail_url": card_i.thumbnail_url,
+                    "view": view,
+                    "is_sample": bool(r.get("is_sample")),
                 }
             )
-            for cp in st_i.checkpoints:
-                series_map[cp.id].append(
+            for mk, me in fs_i.all_metric_estimates().items():
+                entry = series_map.setdefault(
+                    mk,
+                    {
+                        "metric_key": mk,
+                        "label": getattr(me, "plain_label", None) or mk.replace("_", " "),
+                        "unit": me.unit,
+                        "phase": getattr(me, "phase", None),
+                        "points": [],
+                    },
+                )
+                if me.suppressed or me.value is None:
+                    continue
+                verdict = getattr(me, "verdict", None)
+                entry["points"].append(
                     {
                         "delivery_id": card_i.id,
-                        "status": cp.status,
-                        "value": cp.value,
-                        "ci_low": cp.ci_low,
-                        "ci_high": cp.ci_high,
-                        "value_text": cp.value_text,
-                        "range_text": cp.range_text,
+                        "session_id": card_i.session_id,
+                        "created_at": card_i.created_at,
+                        "view": view,
+                        "value": me.value,
+                        "ci_low": me.ci_low,
+                        "ci_high": me.ci_high,
+                        "verdict": verdict.model_dump() if verdict is not None else None,
                     }
                 )
+        series: List[Dict[str, Any]] = []
+        for entry in series_map.values():
+            views: Dict[str, int] = {}
+            for p in entry["points"]:
+                views[p["view"]] = views.get(p["view"], 0) + 1
+            best = max(views.values()) if views else 0
+            if best >= 2:
+                eligible, note = True, (
+                    "Compare balls filmed from the same angle." if len(views) > 1 else "All points come from the same camera angle."
+                )
+            elif entry["points"]:
+                eligible, note = False, "Needs at least two measured balls filmed from the same angle."
+            else:
+                eligible, note = False, "Not measured on any ball yet; check the capture tips for the angle it needs."
+            series.append({**entry, "eligible": eligible, "eligibility_note": note})
 
-        wkl_data = api_get_workload(bowler_id)
+        wkl = compute_bowler_workload_analytics(_workload_profile(bowler_id, b), db.list_workload_logs(bowler_id))
         if complete_count == 0:
-            summary_plain = "Upload or select a completed delivery for this bowler to track checkpoint trends over time."
+            summary_plain = "Upload or pick a complete ball for this bowler to track trends over time."
         elif complete_count == 1:
-            summary_plain = "One completed delivery recorded so far — film a second ball from the same camera angle to compare progress."
+            summary_plain = "One complete ball so far. Film a second ball from the same angle to compare."
         else:
-            summary_plain = f"Tracking {complete_count} completed deliveries across 5 body checkpoints. Tap any dot to open that ball's story."
-
+            summary_plain = f"{complete_count} complete balls on this page. Tap a point to open that ball."
         return {
-            "bowler": {**b, "delivery_count": len(deliv_items), "last_delivery_at": deliv_items[-1]["created_at"] if deliv_items else None},
+            "bowler": {**b, "delivery_count": total, "last_delivery_at": deliv_items[0]["created_at"] if deliv_items else None},
             "deliveries": deliv_items,
-            "series": [
-                {"checkpoint_id": cid, "title": title, "points": series_map[cid]}
-                for cid, title in cp_titles.items()
-            ],
-            "workload": wkl_data.get("guidance"),
+            "series": series,
+            "total": total,
+            "next_cursor": next_cursor,
+            "workload": wkl.get("guidance"),
             "summary_plain": summary_plain,
         }
-
-    @app.post("/api/bowlers/{bowler_id}/scan-video")
-    async def api_bowler_scan_video(bowler_id: str, video: UploadFile = File(...)) -> Dict[str, Any]:
-        if not db.get_bowler(bowler_id):
-            raise HTTPException(status_code=404, detail="Bowler not found.")
-        ses = db.get_or_create_dated_session(bowler_id)
-        res = await api_scan_video(ses["id"], video=video)
-        return {"session_id": ses["id"], **res}
-
-    @app.post("/api/bowlers/{bowler_id}/deliveries/from-scan")
-    def api_bowler_import_from_scan(bowler_id: str, req: ImportFromScanRequest) -> Dict[str, Any]:
-        b = db.get_bowler(bowler_id)
-        if not b:
-            raise HTTPException(status_code=404, detail="Bowler not found.")
-        if not _SCAN_ID_RE.match(req.scan_id):
-            raise HTTPException(status_code=400, detail="Invalid scan_id format.")
-        manifest_path = uploads_root / f"{req.scan_id}.json"
-        if not manifest_path.exists():
-            raise HTTPException(status_code=404, detail="Scan video not found or expired.")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        ses_id = str(manifest.get("session_id", ""))
-        ses = db.get_session(ses_id)
-        if not ses or ses.get("bowler_id") != bowler_id:
-            raise HTTPException(status_code=403, detail="Scan video does not belong to this bowler.")
-        req_with_arm = req.model_copy(update={"bowling_arm": req.bowling_arm or b.get("bowling_arm", "right")})
-        out = api_import_from_scan(ses_id, req_with_arm)
-        first_jid = out["deliveries"][0].get("job_id") if out.get("deliveries") else None
-        return {"session_id": ses_id, "job_id": first_jid, **out}
-
-    @app.post("/api/bowlers/{bowler_id}/deliveries/upload")
-    async def api_bowler_upload_delivery(
-        bowler_id: str,
-        video: UploadFile = File(...),
-        label: str = Form("Uploaded Delivery"),
-        start_frame: int = Form(0),
-        end_frame: Optional[int] = Form(None),
-        capture_fps_override: Optional[float] = Form(None),
-        bowling_arm: Optional[str] = Form(None),
-        mcc_landmarks_json: Optional[str] = Form(None),
-    ) -> Dict[str, Any]:
-        b = db.get_bowler(bowler_id)
-        if not b:
-            raise HTTPException(status_code=404, detail="Bowler not found.")
-        ses = db.get_or_create_dated_session(bowler_id)
-        use_arm = bowling_arm if bowling_arm in ("right", "left") else b.get("bowling_arm", "right")
-        return await api_upload_delivery(
-            session_id=ses["id"],
-            video=video,
-            label=label,
-            start_frame=start_frame,
-            end_frame=end_frame,
-            capture_fps_override=capture_fps_override,
-            bowling_arm=use_arm,
-            mcc_landmarks_json=mcc_landmarks_json,
-        )
-
-    @app.get("/api/compare")
-    def api_compare_two_deliveries(a: str, b: str) -> Dict[str, Any]:
-        rec_a = db.get_delivery_with_bowler(a)
-        rec_b = db.get_delivery_with_bowler(b)
-        if not rec_a or not rec_a.get("fact_sheet_json"):
-            raise HTTPException(status_code=404, detail=f"Delivery '{a}' not found.")
-        if not rec_b or not rec_b.get("fact_sheet_json"):
-            raise HTTPException(status_code=404, detail=f"Delivery '{b}' not found.")
-        fs_a, st_a, card_a = _resolve_delivery_story_and_card(rec_a)
-        fs_b, st_b, card_b = _resolve_delivery_story_and_card(rec_b)
-        comp = build_compare_story(card_a, fs_a, st_a, card_b, fs_b, st_b)
-        return comp.model_dump()
 
     @app.get("/api/sessions")
     def api_list_sessions() -> Dict[str, Any]:
@@ -1036,129 +1596,259 @@ def create_app(
     @app.post("/api/sessions")
     def api_create_session(req: CreateSessionRequest) -> Dict[str, Any]:
         if req.bowler_id:
-            bowler = db.get_bowler(req.bowler_id)
-            if not bowler:
-                raise HTTPException(status_code=404, detail=f"Bowler '{req.bowler_id}' not found.")
+            bowler = _get_bowler_or_404(req.bowler_id)
         else:
-            if not req.bowler_name or not req.bowler_name.strip():
-                raise HTTPException(status_code=400, detail="Provide either an existing bowler_id or a new bowler_name.")
-            bowler = db.create_bowler(req.bowler_name.strip(), bowling_arm=req.bowling_arm, age_band=req.age_band)
-        ses = db.create_session(bowler["id"], title=req.title, notes=req.notes)
+            name = sanitize_label(req.bowler_name or "", 120)
+            if not name:
+                raise api_error(422, "invalid_input", "Pick an existing bowler or type a new bowler's name.", None)
+            bowler = db.create_bowler(name, bowling_arm=req.bowling_arm, age_band=req.age_band.strip().lower() or "adult")
+        ses = db.create_session(bowler["id"], title=sanitize_label(req.title), notes=req.notes)
         return {"session": db.get_session(ses["id"])}
 
     @app.get("/api/sessions/{session_id}")
     def api_get_session(session_id: str) -> Dict[str, Any]:
-        ses = db.get_session(session_id)
-        if not ses:
-            raise HTTPException(status_code=404, detail="Session not found.")
-        return {"session": ses}
+        return {"session": _get_session_or_404(session_id)}
 
-    @app.post("/api/sessions/{session_id}/scan-video")
-    async def api_scan_video(session_id: str, video: UploadFile = File(...)) -> Dict[str, Any]:
-        """Scan an uploaded multi-ball net video at ~6 fps, cache it under `scan_id`, and return candidate clips."""
-        if not db.get_session(session_id):
-            raise HTTPException(status_code=404, detail="Session not found.")
+    @app.get("/api/sessions/{session_id}/compare")
+    def api_compare_session(session_id: str) -> Dict[str, Any]:
+        _get_session_or_404(session_id)
+        return compute_session_comparison(db.list_session_deliveries(session_id))
+
+    # ---- routes: uploads, scans, live sessions (202 jobs) ------------------------------------------------------
+    @app.post("/api/sessions/{session_id}/deliveries/upload", status_code=202)
+    async def api_upload_delivery(session_id: str, request: Request) -> JSONResponse:
+        """Multipart `{video, label?, start_frame?, end_frame?, capture_fps_override?, bowling_arm?,
+        mcc_landmarks_json?, pitch_length_m?, view_hint?}`. Returns 202 `{job_id}`."""
+        ses = _get_session_or_404(session_id)
+        return await _accept_delivery_upload(request, session_id, ses.get("bowling_arm"))
+
+    @app.post("/api/bowlers/{bowler_id}/deliveries/upload", status_code=202)
+    async def api_bowler_upload_delivery(bowler_id: str, request: Request) -> JSONResponse:
+        b = _get_bowler_or_404(bowler_id)
+        ses = db.get_or_create_dated_session(bowler_id)
+        return await _accept_delivery_upload(request, ses["id"], b.get("bowling_arm", "right"))
+
+    async def _accept_scan(request: Request, session_id: str) -> JSONResponse:
+        await run_in_threadpool(_sweep_uploads)
+        received = await _receive_video(request)
+        assert received.path is not None
         scan_id = f"scan_{uuid.uuid4().hex[:10]}"
-        dest = await _save_upload_bounded(video, uploads_root, scan_id)
-        meta = probe_video_metadata(dest)
-        cands = scan_net_session_video(dest, include_thumbnails=True)
-        manifest = {
-            "scan_id": scan_id,
-            "session_id": session_id,
-            "video_path": str(dest),
-            "filename": video.filename or dest.name,
-            "probed_capture_fps": meta.quicktime_capture_fps if meta.is_probable_slomo_container else None,
-        }
-        (uploads_root / f"{scan_id}.json").write_text(json.dumps(manifest), encoding="utf-8")
-        return {
-            "scan_id": scan_id,
-            "upload_path": str(dest),
-            "video_meta": meta.__dict__,
-            "candidates": [c.__dict__ for c in cands],
-        }
+        dest = uploads_root / f"{scan_id}{received.path.suffix}"
+        os.replace(received.path, dest)
+        filename = sanitize_label(received.filename, 200)
 
-    @app.post("/api/sessions/{session_id}/deliveries/from-scan")
-    def api_import_from_scan(session_id: str, req: ImportFromScanRequest) -> Dict[str, Any]:
-        """Slice selected balls locally from a scanned net-session video (`scan_id`) without double-uploading."""
-        if not db.get_session(session_id):
-            raise HTTPException(status_code=404, detail="Session not found.")
-        if not _SCAN_ID_RE.match(req.scan_id):
-            raise HTTPException(status_code=400, detail="Invalid scan_id format.")
-        manifest_path = uploads_root / f"{req.scan_id}.json"
+        def run(ctx: JobContext) -> Dict[str, Any]:
+            try:
+                ctx.update(stage="scanning", progress=0.1, message="Scanning the video for deliveries.")
+                meta = probe_video_metadata(dest)
+                cands = scan_net_session_video(dest, include_thumbnails=True)
+                manifest = {
+                    "scan_id": scan_id,
+                    "session_id": session_id,
+                    "video_file": dest.name,
+                    "filename": filename,
+                    "probed_capture_fps": meta.quicktime_capture_fps if meta.is_probable_slomo_container else None,
+                }
+                (uploads_root / f"{scan_id}.json").write_text(json.dumps(manifest), encoding="utf-8")
+                return {
+                    "scan_id": scan_id,
+                    "session_id": session_id,
+                    "video_meta": {
+                        "width": meta.width, "height": meta.height, "container_fps": meta.container_fps,
+                        "quicktime_capture_fps": meta.quicktime_capture_fps, "num_frames": meta.num_frames,
+                        "duration_s": meta.duration_s, "is_probable_slomo_container": meta.is_probable_slomo_container,
+                    },
+                    "candidates": [c.__dict__ for c in cands],
+                    "expires_in_hours": scan_ttl_s // 3600,
+                    "_message": f"Found {len(cands)} possible deliveries.",
+                }
+            except BaseException:
+                dest.unlink(missing_ok=True)
+                raise
+
+        job_id = jobs.submit("scan", run, session_id=session_id, message="Video received. Waiting to scan.",
+                             on_abort=lambda: dest.unlink(missing_ok=True))
+        return _accepted(job_id, session_id=session_id, scan_id=scan_id)
+
+    @app.post("/api/sessions/{session_id}/scan-video", status_code=202)
+    async def api_scan_video(session_id: str, request: Request) -> JSONResponse:
+        """Scan a multi-ball net video in the background; the job result lists candidate clips."""
+        _get_session_or_404(session_id)
+        return await _accept_scan(request, session_id)
+
+    @app.post("/api/bowlers/{bowler_id}/scan-video", status_code=202)
+    async def api_bowler_scan_video(bowler_id: str, request: Request) -> JSONResponse:
+        _get_bowler_or_404(bowler_id)
+        ses = db.get_or_create_dated_session(bowler_id)
+        return await _accept_scan(request, ses["id"])
+
+    def _load_scan_manifest(scan_id: str) -> Dict[str, Any]:
+        if not _SCAN_ID_RE.match(scan_id):
+            raise api_error(400, "bad_request", "That scan id is not valid.", None)
+        manifest_path = uploads_root / f"{scan_id}.json"
         if not manifest_path.exists():
-            raise HTTPException(status_code=404, detail="Scan video not found or expired.")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            raise api_error(404, "scan_expired", "That scanned video was not found or has expired.",
+                            "Scan the video again.")
+        return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    def _import_scan_clips(session_id: str, req: ImportFromScanRequest, manifest: Dict[str, Any], default_arm: Optional[str]) -> JSONResponse:
+        src_vid = uploads_root / str(manifest.get("video_file", ""))
+        if not manifest.get("video_file") or not src_vid.exists():
+            raise api_error(404, "scan_expired", "The scanned video is no longer on disk.", "Scan the video again.")
+        clips = list(req.clips)
+        fps_use = req.capture_fps_override or manifest.get("probed_capture_fps")
+
+        def run(ctx: JobContext) -> Dict[str, Any]:
+            imported: List[Dict[str, Any]] = []
+            failures: List[Dict[str, Any]] = []
+            first_error: Optional[BaseException] = None
+            span = 1.0 / max(len(clips), 1)
+            for i, clip in enumerate(clips):
+                ctx.check_cancelled()
+                label = sanitize_label(clip.label, 160) or f"Net clip {i + 1}"
+                did = f"del_{uuid.uuid4().hex[:10]}"
+                ddir = sessions_root / session_id / did
+                ddir.mkdir(parents=True, exist_ok=True)
+                try:
+                    ctx.update(stage="slicing", progress=i * span, message=f"Cutting clip {i + 1} of {len(clips)}.")
+                    sliced = slice_video_segment(src_vid, ddir / "source.mp4", clip.start_frame, clip.end_frame)
+                    out = _ingest_clip(
+                        ctx, session_id=session_id, raw_vid=sliced, ddir=ddir, did=did, label=label,
+                        opts=IngestOptions(
+                            source="scan", capture_fps_override=fps_use, bowling_arm=req.bowling_arm or default_arm,
+                            mcc_landmarks_px=req.mcc_landmarks_px,
+                            pitch_length_m=req.pitch_length_m or DEFAULT_PITCH_LENGTH_M,
+                            extra_inputs={"scan_id": req.scan_id, "scan_start_frame": clip.start_frame,
+                                          "scan_end_frame": clip.end_frame},
+                        ),
+                        progress_base=i * span, progress_span=span,
+                    )
+                    imported.append({"delivery_id": out["delivery_id"], "label": label, "warnings": out["warnings"]})
+                except JobCancelled:
+                    _remove_delivery_dir(ddir, did)
+                    raise
+                except Exception as exc:
+                    _remove_delivery_dir(ddir, did)
+                    first_error = first_error or exc
+                    failures.append({"label": label, "error": _job_error_from_exception(exc)})
+            if not imported and first_error is not None:
+                raise first_error
+            return {
+                "scan_id": req.scan_id,
+                "session_id": session_id,
+                "deliveries": imported,
+                "failures": failures,
+                "_message": f"Imported {len(imported)} of {len(clips)} clips.",
+            }
+
+        job_id = jobs.submit("from_scan", run, session_id=session_id, message="Waiting to import clips.",
+                             params={"scan_id": req.scan_id, "clips": len(clips)})
+        return _accepted(job_id, session_id=session_id)
+
+    @app.post("/api/sessions/{session_id}/deliveries/from-scan", status_code=202)
+    def api_import_from_scan(session_id: str, req: ImportFromScanRequest) -> JSONResponse:
+        """Cut the selected balls out of a scanned video (no second upload) and analyse them in one job."""
+        ses = _get_session_or_404(session_id)
+        manifest = _load_scan_manifest(req.scan_id)
         if manifest.get("session_id") != session_id:
-            raise HTTPException(status_code=403, detail="Scan video does not belong to this session.")
-        src_vid = Path(manifest["video_path"])
-        if not src_vid.exists():
-            raise HTTPException(status_code=404, detail="Scanned source video file missing on disk.")
+            raise api_error(403, "forbidden", "That scanned video belongs to another session.", None)
+        return _import_scan_clips(session_id, req, manifest, ses.get("bowling_arm"))
 
-        imported: List[Dict[str, Any]] = []
-        for clip in req.clips:
-            did = f"del_{uuid.uuid4().hex[:10]}"
-            ddir = sessions_root / session_id / did
-            ddir.mkdir(parents=True, exist_ok=True)
-            sliced_vid = slice_video_segment(src_vid, ddir / "source.mp4", clip.start_frame, clip.end_frame)
-            item = _ingest_saved_video_to_delivery(
-                session_id=session_id,
-                raw_vid=sliced_vid,
-                ddir=ddir,
-                did=did,
-                label=clip.label,
-                start_frame=0,
-                end_frame=None,
-                capture_fps_override=req.capture_fps_override or manifest.get("probed_capture_fps"),
-                bowling_arm=req.bowling_arm,
-                mcc_landmarks_px=req.mcc_landmarks_px,
-            )
-            imported.append(item)
-        return {"scan_id": req.scan_id, "deliveries": imported}
+    @app.post("/api/bowlers/{bowler_id}/deliveries/from-scan", status_code=202)
+    def api_bowler_import_from_scan(bowler_id: str, req: ImportFromScanRequest) -> JSONResponse:
+        b = _get_bowler_or_404(bowler_id)
+        manifest = _load_scan_manifest(req.scan_id)
+        ses_id = str(manifest.get("session_id", ""))
+        ses = db.get_session(ses_id)
+        if not ses or ses.get("bowler_id") != bowler_id:
+            raise api_error(403, "forbidden", "That scanned video belongs to another bowler.", None)
+        return _import_scan_clips(ses_id, req, manifest, b.get("bowling_arm", "right"))
 
-    @app.post("/api/sessions/{session_id}/deliveries/upload")
-    async def api_upload_delivery(
-        session_id: str,
-        video: UploadFile = File(...),
-        label: str = Form("Uploaded Delivery"),
-        start_frame: int = Form(0),
-        end_frame: Optional[int] = Form(None),
-        capture_fps_override: Optional[float] = Form(None),
-        bowling_arm: Optional[str] = Form(None),
-        mcc_landmarks_json: Optional[str] = Form(None),
-    ) -> Dict[str, Any]:
-        """Ingest a delivery video, build its All-Intra scrub proxy, and run Warm GPU Worker (or local NLF)."""
-        if not db.get_session(session_id):
-            raise HTTPException(status_code=404, detail="Session not found.")
+    @app.post("/api/bowlers/{bowler_id}/sessions/live", status_code=202)
+    async def api_live_session(bowler_id: str, request: Request) -> JSONResponse:
+        """Multipart `{video, marks_json: [{t_s}], fps_hint?, view_hint?, label?, bowling_arm?, pitch_length_m?}`.
 
-        did = f"del_{uuid.uuid4().hex[:10]}"
-        ddir = sessions_root / session_id / did
-        ddir.mkdir(parents=True, exist_ok=True)
-        raw_vid = await _save_upload_bounded(video, ddir, "source")
+        Creates a session, cuts a clip around each ball mark (3.0 s before to 1.5 s after) and analyses each clip.
+        """
+        b = _get_bowler_or_404(bowler_id)
+        received = await _receive_video(request)
+        assert received.path is not None
+        try:
+            form: LiveSessionForm = parse_form(LiveSessionForm, received.fields)
+        except BaseException:
+            received.path.unlink(missing_ok=True)
+            raise
+        live_id = f"live_{uuid.uuid4().hex[:10]}"
+        src = uploads_root / f"{live_id}{received.path.suffix}"
+        os.replace(received.path, src)
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+        ses = db.create_session(bowler_id, title=f"Live session, {stamp} UTC", notes="Recorded with the live camera.")
+        session_id = ses["id"]
+        marks = sorted(m.t_s for m in form.marks_json)
+        base_label = sanitize_label(form.label, 140) or "Live ball"
+        arm = form.bowling_arm or b.get("bowling_arm", "right")
 
-        lm_dict: Optional[Dict[str, List[float]]] = None
-        if mcc_landmarks_json:
-            parsed = json.loads(mcc_landmarks_json)
-            if isinstance(parsed, dict) and len(parsed) >= 4:
-                lm_dict = {k: [float(v[0]), float(v[1])] for k, v in parsed.items()}
+        def run(ctx: JobContext) -> Dict[str, Any]:
+            imported: List[Dict[str, Any]] = []
+            failures: List[Dict[str, Any]] = []
+            first_error: Optional[BaseException] = None
+            try:
+                meta = probe_video_metadata(src)
+                container_fps = float(meta.container_fps or 30.0)
+                n_total = int(meta.num_frames or 0)
+                span = 1.0 / len(marks)
+                for i, t_s in enumerate(marks):
+                    ctx.check_cancelled()
+                    label = f"{base_label} {i + 1}"
+                    did = f"del_{uuid.uuid4().hex[:10]}"
+                    ddir = sessions_root / session_id / did
+                    ddir.mkdir(parents=True, exist_ok=True)
+                    start_f = max(0, int(math.floor((t_s - _LIVE_PRE_S) * container_fps)))
+                    end_f = int(math.ceil((t_s + _LIVE_POST_S) * container_fps))
+                    if n_total > 0:
+                        end_f = min(end_f, n_total - 1)
+                    try:
+                        if end_f - start_f < 5:
+                            raise api_error(422, "mark_out_of_range", f"Ball mark {i + 1} is past the end of the recording.",
+                                            None)
+                        ctx.update(stage="slicing", progress=i * span, message=f"Cutting ball {i + 1} of {len(marks)}.")
+                        sliced = slice_video_segment(src, ddir / "source.mp4", start_f, end_f)
+                        out = _ingest_clip(
+                            ctx, session_id=session_id, raw_vid=sliced, ddir=ddir, did=did, label=label,
+                            opts=IngestOptions(
+                                source="live", capture_fps_override=form.fps_hint, bowling_arm=arm,
+                                pitch_length_m=form.pitch_length_m or DEFAULT_PITCH_LENGTH_M, view_hint=form.view_hint,
+                                extra_inputs={"live_mark_t_s": t_s, "live_window_s": [_LIVE_PRE_S, _LIVE_POST_S]},
+                            ),
+                            progress_base=i * span, progress_span=span,
+                        )
+                        imported.append({"delivery_id": out["delivery_id"], "label": label, "warnings": out["warnings"]})
+                    except JobCancelled:
+                        _remove_delivery_dir(ddir, did)
+                        raise
+                    except Exception as exc:
+                        _remove_delivery_dir(ddir, did)
+                        first_error = first_error or exc
+                        failures.append({"label": label, "error": _job_error_from_exception(exc)})
+            finally:
+                src.unlink(missing_ok=True)
+            if not imported and first_error is not None:
+                raise first_error
+            return {
+                "session_id": session_id,
+                "deliveries": imported,
+                "failures": failures,
+                "_message": f"Analysed {len(imported)} of {len(marks)} balls.",
+            }
 
-        return _ingest_saved_video_to_delivery(
-            session_id=session_id,
-            raw_vid=raw_vid,
-            ddir=ddir,
-            did=did,
-            label=label,
-            start_frame=start_frame,
-            end_frame=end_frame,
-            capture_fps_override=capture_fps_override,
-            bowling_arm=bowling_arm,
-            mcc_landmarks_px=lm_dict,
-        )
+        job_id = jobs.submit("live_session", run, session_id=session_id, bowler_id=bowler_id,
+                             message="Recording received. Waiting to start.", params={"marks": len(marks)},
+                             on_abort=lambda: src.unlink(missing_ok=True))
+        return _accepted(job_id, session_id=session_id)
 
-    @app.get("/api/deliveries/{delivery_id}")
-    def api_get_delivery(delivery_id: str) -> Dict[str, Any]:
-        rec = db.get_delivery_with_bowler(delivery_id)
-        if not rec:
-            raise HTTPException(status_code=404, detail="Delivery not found.")
+    # ---- routes: one delivery -----------------------------------------------------------------------------------
+    def _delivery_detail(delivery_id: str) -> Dict[str, Any]:
+        rec = _get_live_delivery(delivery_id)
         ddir = Path(rec["data_dir"])
         fs_dict: Optional[Dict[str, Any]] = None
         story_dict: Optional[Dict[str, Any]] = None
@@ -1176,13 +1866,18 @@ def create_app(
             "delivery": {
                 "id": rec["id"],
                 "session_id": rec["session_id"],
+                "bowler_id": rec.get("bowler_id"),
                 "label": rec["label"],
                 "pipeline_mode": rec["pipeline_mode"],
                 "status": rec["status"],
+                "is_sample": bool(rec.get("is_sample")),
                 "overrides": rec["overrides"],
+                "inputs": rec.get("inputs") or {},
                 "isb_summary": rec["isb_summary"],
                 "pan_summary": rec["pan_summary"],
                 "video_proxy_url": f"/api/deliveries/{delivery_id}/video",
+                "created_at": rec.get("created_at"),
+                "updated_at": rec.get("updated_at"),
             },
             "card": card_dict,
             "story": story_dict,
@@ -1192,275 +1887,322 @@ def create_app(
             "notes": db.list_notes(delivery_id),
             "annotations": db.get_annotations(delivery_id),
             "mcc_landmarks_3d": {k: list(v) for k, v in MCC_PITCH_LANDMARKS_M.items()},
+            **delivery_extras(db, delivery_id),
         }
 
-    @app.patch("/api/deliveries/{delivery_id}")
-    def api_patch_delivery(delivery_id: str, req: PatchDeliveryRequest) -> Dict[str, Any]:
-        rec = db.get_delivery_with_bowler(delivery_id)
-        if not rec:
-            raise HTTPException(status_code=404, detail="Delivery not found.")
-        new_label = (req.label or rec["label"]).strip()
-        if not new_label:
-            raise HTTPException(status_code=400, detail="Delivery label cannot be empty.")
-        new_fs_json = rec.get("fact_sheet_json")
-        if new_fs_json:
-            fs_old = BiomechanicalFactSheet.model_validate_json(new_fs_json)
-            fs_upd = fs_old.model_copy(update={"bowler_id": new_label})
-            new_fs_json = fs_upd.model_dump_json()
-            fs_disk = Path(rec["data_dir"]) / "fact_sheet.json"
-            if fs_disk.exists():
-                fs_disk.write_text(fs_upd.model_dump_json(indent=2), encoding="utf-8")
-        updated = db.rename_delivery(delivery_id, new_label, fact_sheet_json=new_fs_json)
-        if not updated:
-            raise HTTPException(status_code=404, detail="Delivery not found.")
-        _, story_obj, card_obj = _resolve_delivery_story_and_card(updated)
-        return {
-            "delivery": card_obj.model_dump(),
-            "card": card_obj.model_dump(),
-            "story": story_obj.model_dump(),
-        }
+    @app.get("/api/deliveries/{delivery_id}")
+    def api_get_delivery(delivery_id: str) -> Dict[str, Any]:
+        return _delivery_detail(delivery_id)
+
+    def _etag_response(request: Request, etag: str, make: Callable[[], Tuple[bytes, Dict[str, str]]], media_type: str) -> Response:
+        quoted = f'"{etag}"'
+        if request.headers.get("if-none-match") == quoted:
+            return Response(status_code=304, headers={"ETag": quoted, "Cache-Control": "no-cache"})
+        body, extra = make()
+        return Response(content=body, media_type=media_type, headers={"ETag": quoted, "Cache-Control": "no-cache", **extra})
 
     @app.get("/api/deliveries/{delivery_id}/frame/{frame_idx}.jpg")
-    def api_get_delivery_frame_jpg(delivery_id: str, frame_idx: int, w: int = 480) -> Response:
-        rec = db.get_delivery(delivery_id)
-        if not rec:
-            raise HTTPException(status_code=404, detail="Delivery not found.")
+    def api_get_delivery_frame_jpg(delivery_id: str, frame_idx: int, request: Request, w: int = 480) -> Response:
+        rec = _get_live_delivery(delivery_id)
         p = Path(rec["proxy_path"] or rec["video_path"])
         if not p.exists():
-            raise HTTPException(status_code=404, detail="Scrub proxy video not found on disk.")
-        cache_dir = Path(rec["data_dir"]) / "frames"
-        try:
-            jpg_bytes = extract_proxy_frame_jpeg(p, frame_idx=frame_idx, cache_dir=cache_dir, max_width=w)
-        except Exception as exc:
-            raise HTTPException(status_code=422, detail=f"Could not extract frame JPEG: {exc}")
-        return Response(
-            content=jpg_bytes,
-            media_type="image/jpeg",
-            headers={"Cache-Control": "public, max-age=3600"},
-        )
+            raise api_error(404, "not_found", "The playback video for this ball is missing.", None)
+        safe_w = snap_frame_width(w)
+        etag = f"{file_signature(p)}-{int(frame_idx)}-{safe_w}"
 
-    @app.delete("/api/deliveries/{delivery_id}")
-    def api_delete_delivery(delivery_id: str) -> Dict[str, Any]:
-        rec = db.get_delivery(delivery_id)
-        if not rec:
-            raise HTTPException(status_code=404, detail="Delivery not found.")
-        deleted = db.delete_delivery(delivery_id)
-        try:
-            ddir = Path(rec["data_dir"]).resolve()
-            if sessions_root.resolve() in ddir.parents and ddir.exists():
-                shutil.rmtree(ddir, ignore_errors=True)
-        except Exception:
-            pass
-        return {"deleted": deleted, "delivery_id": delivery_id}
+        def make() -> Tuple[bytes, Dict[str, str]]:
+            try:
+                return extract_proxy_frame_jpeg(p, frame_idx=frame_idx, cache_dir=Path(rec["data_dir"]) / "frames", max_width=safe_w), {}
+            except FrameOutOfRange as exc:
+                raise api_error(404, "frame_out_of_range", "That frame is outside this clip.", None) from exc
 
-    @app.post("/api/deliveries/{delivery_id}/retrack-bowler")
-    def api_retrack_bowler(delivery_id: str, req: RetrackBowlerRequest) -> Dict[str, Any]:
-        """Re-run 3D bowler tracking locked to a user-clicked normalized `(x, y)` anchor point."""
-        rec = db.get_delivery(delivery_id)
-        if not rec:
-            raise HTTPException(status_code=404, detail="Delivery not found.")
-        fs_prev = BiomechanicalFactSheet.model_validate_json(rec["fact_sheet_json"]) if rec.get("fact_sheet_json") else None
-        if _is_synthetic_or_fixture_delivery(rec, fs_prev):
-            raise HTTPException(
-                status_code=400,
-                detail="Bowler re-tracking requires a raw uploaded video clip (not a synthetic demo or cached fixture).",
-            )
+        return _etag_response(request, etag, make, "image/jpeg")
+
+    @app.get("/api/deliveries/{delivery_id}/video")
+    def api_stream_delivery_video(delivery_id: str) -> FileResponse:
+        rec = _get_live_delivery(delivery_id)
+        p = Path(rec["proxy_path"] or rec["video_path"])
+        if not p.exists():
+            raise api_error(404, "not_found", "The playback video for this ball is missing.", None)
+        return FileResponse(str(p), media_type="video/mp4", filename=f"{delivery_id}_proxy.mp4")
+
+    def _ball_deleted_during_job() -> ApiError:
+        return api_error(409, "ball_deleted", "The ball was deleted while it was being re-tracked, so nothing was saved.",
+                         None)
+
+    def _run_retrack(
+        ctx: JobContext, delivery_id: str, anchor: Optional[Tuple[float, float]], anchor_frame_idx: Optional[int]
+    ) -> Dict[str, Any]:
+        rec = _get_live_delivery(delivery_id)
         raw_vid = Path(rec["video_path"])
-        if not raw_vid.exists():
-            raise HTTPException(status_code=404, detail="Source video not found on disk for re-tracking.")
-
-        ax = float(np.clip(req.anchor_xy_norm[0], 0.0, 1.0))
-        ay = float(np.clip(req.anchor_xy_norm[1], 0.0, 1.0))
         ddir = Path(rec["data_dir"])
-        audit = VideoAudit.model_validate_json((ddir / "audit.json").read_text(encoding="utf-8"))
-        src_indices = audit.source_frame_indices or list(range(rec.get("start_frame", 0), rec.get("start_frame", 0) + audit.num_frames))
+        inputs = dict(rec.get("inputs") or {})
         ov = dict(rec.get("overrides") or {})
-        cal_pre = None
-        if ov.get("mcc_landmarks_px") and len(ov["mcc_landmarks_px"]) >= 4:
-            lm_map = {k: (float(v[0]), float(v[1])) for k, v in ov["mcc_landmarks_px"].items()}
-            cal_pre = calibrate_from_mcc_landmarks(lm_map, audit.width, audit.height)
-
-        pipeline_mode = _run_pose_and_save_npz(
-            raw_vid=raw_vid,
-            ddir=ddir,
-            audit=audit,
-            src_indices=src_indices,
-            start_frame=int(rec.get("start_frame") or 0),
-            end_frame=rec.get("end_frame"),
-            eff_fps=ov.get("capture_fps_override"),
-            bowling_arm=ov.get("bowling_arm"),
-            cal_pre=cal_pre,
-            anchor_xy_norm=(ax, ay),
-        )
-        _finalize_ingested_npz(
-            raw_vid=raw_vid,
-            ddir=ddir,
-            audit=audit,
-            src_indices=src_indices,
-            bowling_arm=ov.get("bowling_arm"),
-            cal_pre=cal_pre,
-            pipeline_mode=pipeline_mode,
-        )
-        res = recompute_delivery_cpu(ddir, bowler_id=rec["label"], overrides=ov, video_path=raw_vid, proxy_fps=30.0)
-        saved_rec = db.upsert_delivery(
-            delivery_id=delivery_id,
-            session_id=rec["session_id"],
-            label=rec["label"],
-            data_dir=ddir,
-            video_path=rec["video_path"],
-            proxy_path=rec["proxy_path"],
-            pipeline_mode=pipeline_mode,
-            start_frame=rec["start_frame"],
-            end_frame=rec["end_frame"],
-            status="ready",
-            fact_sheet_json=res["fact_sheet"].model_dump_json(),
-            isb_summary=res["isb_summary"],
-            pan_summary=res["pan_summary"],
-            overrides=ov,
-        )
-        _, story_obj, _ = _resolve_delivery_story_and_card(saved_rec)
+        audit = VideoAudit.model_validate_json((ddir / "audit.json").read_text(encoding="utf-8"))
+        start_f = int(inputs.get("start_frame", rec.get("start_frame") or 0))
+        end_f = inputs.get("end_frame", rec.get("end_frame"))
+        src_indices = audit.source_frame_indices or list(range(start_f, start_f + audit.num_frames))
+        pitch_len = float(inputs.get("pitch_length_m") or DEFAULT_PITCH_LENGTH_M)
+        cal_pre = _calibrate_landmarks(ov.get("mcc_landmarks_px"), audit.width, audit.height, pitch_len)
+        arm = ov.get("bowling_arm") or inputs.get("bowling_arm")
+        eff_fps = ov.get("capture_fps_override") or inputs.get("effective_fps")
+        ctx.update(stage="tracking", progress=0.2, message="Re-tracking the bowler in 3D.")
+        # Job-unique temp name: two re-tracks of one ball never share, or clean up, each other's file (P2-4).
+        new_npz = ddir / f"raw_nlf.retrack.{ctx.job_id}.npz"
+        try:
+            pipeline_mode = _run_pose_and_save_npz(
+                ctx, raw_vid, new_npz, audit, src_indices, start_f, end_f, eff_fps, arm, cal_pre, pitch_len, anchor,
+                anchor_frame_idx,
+            )
+            audit, src_indices, realign_warning = _reconcile_frame_count(new_npz, audit, src_indices)
+            if not db.row_exists("deliveries", delivery_id):
+                raise _ball_deleted_during_job()
+        except BaseException as exc:
+            new_npz.unlink(missing_ok=True)
+            if isinstance(exc, Exception) and not isinstance(exc, ApiError) and not db.row_exists("deliveries", delivery_id):
+                # Hard-deleted mid-job: its folder vanished under the engine call, which is why this failed.
+                _remove_delivery_dir(ddir, delivery_id)
+                raise _ball_deleted_during_job() from exc
+            raise
+        try:
+            os.replace(new_npz, ddir / "raw_nlf.npz")
+            if realign_warning:
+                build_all_intra_scrub_proxy(raw_vid, Path(rec["proxy_path"]), source_frame_indices=src_indices, proxy_fps=PROXY_FPS)
+            ctx.update(stage="measuring", progress=0.8, message="Measuring again with the new tracking.")
+            _finalize_ingested_npz(raw_vid, ddir, audit, src_indices, arm, cal_pre, pipeline_mode, pitch_len)
+            # Re-read the row: a rename, event or calibration edit, or a ball mark made during the minutes of
+            # tracking must survive (P1-2). Recompute with the current overrides and write only analysis columns.
+            fresh = db.get_delivery_with_bowler(delivery_id)
+            if fresh is None:
+                raise _ball_deleted_during_job()
+            _sync_bowler_height(ddir, fresh.get("bowler_id"))
+            res = recompute_delivery_cpu(ddir, bowler_id=fresh["label"], overrides=dict(fresh.get("overrides") or {}),
+                                         video_path=raw_vid, proxy_fps=PROXY_FPS)
+            inputs_new = {**(fresh.get("inputs") or {}),
+                          "retracked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                          "anchor_xy_norm": list(anchor) if anchor else None,
+                          "intrinsics_K": cal_pre.camera_matrix_K if cal_pre is not None else inputs.get("intrinsics_K"),
+                          "frame_count": int(audit.num_frames)}
+            saved = db.update_delivery_analysis(
+                delivery_id,
+                fact_sheet_json=res["fact_sheet"].model_dump_json(),
+                isb_summary=res["isb_summary"],
+                pan_summary=res["pan_summary"],
+                inputs=inputs_new,
+                pipeline_mode=pipeline_mode,
+            )
+            if not saved:
+                raise _ball_deleted_during_job()
+        except BaseException as exc:
+            # Hard-deleted mid-job: drop whatever this job wrote back into the removed folder.
+            _remove_delivery_dir(ddir, delivery_id)
+            if isinstance(exc, Exception) and not isinstance(exc, ApiError) and not db.row_exists("deliveries", delivery_id):
+                raise _ball_deleted_during_job() from exc
+            raise
+        ctx.add_delivery(delivery_id)
         return {
             "delivery_id": delivery_id,
-            "anchor_xy_norm": [round(ax, 4), round(ay, 4)],
-            "recompute_ms": res["recompute_ms"],
-            "fact_sheet": res["fact_sheet"].model_dump(),
-            "story": story_obj.model_dump(),
-            "telemetry": res["telemetry"],
-            "report_markdown": res["report_markdown"],
-            "isb_summary": res["isb_summary"],
-            "pan_summary": res["pan_summary"],
+            "anchor_xy_norm": [round(anchor[0], 4), round(anchor[1], 4)] if anchor else None,
+            "anchor_frame_idx": anchor_frame_idx,
+            "warnings": [realign_warning] if realign_warning else [],
+            "_message": "Re-tracking complete.",
         }
+
+    @app.post("/api/deliveries/{delivery_id}/retrack-bowler", status_code=202)
+    def api_retrack_bowler(delivery_id: str, req: RetrackBowlerRequest) -> JSONResponse:
+        """Re-run 3D tracking as a job. With `anchor_xy_norm` it locks onto the tapped person (on frame
+        `anchor_frame_idx` of the analysed clip when given); without it, it refits with the current calibration's focal
+        length (the refit `needs_gpu_refit_for_K` asks for)."""
+        rec = _get_live_delivery(delivery_id)
+        if rec.get("is_sample") or str(rec.get("pipeline_mode")) in ("single_view_studio", "real_clip_fixture", "dual_3d_ray_fusion"):
+            raise api_error(400, "not_supported", "Re-tracking needs an uploaded video clip.",
+                            "Samples and two-phone balls cannot be re-tracked.")
+        if not Path(rec["video_path"]).exists():
+            raise api_error(404, "not_found", "The original video for this ball is missing.", None)
+        anchor = (float(req.anchor_xy_norm[0]), float(req.anchor_xy_norm[1])) if req.anchor_xy_norm else None
+        if req.anchor_frame_idx is not None:
+            if anchor is None:
+                raise api_error(422, "invalid_input", "Tap the bowler as well as choosing the frame.", None)
+            n_frames = VideoAudit.model_validate_json((Path(rec["data_dir"]) / "audit.json").read_text(encoding="utf-8")).num_frames
+            if req.anchor_frame_idx >= n_frames:
+                raise api_error(422, "invalid_input", f"The frame must be between 0 and {n_frames - 1}.", None)
+        anchor_frame = req.anchor_frame_idx
+        job_id = jobs.submit("retrack", lambda ctx: _run_retrack(ctx, delivery_id, anchor, anchor_frame),
+                             session_id=rec["session_id"], message="Waiting to re-track.")
+        return _accepted(job_id, delivery_id=delivery_id)
 
     @app.get("/api/deliveries/{delivery_id}/annotations")
     def api_get_annotations(delivery_id: str) -> Dict[str, Any]:
-        if not db.get_delivery(delivery_id):
-            raise HTTPException(status_code=404, detail="Delivery not found.")
+        _get_live_delivery(delivery_id)
         return {"delivery_id": delivery_id, "annotations": db.get_annotations(delivery_id)}
 
     @app.put("/api/deliveries/{delivery_id}/annotations")
     def api_save_annotations(delivery_id: str, req: SaveAnnotationsRequest) -> Dict[str, Any]:
-        if not db.get_delivery(delivery_id):
-            raise HTTPException(status_code=404, detail="Delivery not found.")
-        saved = db.save_annotations(delivery_id, req.annotations)
-        return {"delivery_id": delivery_id, "annotations": saved}
+        _get_live_delivery(delivery_id)
+        return {"delivery_id": delivery_id, "annotations": db.save_annotations(delivery_id, req.annotations)}
 
     @app.get("/api/deliveries/{delivery_id}/notes")
     def api_list_notes(delivery_id: str) -> Dict[str, Any]:
-        if not db.get_delivery(delivery_id):
-            raise HTTPException(status_code=404, detail="Delivery not found.")
+        _get_live_delivery(delivery_id)
         return {"delivery_id": delivery_id, "notes": db.list_notes(delivery_id)}
 
     @app.post("/api/deliveries/{delivery_id}/notes")
     def api_add_note(delivery_id: str, req: CreateNoteRequest) -> Dict[str, Any]:
-        if not db.get_delivery(delivery_id):
-            raise HTTPException(status_code=404, detail="Delivery not found.")
-        note = db.add_note(delivery_id, req.body.strip(), frame_idx=req.frame_idx, timestamp_s=req.timestamp_s, tag=req.tag)
+        _get_live_delivery(delivery_id)
+        body = req.body.strip()
+        if not body:
+            raise api_error(422, "invalid_input", "The note is empty.", None)
+        note = db.add_note(delivery_id, body, frame_idx=req.frame_idx, timestamp_s=req.timestamp_s,
+                           tag=sanitize_label(req.tag, 40))
         return {"note": note}
 
     @app.delete("/api/deliveries/{delivery_id}/notes/{note_id}")
     def api_delete_note(delivery_id: str, note_id: str) -> Dict[str, Any]:
-        if not db.get_delivery(delivery_id):
-            raise HTTPException(status_code=404, detail="Delivery not found.")
-        ok = db.delete_note(delivery_id, note_id)
-        if not ok:
-            raise HTTPException(status_code=404, detail="Note not found.")
+        """Delete a note; a voice-over note's recording goes with it (row and file), so it is never exported."""
+        rec = _get_live_delivery(delivery_id)
+        if not db.delete_note(delivery_id, note_id):
+            raise api_error(404, "not_found", "That note was not found.", None)
+        rel = pop_note_media(db, delivery_id, note_id)
+        if rel:
+            ddir = Path(rec["data_dir"]).resolve()
+            media_file = (ddir / rel).resolve()
+            if ddir in media_file.parents:
+                media_file.unlink(missing_ok=True)
         return {"deleted": True, "note_id": note_id}
-
-    @app.get("/api/deliveries/{delivery_id}/video")
-    def api_stream_delivery_video(delivery_id: str) -> FileResponse:
-        rec = db.get_delivery(delivery_id)
-        if not rec:
-            raise HTTPException(status_code=404, detail="Delivery not found.")
-        p = Path(rec["proxy_path"] or rec["video_path"])
-        if not p.exists():
-            raise HTTPException(status_code=404, detail="Scrub proxy video not found on disk.")
-        return FileResponse(str(p), media_type="video/mp4", filename=f"{delivery_id}_proxy.mp4")
 
     @app.post("/api/deliveries/{delivery_id}/preview-calibration")
     def api_preview_calibration(delivery_id: str, req: PreviewCalibrationRequest) -> Dict[str, Any]:
-        """<5 ms live 4-click MCC PnP wireframe preview + reprojection error badge BEFORE saving."""
-        rec = db.get_delivery(delivery_id)
-        if not rec:
-            raise HTTPException(status_code=404, detail="Delivery not found.")
-        if len(req.mcc_landmarks_px) < 4:
-            raise HTTPException(status_code=400, detail="Select at least 4 MCC pitch landmarks.")
+        """Live pitch-calibration preview (wireframe and reprojection error) before saving."""
+        rec = _get_live_delivery(delivery_id)
         ddir = Path(rec["data_dir"])
         audit = VideoAudit.model_validate_json((ddir / "audit.json").read_text(encoding="utf-8"))
-        lm_map = {k: (float(v[0]), float(v[1])) for k, v in req.mcc_landmarks_px.items()}
-        try:
-            cal = calibrate_from_mcc_landmarks(lm_map, width=audit.width, height=audit.height)
-        except Exception as exc:
-            raise HTTPException(status_code=422, detail=f"MCC PnP calibration failed: {exc}")
+        ov = rec.get("overrides") or {}
+        pitch_len = float(
+            req.pitch_length_m or ov.get("pitch_length_m") or (rec.get("inputs") or {}).get("pitch_length_m") or DEFAULT_PITCH_LENGTH_M
+        )
+        cal = _calibrate_landmarks(req.mcc_landmarks_px, audit.width, audit.height, pitch_len)
+        assert cal is not None
         return {
             "calibration": cal.model_dump(),
             "mcc_wireframe_2d": project_mcc_wireframe_2d(cal),
             "reprojection_error_px": cal.reprojection_error_px,
         }
 
-    @app.post("/api/deliveries/{delivery_id}/recompute")
-    def api_recompute_delivery(delivery_id: str, req: RecomputeRequest) -> Dict[str, Any]:
-        """<35 ms instant CPU HITL recompute (calibration, FPS pill, causal event nudging, pan track, workload)."""
-        rec = db.get_delivery(delivery_id)
-        if not rec:
-            raise HTTPException(status_code=404, detail="Delivery not found.")
-        merged = dict(rec.get("overrides") or {})
-        patch = req.model_dump(exclude_none=True)
-        if "event_overrides" in patch and isinstance(merged.get("event_overrides"), dict):
-            ev_m = dict(merged["event_overrides"])
-            ev_m.update(patch["event_overrides"])
-            patch["event_overrides"] = ev_m
-        merged.update(patch)
-
-        res = recompute_delivery_cpu(
-            data_dir=rec["data_dir"],
-            bowler_id=rec["label"],
-            overrides=merged,
-            video_path=rec["video_path"] or None,
-        )
-        saved_rec = db.upsert_delivery(
-            delivery_id=delivery_id,
-            session_id=rec["session_id"],
-            label=rec["label"],
-            data_dir=rec["data_dir"],
-            video_path=rec["video_path"],
-            proxy_path=rec["proxy_path"],
-            pipeline_mode=rec["pipeline_mode"],
-            start_frame=rec["start_frame"],
-            end_frame=rec["end_frame"],
-            status="ready",
+    def _recompute_and_save(delivery_id: str, overrides: Dict[str, Any]) -> Dict[str, Any]:
+        """Recompute with the given full override set and save it. Only analysis columns and overrides are written,
+        so notes, drawings and a rename made meanwhile survive."""
+        rec = _get_live_delivery(delivery_id)
+        _sync_bowler_height(Path(rec["data_dir"]), rec.get("bowler_id"))
+        try:
+            res = recompute_delivery_cpu(
+                data_dir=rec["data_dir"],
+                bowler_id=rec["label"],
+                overrides=overrides,
+                video_path=rec["video_path"] or None,
+                proxy_fps=_proxy_fps_for(rec),
+            )
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            if overrides.get("mcc_landmarks_px") or overrides.get("two_wickets_px"):
+                raise _calibration_failed(exc) from exc
+            raise
+        if not db.update_delivery_analysis(
+            delivery_id,
             fact_sheet_json=res["fact_sheet"].model_dump_json(),
             isb_summary=res["isb_summary"],
             pan_summary=res["pan_summary"],
-            overrides=merged,
-        )
+            overrides=overrides,
+        ):
+            raise api_error(404, "not_found", "That ball was not found.", "It may have been deleted.")
+        saved_rec = db.get_delivery(delivery_id) or rec
         _, story_obj, _ = _resolve_delivery_story_and_card(saved_rec)
-        if req.mcc_landmarks_px and len(req.mcc_landmarks_px) >= 4:
-            db.save_calibration_profile(
-                rec["session_id"],
-                name=f"4-Click MCC ({rec['label']})",
-                method=res["fact_sheet"].calibration.method,
-                mcc_landmarks_px=req.mcc_landmarks_px,
-                calibration_dict=res["fact_sheet"].calibration.model_dump(),
-            )
         return {
             "recompute_ms": res["recompute_ms"],
             "needs_gpu_refit_for_K": res["needs_gpu_refit_for_K"],
+            "overrides": overrides,
             "fact_sheet": res["fact_sheet"].model_dump(),
             "story": story_obj.model_dump(),
             "telemetry": res["telemetry"],
             "report_markdown": res["report_markdown"],
             "isb_summary": res["isb_summary"],
             "pan_summary": res["pan_summary"],
+            "fps_prompt": res["fps_prompt"],
+            "refusal": res["refusal"],
         }
+
+    @app.post("/api/deliveries/{delivery_id}/recompute")
+    def api_recompute_delivery(delivery_id: str, req: RecomputeRequest) -> Dict[str, Any]:
+        """Instant CPU recompute. See `RecomputeRequest` for the merge rule; the merged overrides are echoed back."""
+        rec = _get_live_delivery(delivery_id)
+        audit = VideoAudit.model_validate_json((Path(rec["data_dir"]) / "audit.json").read_text(encoding="utf-8"))
+        n = int(audit.num_frames)
+        merged: Dict[str, Any] = dict(rec.get("overrides") or {})
+        for key in req.reset:
+            merged.pop(key, None)
+        patch = req.model_dump(exclude_unset=True, exclude={"reset"})
+        for key, val in patch.items():
+            if key == "event_overrides":
+                if val is None:
+                    merged.pop(key, None)
+                    continue
+                ev = dict(merged.get(key) or {})
+                for ek, evv in val.items():
+                    if evv is None:
+                        ev.pop(ek, None)
+                    else:
+                        if not (0.0 <= float(evv) <= n - 1):
+                            raise api_error(422, "invalid_input", f"The {ek.replace('_frame', '').upper()} frame must be between 0 and {n - 1}.",
+                                            "Pick a frame inside the clip.")
+                        ev[ek] = float(evv)
+                if ev:
+                    merged[key] = ev
+                else:
+                    merged.pop(key, None)
+            elif val is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = val
+        if merged.get("pan_anchor_frame") is not None and not (0 <= int(merged["pan_anchor_frame"]) < n):
+            raise api_error(422, "invalid_input", f"The pan anchor frame must be between 0 and {n - 1}.", None)
+        if merged.get("workload") is not None:
+            try:
+                WorkloadContext.model_validate(merged["workload"])
+            except ValidationError as exc:
+                detail = validation_detail(list(exc.errors()))
+                raise ApiError(422, "invalid_input", "The workload details were not accepted.", detail["hint"],
+                               {"fields": detail["fields"]}) from exc
+        if merged.get("mcc_landmarks_px"):
+            pitch_len = float(
+                merged.get("pitch_length_m") or (rec.get("inputs") or {}).get("pitch_length_m") or DEFAULT_PITCH_LENGTH_M
+            )
+            _calibrate_landmarks(merged["mcc_landmarks_px"], audit.width, audit.height, pitch_len)
+        return _recompute_and_save(delivery_id, merged)
+
+    @app.post("/api/deliveries/{delivery_id}/confirm-fps")
+    def api_confirm_fps(delivery_id: str, req: ConfirmFpsRequest) -> Dict[str, Any]:
+        """Recompute at the rate the clip was filmed at (frame-rate status "confirmed"); every frame time, duration
+        and speed is rescaled. Stored as the `capture_fps_override`; the response matches `/recompute`."""
+        rec = _get_live_delivery(delivery_id)
+        audit = VideoAudit.model_validate_json((Path(rec["data_dir"]) / "audit.json").read_text(encoding="utf-8"))
+        playback = min(float(audit.fps), float(audit.container_fps or audit.fps))
+        if req.capture_fps < 0.8 * playback:
+            raise api_error(
+                422,
+                "invalid_input",
+                f"{req.capture_fps:g} fps is slower than this video plays back ({playback:.0f} fps).",
+                "Pick the rate the camera recorded at, for example 120 or 240 for slow motion.",
+            )
+        merged: Dict[str, Any] = dict(rec.get("overrides") or {})
+        merged["capture_fps_override"] = float(req.capture_fps)
+        return _recompute_and_save(delivery_id, merged)
 
     @app.post("/api/deliveries/{delivery_id}/coach/ask")
     def api_coach_ask(delivery_id: str, req: CoachAskRequest) -> Dict[str, Any]:
-        """Grounded Coach Copilot guarded by deterministic post-generation numeric verifier."""
-        rec = db.get_delivery(delivery_id)
-        if not rec or not rec.get("fact_sheet_json"):
-            raise HTTPException(status_code=404, detail="Delivery FactSheet not found.")
+        """Grounded copilot with a numeric verifier. External LLMs only when the server opts in."""
+        rec = _get_live_delivery(delivery_id)
+        if not rec.get("fact_sheet_json"):
+            raise api_error(404, "not_found", "This ball has no analysis yet.", None)
         fs = BiomechanicalFactSheet.model_validate_json(rec["fact_sheet_json"])
-        ans = ask_grounded_coach(req.question, fs, use_external_llm=req.use_external_llm)
+        ans = ask_grounded_coach(req.question, fs, use_external_llm=bool(req.use_external_llm and allow_external_llm))
         return {
             "answer_markdown": ans.answer_markdown,
             "cited_metric_keys": ans.cited_metric_keys,
@@ -1471,19 +2213,19 @@ def create_app(
 
     @app.post("/api/deliveries/{delivery_id}/export-reel")
     def api_export_reel(delivery_id: str) -> Dict[str, Any]:
-        """Render 1080x1920 (9:16) Truthful Breakdown Reel MP4 (browser-safe H.264) on demand."""
-        rec = db.get_delivery(delivery_id)
-        if not rec or not rec.get("fact_sheet_json"):
-            raise HTTPException(status_code=404, detail="Delivery not found.")
+        """Render the 1080x1920 breakdown reel MP4 on demand."""
+        rec = _get_live_delivery(delivery_id)
         ddir = Path(rec["data_dir"])
+        if not rec.get("fact_sheet_json") or not (ddir / "raw_nlf.npz").exists() or not (ddir / "telemetry.json").exists():
+            raise api_error(404, "not_found", "This ball has no analysis to render.", None)
         fs = BiomechanicalFactSheet.model_validate_json(rec["fact_sheet_json"])
+        ensure_free_space(ddir, 50 * 1024 * 1024, min_free_mb)
         z = np.load(ddir / "raw_nlf.npz", allow_pickle=False)
         j2d = z["joints2d_px"].astype(np.float64)
         tel = json.loads((ddir / "telemetry.json").read_text(encoding="utf-8"))
         jw = np.asarray(tel["joints3d_world_m"], dtype=np.float64)
-        vid = rec["proxy_path"] or rec["video_path"]
         out_reel = render_truthful_breakdown_reel_9x16(
-            video_path=vid,
+            video_path=rec["proxy_path"] or rec["video_path"],
             start_frame=0,
             joints2d_px=j2d,
             joints_world_m=jw,
@@ -1491,55 +2233,82 @@ def create_app(
             out_path=ddir / "truthful_breakdown_9x16.mp4",
             source_frame_indices=list(range(len(j2d))),
         )
-        return {
-            "reel_url": f"/api/deliveries/{delivery_id}/reel",
-            "size_bytes": out_reel.stat().st_size,
-        }
+        return {"reel_url": f"/api/deliveries/{delivery_id}/reel", "size_bytes": out_reel.stat().st_size}
 
     @app.get("/api/deliveries/{delivery_id}/reel")
     def api_download_reel(delivery_id: str) -> FileResponse:
-        rec = db.get_delivery(delivery_id)
-        if not rec:
-            raise HTTPException(status_code=404, detail="Delivery not found.")
+        rec = _get_live_delivery(delivery_id)
         p = Path(rec["data_dir"]) / "truthful_breakdown_9x16.mp4"
         if not p.exists():
-            raise HTTPException(status_code=404, detail="Reel not exported yet; POST /export-reel first.")
-        return FileResponse(str(p), media_type="video/mp4", filename=f"{delivery_id}_truthful_reel_9x16.mp4")
+            raise api_error(404, "not_found", "The reel has not been made yet.", "Make the reel first.")
+        return FileResponse(str(p), media_type="video/mp4", filename=f"{delivery_id}_reel_9x16.mp4")
 
-    @app.get("/api/sessions/{session_id}/compare")
-    def api_compare_session(session_id: str) -> Dict[str, Any]:
-        if not db.get_session(session_id):
-            raise HTTPException(status_code=404, detail="Session not found.")
-        deliveries = db.list_session_deliveries(session_id)
-        return compute_session_comparison(deliveries)
+    # ---- routes: two-phone fusion (F-03) ------------------------------------------------------------------------
+    def _fusion_refusals(session_id: str, req: DualFuseRequest) -> Tuple[List[Dict[str, str]], Optional[Dict[str, Any]]]:
+        reasons: List[Dict[str, str]] = []
 
-    @app.post("/api/sessions/{session_id}/fuse-dual")
-    def api_fuse_dual(session_id: str, req: DualFuseRequest) -> Dict[str, Any]:
-        """M2C: Unsynchronized Dual-Phone +Y_world Sub-Frame Sync & Anisotropic Ray-Precision 3D Fusion."""
-        if not db.get_session(session_id):
-            raise HTTPException(status_code=404, detail="Session not found.")
-        rec_a = db.get_delivery(req.delivery_id_a)
-        rec_b = db.get_delivery(req.delivery_id_b)
-        if not rec_a or not rec_b:
-            raise HTTPException(status_code=404, detail="Both source deliveries must exist.")
+        def refuse(code: str, message: str) -> None:
+            reasons.append({"code": code, "message": message})
 
+        if req.delivery_id_a == req.delivery_id_b:
+            refuse("same_delivery", "Both picks are the same ball. Pick the side-on clip and the behind clip of one ball.")
+            return reasons, None
+        rec_a = db.get_delivery_with_bowler(req.delivery_id_a)
+        rec_b = db.get_delivery_with_bowler(req.delivery_id_b)
+        if not rec_a or rec_a.get("deleted_at") or not rec_b or rec_b.get("deleted_at"):
+            raise api_error(404, "not_found", "Both balls must exist.", None)
+        if not rec_a.get("fact_sheet_json") or not rec_b.get("fact_sheet_json"):
+            raise api_error(409, "fusion_refused", "Both balls need a finished analysis first.", None)
+        ses = _get_session_or_404(session_id)
+        if rec_a["session_id"] != session_id or rec_b["session_id"] != session_id:
+            refuse("different_session", "Both clips must belong to this session.")
+        if rec_a.get("bowler_id") != rec_b.get("bowler_id") or rec_a.get("bowler_id") != ses.get("bowler_id"):
+            refuse("different_bowler", "The two clips are from different bowlers.")
+        if "dual_3d_ray_fusion" in (rec_a["pipeline_mode"], rec_b["pipeline_mode"]):
+            refuse("already_fused", "One pick is already a two-phone ball; fusing it again would count the same evidence twice.")
+        vid_a, vid_b = rec_a.get("video_path") or "", rec_b.get("video_path") or ""
+        same_file = bool(vid_a) and vid_a == vid_b
+        if not same_file:
+            npz_a, npz_b = Path(rec_a["data_dir"]) / "raw_nlf.npz", Path(rec_b["data_dir"]) / "raw_nlf.npz"
+            if npz_a.exists() and npz_b.exists() and npz_a.stat().st_size == npz_b.stat().st_size:
+                same_file = hashlib.sha256(npz_a.read_bytes()).digest() == hashlib.sha256(npz_b.read_bytes()).digest()
+        if same_file:
+            refuse("same_clip", "Both picks come from the same video, so there is no second viewpoint.")
         fs_a = BiomechanicalFactSheet.model_validate_json(rec_a["fact_sheet_json"])
         fs_b = BiomechanicalFactSheet.model_validate_json(rec_b["fact_sheet_json"])
         if fs_a.bowling_arm != fs_b.bowling_arm:
-            raise HTTPException(status_code=400, detail="Cannot fuse deliveries with mismatched bowling arms.")
+            refuse("different_arm", "The two clips disagree on the bowling arm.")
+        d_az = abs((fs_a.calibration.azimuth_deg - fs_b.calibration.azimuth_deg + 180.0) % 360.0 - 180.0)
+        baseline_sin = abs(math.sin(math.radians(d_az)))
+        if baseline_sin < 0.45:
+            refuse(
+                "cameras_too_similar",
+                f"The two cameras look along nearly the same line ({d_az:.0f} degrees apart). Film one from the side and one from behind.",
+            )
+        ctx_data: Optional[Dict[str, Any]] = None
+        if not reasons:
+            za = np.load(Path(rec_a["data_dir"]) / "raw_nlf.npz", allow_pickle=False)
+            zb = np.load(Path(rec_b["data_dir"]) / "raw_nlf.npz", allow_pickle=False)
+            jwa = transform_cam_to_pitch_world(za["joints3d_cam_m"].astype(np.float64), fs_a.calibration)
+            jwb = transform_cam_to_pitch_world(zb["joints3d_cam_m"].astype(np.float64), fs_b.calibration)
+            sync = synchronize_dual_view_trajectories(
+                jwa, float(fs_a.audit.fps), jwb, float(fs_b.audit.fps), bowling_arm=fs_a.bowling_arm,
+                unc_a=za["joint_uncertainties_m"].astype(np.float64), unc_b=zb["joint_uncertainties_m"].astype(np.float64),
+            )
+            ok_sync, sync_reason = assess_sync_quality(sync)
+            if not ok_sync:
+                refuse("sync_failed", sync_reason)
+            ctx_data = {"rec_a": rec_a, "rec_b": rec_b, "fs_a": fs_a, "fs_b": fs_b, "za": za, "zb": zb, "jwa": jwa, "jwb": jwb}
+        return reasons, ctx_data
 
-        ddir_a = Path(rec_a["data_dir"])
-        ddir_b = Path(rec_b["data_dir"])
-        za = np.load(ddir_a / "raw_nlf.npz", allow_pickle=False)
-        zb = np.load(ddir_b / "raw_nlf.npz", allow_pickle=False)
-        jwa = transform_cam_to_pitch_world(za["joints3d_cam_m"].astype(np.float64), fs_a.calibration)
-        jwb = transform_cam_to_pitch_world(zb["joints3d_cam_m"].astype(np.float64), fs_b.calibration)
-        unc_scale_a = _unc_scale_for_delivery(ddir_a, rec_a)
-        unc_scale_b = _unc_scale_for_delivery(ddir_b, rec_b)
-
+    def _run_fusion(ctx: JobContext, session_id: str, req: DualFuseRequest, data: Dict[str, Any]) -> Dict[str, Any]:
+        rec_a, rec_b, fs_a, fs_b = data["rec_a"], data["rec_b"], data["fs_a"], data["fs_b"]
+        za, zb, jwa, jwb = data["za"], data["zb"], data["jwa"], data["jwb"]
+        label = sanitize_label(req.label) or "Two-phone 3D ball"
+        ctx.update(stage="fusing", progress=0.2, message="Synchronising the two phones and fusing in 3D.")
         try:
             fused = fuse_dual_view_3d_trajectories(
-                bowler_id=req.label,
+                bowler_id=label,
                 bowling_arm=fs_a.bowling_arm,
                 joints_world_a=jwa,
                 cal_a=fs_a.calibration,
@@ -1551,29 +2320,28 @@ def create_app(
                 unc_b=zb["joint_uncertainties_m"].astype(np.float64),
                 in_frame_a=za["joint_in_frame"].astype(bool),
                 in_frame_b=zb["joint_in_frame"].astype(bool),
-                unc_scale_a=unc_scale_a,
-                unc_scale_b=unc_scale_b,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc))
+            raise api_error(409, "fusion_refused", str(exc), "Pick a side-on clip and a behind clip of the same ball.",
+                            {"reasons": [{"code": "fusion_refused", "message": str(exc)}]}) from exc
 
-        # Evaluate optical ball speed on whichever real source view is best side-on (Bug #7 / P1-2)
         fused_fs = fused.fact_sheet
         cached_ball_metric: Optional[Dict[str, Any]] = None
+        ctx.update(stage="measuring", progress=0.5, message="Measuring the fused ball.")
         real_candidates = [
-            (abs(math.sin(math.radians(fs_a.calibration.azimuth_deg))), rec_a, fs_a, za, jwa, unc_scale_a),
-            (abs(math.sin(math.radians(fs_b.calibration.azimuth_deg))), rec_b, fs_b, zb, jwb, unc_scale_b),
+            (abs(math.sin(math.radians(fs_a.calibration.azimuth_deg))), rec_a, fs_a, za, jwa),
+            (abs(math.sin(math.radians(fs_b.calibration.azimuth_deg))), rec_b, fs_b, zb, jwb),
         ]
         real_candidates.sort(key=lambda item: item[0], reverse=True)
-        for _, rec_s, fs_s, zs, jws, us in real_candidates:
-            if _is_synthetic_or_fixture_delivery(rec_s, fs_s):
+        for _, rec_s, fs_s, zs, jws in real_candidates:
+            if rec_s.get("is_sample") or str(rec_s["pipeline_mode"]) in ("single_view_studio", "real_clip_fixture"):
                 continue
             vp = Path(rec_s["video_path"]) if rec_s.get("video_path") else None
             if vp is None or not vp.exists():
                 continue
             wri_i = JOINT_IDX["rwri" if fs_s.bowling_arm == BowlingArm.RIGHT else "lwri"]
             u_arr = zs["joint_uncertainties_m"].astype(np.float64)
-            wri_u = float(u_arr[min(fs_s.events.br.frame_idx, len(u_arr) - 1), wri_i]) * us
+            wri_u = float(u_arr[min(fs_s.events.br.frame_idx, len(u_arr) - 1), wri_i])
             ball_res = estimate_ball_release_speed_video(
                 video_path=vp,
                 joints2d_px=zs["joints2d_px"].astype(np.float64),
@@ -1594,215 +2362,233 @@ def create_app(
         did_f = f"del_fused_{uuid.uuid4().hex[:8]}"
         ddir = sessions_root / session_id / did_f
         ddir.mkdir(parents=True, exist_ok=True)
-        # Reproject fused 3D skeleton into Camera A pixels for synchronized canvas playback
-        Ka = np.asarray(fs_a.calibration.camera_matrix_K, dtype=np.float64).reshape(3, 3)
-        Ra = np.asarray(fs_a.calibration.rotation_matrix_R, dtype=np.float64).reshape(3, 3)
-        ta = np.asarray(fs_a.calibration.translation_t, dtype=np.float64).reshape(3)
-        j_cam_f = np.einsum("ij,tkj->tki", Ra, fused.joints_world_fused) + ta[None, None, :]
-        z_safe = np.maximum(j_cam_f[:, :, 2:3], 0.2)
-        j2d_f = np.einsum("ij,tkj->tki", Ka, j_cam_f)[:, :, :2] / z_safe
-
-        np.savez_compressed(
-            ddir / "raw_nlf.npz",
-            joints3d_cam_m=j_cam_f.astype(np.float32),
-            joints2d_px=j2d_f.astype(np.float32),
-            joint_uncertainties_m=fused.joint_uncertainties_fused.astype(np.float32),
-            joint_in_frame=fused.joint_in_frame_fused.astype(np.bool_),
-            valid_mask=np.ones(len(j_cam_f), dtype=np.bool_),
-            cov_world_fused=fused.cov_world_fused.astype(np.float32),
-            dual_baseline_sin=np.array(float(fused.baseline_sin), dtype=np.float64),
-        )
-        (ddir / "audit.json").write_text(fused_fs.audit.model_dump_json(indent=2), encoding="utf-8")
-        (ddir / "base_calibration.json").write_text(fused_fs.calibration.model_dump_json(indent=2), encoding="utf-8")
-        (ddir / "meta.json").write_text(
-            json.dumps(
-                {
-                    "bowling_arm": fs_a.bowling_arm.value,
-                    "pipeline_mode": "dual_3d_ray_fusion",
-                    "dual_baseline_sin": float(fused.baseline_sin),
-                    "nlf_fx_used": float(Ka[0, 0]),
-                    "unc_scale_factor": 1.0,
-                    "is_noiseless_synthetic": bool(_is_synthetic_or_fixture_delivery(rec_a, fs_a)),
-                    "source_delivery_ids": [req.delivery_id_a, req.delivery_id_b],
-                    "cached_ball_speed_metric": cached_ball_metric,
-                }
-            ),
-            encoding="utf-8",
-        )
-        (ddir / "fact_sheet.json").write_text(fused_fs.model_dump_json(indent=2), encoding="utf-8")
-        rep = ask_grounded_coach("Give a complete verified summary of this dual-view fused delivery.", fused_fs)
-        (ddir / "coaching_report.md").write_text(rep.answer_markdown, encoding="utf-8")
-        v5_b = getattr(fused, "v5_bundle", None)
-        tel = build_telemetry_v2(
-            joints_world_m=fused.joints_world_fused,
-            joints2d_px=j2d_f,
-            joint_uncertainties_m=fused.joint_uncertainties_fused,
-            joint_in_frame=fused.joint_in_frame_fused,
-            kin_series=fused.kinematics.series,
-            audit=fused_fs.audit,
-            cal=fused_fs.calibration,
-            events=fused.events,
-            proxy_fps=30.0,
-            bowling_arm=fs_a.bowling_arm,
-            sequence_series=getattr(v5_b, "sequence_series", None),
-            wrist_rel_speed_mps=getattr(v5_b, "wrist_rel_speed_mps", None),
-        )
-        (ddir / "telemetry.json").write_text(json.dumps(tel), encoding="utf-8")
-
-        # Preserve Camera A's real video proxy aligned to exact fused overlap timeline `t_grid_a` (Bug #7)
-        proxy_mp4: Optional[Path] = None
-        if not _is_synthetic_or_fixture_delivery(rec_a, fs_a):
-            real_src_a = Path(rec_a["video_path"]) if rec_a.get("video_path") else None
-            if real_src_a and real_src_a.exists():
-                src_a_idx = fs_a.audit.source_frame_indices or list(range(len(jwa)))
-                fused_fps = max(float(fused_fs.audit.fps), 1.0)
-                t_grid_a = fused.sync.overlap_start_a_s + np.arange(len(j_cam_f), dtype=np.float64) / fused_fps
-                raw_a_pos = np.clip(np.round(t_grid_a * max(float(fs_a.audit.fps), 1.0)).astype(int), 0, len(src_a_idx) - 1)
-                fused_idx = [int(src_a_idx[int(pos)]) for pos in raw_a_pos]
-                if len(fused_idx) == len(j_cam_f):
-                    try:
-                        proxy_mp4 = build_all_intra_scrub_proxy(
-                            real_src_a, ddir / "scrub_proxy.mp4", source_frame_indices=fused_idx, proxy_fps=30.0
-                        )
-                    except Exception:
-                        proxy_mp4 = None
-        if proxy_mp4 is None:
-            proxy_mp4 = render_synthetic_proxy_video(
-                j2d_f,
-                fused_fs.audit.width,
-                fused_fs.audit.height,
-                ddir / "scrub_proxy.mp4",
-                proxy_fps=30.0,
-                title=req.label,
-                mcc_wireframe_2d=project_mcc_wireframe_2d(fused_fs.calibration) if fused_fs.calibration.is_intrinsics_calibrated else None,
+        try:
+            Ka = np.asarray(fs_a.calibration.camera_matrix_K, dtype=np.float64).reshape(3, 3)
+            Ra = np.asarray(fs_a.calibration.rotation_matrix_R, dtype=np.float64).reshape(3, 3)
+            ta = np.asarray(fs_a.calibration.translation_t, dtype=np.float64).reshape(3)
+            j_cam_f = np.einsum("ij,tkj->tki", Ra, fused.joints_world_fused) + ta[None, None, :]
+            z_safe = np.maximum(j_cam_f[:, :, 2:3], 0.2)
+            j2d_f = np.einsum("ij,tkj->tki", Ka, j_cam_f)[:, :, :2] / z_safe
+            np.savez_compressed(
+                ddir / "raw_nlf.npz",
+                joints3d_cam_m=j_cam_f.astype(np.float32),
+                joints2d_px=j2d_f.astype(np.float32),
+                joint_uncertainties_m=fused.joint_uncertainties_fused.astype(np.float32),
+                joint_in_frame=fused.joint_in_frame_fused.astype(np.bool_),
+                valid_mask=np.ones(len(j_cam_f), dtype=np.bool_),
+                cov_world_fused=fused.cov_world_fused.astype(np.float32),
+                dual_baseline_sin=np.array(float(fused.baseline_sin), dtype=np.float64),
             )
+            synthetic_source = bool(rec_a.get("is_sample")) and str(rec_a["pipeline_mode"]) == "single_view_studio"
+            (ddir / "audit.json").write_text(fused_fs.audit.model_dump_json(indent=2), encoding="utf-8")
+            (ddir / "base_calibration.json").write_text(fused_fs.calibration.model_dump_json(indent=2), encoding="utf-8")
+            (ddir / "meta.json").write_text(
+                json.dumps(
+                    {
+                        "bowling_arm": fs_a.bowling_arm.value,
+                        "pipeline_mode": "dual_3d_ray_fusion",
+                        "dual_baseline_sin": float(fused.baseline_sin),
+                        "nlf_fx_used": float(Ka[0, 0]),
+                        "is_noiseless_synthetic": synthetic_source,
+                        "source_delivery_ids": [req.delivery_id_a, req.delivery_id_b],
+                        "cached_ball_speed_metric": cached_ball_metric,
+                        "proxy_fps": PROXY_FPS,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (ddir / "fact_sheet.json").write_text(fused_fs.model_dump_json(indent=2), encoding="utf-8")
+            rep = ask_grounded_coach("Give a complete verified summary of this dual-view fused delivery.", fused_fs)
+            (ddir / "coaching_report.md").write_text(rep.answer_markdown, encoding="utf-8")
+            v5_b = getattr(fused, "v5_bundle", None)
+            tel = build_telemetry_v2(
+                joints_world_m=fused.joints_world_fused,
+                joints2d_px=j2d_f,
+                joint_uncertainties_m=fused.joint_uncertainties_fused,
+                joint_in_frame=fused.joint_in_frame_fused,
+                kin_series=fused.kinematics.series,
+                audit=fused_fs.audit,
+                cal=fused_fs.calibration,
+                events=fused.events,
+                proxy_fps=PROXY_FPS,
+                bowling_arm=fs_a.bowling_arm,
+                sequence_series=getattr(v5_b, "sequence_series", None),
+                wrist_rel_speed_mps=getattr(v5_b, "wrist_rel_speed_mps", None),
+            )
+            (ddir / "telemetry.json").write_text(json.dumps(tel), encoding="utf-8")
 
-        saved_fused = db.upsert_delivery(
-            delivery_id=did_f,
-            session_id=session_id,
-            label=req.label,
-            data_dir=ddir,
-            video_path=str(proxy_mp4),
-            proxy_path=str(proxy_mp4),
-            pipeline_mode="dual_3d_ray_fusion",
-            start_frame=0,
-            end_frame=len(j_cam_f),
-            status="ready",
-            fact_sheet_json=fused_fs.model_dump_json(),
-        )
-        _, fused_story, _ = _resolve_delivery_story_and_card(saved_fused)
+            ctx.update(stage="building_proxy", progress=0.75, message="Preparing playback.")
+            proxy_mp4: Optional[Path] = None
+            if not (rec_a.get("is_sample") or str(rec_a["pipeline_mode"]) in ("single_view_studio", "real_clip_fixture")):
+                real_src_a = Path(rec_a["video_path"]) if rec_a.get("video_path") else None
+                if real_src_a and real_src_a.exists():
+                    src_a_idx = fs_a.audit.source_frame_indices or list(range(len(jwa)))
+                    fused_fps = max(float(fused_fs.audit.fps), 1.0)
+                    t_grid_a = fused.sync.overlap_start_a_s + np.arange(len(j_cam_f), dtype=np.float64) / fused_fps
+                    raw_a_pos = np.clip(np.round(t_grid_a * max(float(fs_a.audit.fps), 1.0)).astype(int), 0, len(src_a_idx) - 1)
+                    fused_idx = [int(src_a_idx[int(pos)]) for pos in raw_a_pos]
+                    if len(fused_idx) == len(j_cam_f):
+                        proxy_mp4 = build_all_intra_scrub_proxy(real_src_a, ddir / "scrub_proxy.mp4",
+                                                                source_frame_indices=fused_idx, proxy_fps=PROXY_FPS)
+            if proxy_mp4 is None:
+                proxy_mp4 = render_synthetic_proxy_video(
+                    j2d_f,
+                    fused_fs.audit.width,
+                    fused_fs.audit.height,
+                    ddir / "scrub_proxy.mp4",
+                    proxy_fps=PROXY_FPS,
+                    mcc_wireframe_2d=project_mcc_wireframe_2d(fused_fs.calibration) if fused_fs.calibration.is_intrinsics_calibrated else None,
+                )
+            ctx.check_cancelled()
+            db.upsert_delivery(
+                delivery_id=did_f,
+                session_id=session_id,
+                label=label,
+                data_dir=ddir,
+                video_path=proxy_mp4,
+                proxy_path=proxy_mp4,
+                pipeline_mode="dual_3d_ray_fusion",
+                start_frame=0,
+                end_frame=len(j_cam_f),
+                status="ready",
+                fact_sheet_json=fused_fs.model_dump_json(),
+                inputs={"source": "fused", "source_delivery_ids": [req.delivery_id_a, req.delivery_id_b],
+                        "proxy_fps": PROXY_FPS, "bowling_arm": fs_a.bowling_arm.value},
+                is_sample=False,
+            )
+        except BaseException:
+            _remove_delivery_dir(ddir, did_f)
+            raise
+        ctx.add_delivery(did_f)
         return {
             "delivery_id": did_f,
-            "sync": fused.sync.__dict__,
+            "sync": {k: (v if not isinstance(v, np.generic) else v.item()) for k, v in fused.sync.__dict__.items()},
             "alignment_method": fused.alignment_method,
             "baseline_angle_deg": fused.baseline_angle_deg,
             "baseline_sin": fused.baseline_sin,
-            "fact_sheet": fused_fs.model_dump(),
-            "story": fused_story.model_dump(),
+            "_message": "Two-phone ball ready.",
         }
 
+    @app.post("/api/sessions/{session_id}/fuse-dual", status_code=202)
+    def api_fuse_dual(session_id: str, req: DualFuseRequest) -> JSONResponse:
+        """Two-phone fusion. Guards refuse with 409 and reasons; otherwise a job runs the fusion."""
+        _get_session_or_404(session_id)
+        reasons, data = _fusion_refusals(session_id, req)
+        if reasons or data is None:
+            raise api_error(
+                409,
+                "fusion_refused",
+                " ".join(r["message"] for r in reasons),
+                "Pick the side-on clip and the behind clip of the same ball, from the same bowler and session.",
+                {"reasons": reasons},
+            )
+        job_id = jobs.submit("fuse_dual", lambda ctx: _run_fusion(ctx, session_id, req, data), session_id=session_id,
+                             message="Waiting to fuse the two clips.")
+        return _accepted(job_id, session_id=session_id)
+
+    # ---- routes: images, exports, analytics ---------------------------------------------------------------------
     @app.get("/api/archetypes")
-    def api_get_archetypes(arm: str = "right") -> Dict[str, Any]:
-        """Studio v5 (Module 8): 4 literature-grounded 3D fast-bowling reference archetypes."""
-        use_arm = BowlingArm.LEFT if str(arm).strip().lower() == "left" else BowlingArm.RIGHT
-        return {"archetypes": get_reference_archetypes(use_arm)}
+    def api_get_archetypes(arm: Arm = "right") -> Dict[str, Any]:
+        """Illustrative reference models for each arm."""
+        return {"archetypes": get_reference_archetypes(BowlingArm(arm))}
 
     @app.get("/api/deliveries/{delivery_id}/stroboscopic.jpg")
     @app.get("/api/deliveries/{delivery_id}/strobe.jpg")
     def api_get_stroboscopic_jpg(
         delivery_id: str,
+        request: Request,
         w: int = 1280,
         skeleton: bool = False,
         trails: bool = True,
     ) -> Response:
-        """Studio v5 (Module 7): View-adaptive stroboscopic multi-exposure JPEG."""
-        rec = db.get_delivery(delivery_id)
-        if not rec or not rec.get("fact_sheet_json"):
-            raise HTTPException(status_code=404, detail="Delivery not found.")
+        """Multi-exposure image; cached by a content hash of the analysis so event edits never serve a stale image (F-18)."""
+        rec = _get_live_delivery(delivery_id)
+        if not rec.get("fact_sheet_json"):
+            raise api_error(404, "not_found", "This ball has no analysis yet.", None)
         ddir = Path(rec["data_dir"])
-        fs = BiomechanicalFactSheet.model_validate_json(rec["fact_sheet_json"])
         tel_p = ddir / "telemetry.json"
         if not tel_p.exists():
-            raise HTTPException(status_code=404, detail="Telemetry not found.")
-        tel = json.loads(tel_p.read_text(encoding="utf-8"))
-        j2d = np.asarray(tel["joints2d_px"], dtype=np.float64)
-        com_2d = np.asarray(tel["com_2d_px"], dtype=np.float64) if tel.get("com_2d_px") else None
-        pan_poses = tel.get("camera_poses_per_frame")
-        meta_p = ddir / "meta.json"
-        meta = json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.exists() else {}
-        is_syn_only = _is_synthetic_or_fixture_delivery(rec, fs) and (not bool(meta.get("has_real_video", False)))
-        vid = rec["proxy_path"] or rec["video_path"]
+            raise api_error(404, "not_found", "This ball has no telemetry yet.", None)
         safe_w = int(max(480, min(w, 1920)))
-        cache_p = ddir / "frames" / f"strobo_w{safe_w}_sk{int(skeleton)}_tr{int(trails)}.jpg"
-        try:
-            jpg_bytes, mode_used = render_stroboscopic_jpeg(
-                proxy_or_video_path=vid,
-                joints2d_px=j2d,
-                com_2d_px=com_2d,
-                fact_sheet=fs,
-                is_synthetic_proxy=is_syn_only,
-                pan_poses_per_frame=pan_poses,
-                max_width=safe_w,
-                draw_skeleton=skeleton,
-                draw_trails=trails,
-                cache_path=cache_p,
-            )
-        except Exception as exc:
-            raise HTTPException(status_code=422, detail=f"Could not render stroboscopic image: {exc}")
-        return Response(
-            content=jpg_bytes,
-            media_type="image/jpeg",
-            headers={
-                "Cache-Control": "public, max-age=3600",
-                "X-Stroboscopic-Mode": mode_used,
-            },
-        )
+        vid = rec["proxy_path"] or rec["video_path"]
+        content_key = hashlib.sha1(
+            "|".join([rec["fact_sheet_json"], file_signature(tel_p), file_signature(vid) if Path(vid).exists() else ""]).encode("utf-8")
+        ).hexdigest()[:12]
+        etag = f"{content_key}-{safe_w}-{int(skeleton)}-{int(trails)}"
+
+        def make() -> Tuple[bytes, Dict[str, str]]:
+            fs = BiomechanicalFactSheet.model_validate_json(rec["fact_sheet_json"])
+            tel = json.loads(tel_p.read_text(encoding="utf-8"))
+            meta = _read_meta(ddir)
+            is_syn_only = bool(rec.get("is_sample")) and not bool(meta.get("has_real_video", False))
+            frames_dir = ddir / "frames"
+            frames_dir.mkdir(parents=True, exist_ok=True)
+            for stale in frames_dir.glob("strobo_*.jpg"):
+                if not stale.name.startswith(f"strobo_{content_key}_"):
+                    stale.unlink(missing_ok=True)
+            cache_p = frames_dir / f"strobo_{content_key}_w{safe_w}_sk{int(skeleton)}_tr{int(trails)}.jpg"
+            try:
+                jpg_bytes, mode_used = render_stroboscopic_jpeg(
+                    proxy_or_video_path=vid,
+                    joints2d_px=np.asarray(tel["joints2d_px"], dtype=np.float64),
+                    com_2d_px=np.asarray(tel["com_2d_px"], dtype=np.float64) if tel.get("com_2d_px") else None,
+                    fact_sheet=fs,
+                    is_synthetic_proxy=is_syn_only,
+                    pan_poses_per_frame=tel.get("camera_poses_per_frame"),
+                    max_width=safe_w,
+                    draw_skeleton=skeleton,
+                    draw_trails=trails,
+                    cache_path=cache_p,
+                )
+            except Exception as exc:
+                logger.exception("Stroboscopic render failed for %s", delivery_id)
+                raise api_error(422, "render_failed", "Could not draw the multi-exposure image for this ball.", None) from exc
+            return jpg_bytes, {"X-Stroboscopic-Mode": mode_used}
+
+        return _etag_response(request, etag, make, "image/jpeg")
 
     @app.get("/api/deliveries/{delivery_id}/export")
-    def api_export_delivery_research_data(delivery_id: str, format: str = "csv") -> Response:
-        """Studio v5: Research data export (`csv` or `json`) with explicit NLF CC-BY-NC-4.0 & ICC refusal headers."""
-        rec = db.get_delivery_with_bowler(delivery_id)
-        if not rec or not rec.get("fact_sheet_json"):
-            raise HTTPException(status_code=404, detail="Delivery not found.")
+    def api_export_delivery_research_data(delivery_id: str, format: Literal["csv", "json", "CSV", "JSON"] = "csv") -> Response:
+        """Research export (CSV or JSON) with the NLF licence and ICC refusal notices."""
+        rec = _get_live_delivery(delivery_id)
+        if not rec.get("fact_sheet_json"):
+            raise api_error(404, "not_found", "This ball has no analysis yet.", None)
         ddir = Path(rec["data_dir"])
         fs, story, card = _resolve_delivery_story_and_card(rec)
         tel_p = ddir / "telemetry.json"
         tel = json.loads(tel_p.read_text(encoding="utf-8")) if tel_p.exists() else {}
-        fmt = str(format or "csv").strip().lower()
+        fmt = format.lower()
         license_notice = (
             "NON-COMMERCIAL RESEARCH NOTICE: 3D pose trajectories extracted with NLF (isarandi/nlf, NeurIPS 2024) "
-            "inherit CC-BY-NC-4.0 pretrained weight licensing. ICC 15-degree elbow legality is PERMANENTLY REFUSED "
-            "on video (accredited >=250 Hz 3D optical lab required). Single-delivery mechanical data is NOT a medical diagnosis."
+            "inherit CC-BY-NC-4.0 pretrained weight licensing. The ICC 15-degree elbow verdict is PERMANENTLY REFUSED "
+            "on video (an accredited 3D optical lab at 250 Hz or more is required). This is mechanical data, not medical advice."
         )
         if fmt == "json":
             payload = {
-                "export_version": "5.0",
+                "export_version": "6.0",
                 "licensing_and_guardrail_notice": license_notice,
                 "delivery": card.model_dump(),
+                "inputs": rec.get("inputs") or {},
                 "fact_sheet": fs.model_copy(update={"coaching_story": story}).model_dump(),
                 "telemetry": tel,
             }
             return Response(
                 content=json.dumps(payload, indent=2),
                 media_type="application/json",
-                headers={"Content-Disposition": f'attachment; filename="{delivery_id}_biomechanics_v5.json"'},
+                headers={"Content-Disposition": f'attachment; filename="{delivery_id}_biomechanics.json"'},
             )
-        if fmt != "csv":
-            raise HTTPException(status_code=400, detail="Unsupported export format; use 'csv' or 'json'.")
-
-        import csv
-        import io
 
         buf = io.StringIO()
-        buf.write(f"# SportsPostureAnalysis Studio v5 — Biomechanical Trajectory & Metric Export\n")
+        buf.write("# SportsPostureAnalysis Studio: trajectory and metric export\n")
         buf.write(f"# {license_notice}\n")
-        buf.write(f"# delivery_id={delivery_id}, label={rec.get('label')}, arm={fs.bowling_arm.value}, fps={fs.audit.fps}\n")
+        buf.write(
+            f"# delivery_id={delivery_id}, label={_csv_cell(str(rec.get('label', '')))}, arm={fs.bowling_arm.value}, fps={fs.audit.fps}\n"
+        )
         for mk, me in fs.all_metric_estimates().items():
             if me.suppressed or me.value is None:
-                buf.write(f"# metric.{mk}=SUPPRESSED ({me.observability.value}: {me.suppression_reason})\n")
+                buf.write(f"# metric.{mk}=SUPPRESSED ({me.observability.value}: {sanitize_label(me.suppression_reason or '', 400)})\n")
             else:
                 buf.write(f"# metric.{mk}={me.value} [{me.ci_low}, {me.ci_high}] {me.unit} ({me.observability.value})\n")
-
         jw = tel.get("joints3d_world_m") or []
         com_w = tel.get("com_world_m") or []
         t_ffc = tel.get("time_rel_ffc_ms") or []
@@ -1810,17 +2596,14 @@ def create_app(
         ss = tel.get("sequence_series") or {}
         ks_keys = sorted(ks.keys())
         ss_keys = sorted(ss.keys())
-
         cols = ["frame_idx", "time_rel_ffc_ms", "com_x_m", "com_y_m", "com_z_m"]
         for j_name in SMPL24_JOINTS:
             cols.extend([f"{j_name}_x_m", f"{j_name}_y_m", f"{j_name}_z_m"])
         cols.extend(ks_keys)
         cols.extend(ss_keys)
-
         writer = csv.writer(buf)
-        writer.writerow(cols)
-        n_rows = len(jw)
-        for i in range(n_rows):
+        writer.writerow([_csv_cell(c) for c in cols])
+        for i in range(len(jw)):
             c_xyz = com_w[i] if i < len(com_w) else ["", "", ""]
             row_vals: List[Any] = [i, t_ffc[i] if i < len(t_ffc) else "", c_xyz[0], c_xyz[1], c_xyz[2]]
             for j_idx in range(len(SMPL24_JOINTS)):
@@ -1830,94 +2613,114 @@ def create_app(
                 row_vals.append(ks[kk][i] if i < len(ks[kk]) else "")
             for sk in ss_keys:
                 row_vals.append(ss[sk][i] if i < len(ss[sk]) else "")
-            writer.writerow(row_vals)
-
+            writer.writerow([_csv_cell(v) for v in row_vals])
         return Response(
             content=buf.getvalue(),
             media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="{delivery_id}_trajectories_v5.csv"'},
+            headers={"Content-Disposition": f'attachment; filename="{delivery_id}_trajectories.csv"'},
         )
 
     @app.get("/api/bowlers/{bowler_id}/spell-analytics")
-    def api_bowler_spell_analytics(bowler_id: str, session_id: Optional[str] = None) -> Dict[str, Any]:
-        """Studio v5 (Module 10): Release-point bullseye, measurement-debiased repeatability CV%, & fatigue drift."""
-        if not db.get_bowler(bowler_id):
-            raise HTTPException(status_code=404, detail="Bowler not found.")
-        if session_id:
-            ses = db.get_session(session_id)
-            if not ses or ses.get("bowler_id") != bowler_id:
-                raise HTTPException(status_code=404, detail="Session not found for this bowler.")
-            rows = db.list_session_deliveries(session_id)
-        else:
-            rows = db.list_all_deliveries(bowler_id=bowler_id, limit=60, ascending=True)
-        return compute_spell_analytics(rows, bowler_id=bowler_id, session_id=session_id)
+    def api_bowler_spell_analytics(bowler_id: str, session_id: str) -> Dict[str, Any]:
+        """Release-point spread and drift within one session (session_id is required)."""
+        _get_bowler_or_404(bowler_id)
+        ses = db.get_session(session_id)
+        if not ses or ses.get("bowler_id") != bowler_id:
+            raise api_error(404, "not_found", "That session was not found for this bowler.", None)
+        return compute_spell_analytics(db.list_session_deliveries(session_id), bowler_id=bowler_id, session_id=session_id)
 
     @app.get("/api/sessions/{session_id}/spell")
     def api_session_spell_analytics(session_id: str) -> Dict[str, Any]:
-        ses = db.get_session(session_id)
-        if not ses:
-            raise HTTPException(status_code=404, detail="Session not found.")
-        rows = db.list_session_deliveries(session_id)
-        return compute_spell_analytics(rows, bowler_id=str(ses["bowler_id"]), session_id=session_id)
+        ses = _get_session_or_404(session_id)
+        return compute_spell_analytics(db.list_session_deliveries(session_id), bowler_id=str(ses["bowler_id"]), session_id=session_id)
+
+    @app.get("/api/compare")
+    def api_compare_two_deliveries(a: str, b: str) -> Dict[str, Any]:
+        rec_a = _get_live_delivery(a)
+        rec_b = _get_live_delivery(b)
+        if not rec_a.get("fact_sheet_json") or not rec_b.get("fact_sheet_json"):
+            raise api_error(404, "not_found", "Both balls need a finished analysis.", None)
+        fs_a, st_a, card_a = _resolve_delivery_story_and_card(rec_a)
+        fs_b, st_b, card_b = _resolve_delivery_story_and_card(rec_b)
+        return add_compare_changes(
+            build_compare_story(card_a, fs_a, st_a, card_b, fs_b, st_b).model_dump(), rec_a, fs_a, st_a, rec_b, fs_b, st_b
+        )
+
+    def _workload_today(ref_date: Optional[date]) -> Optional[date]:
+        """The client's local date (`?ref_date=YYYY-MM-DD`) so "today" matches the bowler's time zone (P1-7)."""
+        if ref_date is None:
+            return None
+        try:
+            return check_local_date(ref_date)
+        except ValueError as exc:
+            raise api_error(422, "invalid_ref_date", str(exc), "Send the device's local date as YYYY-MM-DD.") from exc
 
     @app.get("/api/bowlers/{bowler_id}/workload")
-    def api_get_workload(bowler_id: str) -> Dict[str, Any]:
-        b = db.get_bowler(bowler_id)
-        if not b:
-            raise HTTPException(status_code=404, detail="Bowler not found.")
+    def api_get_workload(bowler_id: str, ref_date: Optional[date] = None) -> Dict[str, Any]:
+        b = _get_bowler_or_404(bowler_id)
         logs = db.list_workload_logs(bowler_id)
-        analytics = compute_bowler_workload_analytics(b, logs)
-        return {
-            "bowler": b,
-            "logs": logs,
-            **analytics,
-        }
+        today = _workload_today(ref_date)
+        return {"bowler": b, "logs": logs, **compute_bowler_workload_analytics(_workload_profile(bowler_id, b), logs, ref_date=today)}
 
     @app.post("/api/bowlers/{bowler_id}/workload")
-    def api_add_workload(bowler_id: str, req: WorkloadLogRequest) -> Dict[str, Any]:
-        b = db.get_bowler(bowler_id)
-        if not b:
-            raise HTTPException(status_code=404, detail="Bowler not found.")
+    def api_add_workload(bowler_id: str, req: WorkloadLogRequest, ref_date: Optional[date] = None) -> Dict[str, Any]:
+        b = _get_bowler_or_404(bowler_id)
+        today = _workload_today(ref_date)
         entry = db.add_workload_log(
             bowler_id=bowler_id,
-            log_date=req.log_date,
+            log_date=req.log_date.isoformat(),
             deliveries_count=req.deliveries_count,
-            session_type=req.session_type,
+            session_type=req.session_type.strip().lower(),
             notes=req.notes,
-            rpe=req.rpe if req.rpe is not None else 6,
+            rpe=req.rpe,
             max_spell_balls=req.max_spell_balls,
             soreness_lumbar=req.soreness_lumbar,
             fatigue_level=req.fatigue_level,
-            pain_when_bowling=bool(req.pain_when_bowling or False),
+            pain_when_bowling=req.pain_when_bowling,
+            spells=req.spells,
+            intensity=req.intensity,
         )
-        analytics = compute_bowler_workload_analytics(b, db.list_workload_logs(bowler_id))
+        analytics = compute_bowler_workload_analytics(
+            _workload_profile(bowler_id, b), db.list_workload_logs(bowler_id), ref_date=today
+        )
         return {"entry": entry, "log": entry, "bowler": b, **analytics}
 
     @app.delete("/api/bowlers/{bowler_id}/workload/{log_id}")
     def api_delete_workload(bowler_id: str, log_id: str) -> Dict[str, Any]:
-        if not db.get_bowler(bowler_id):
-            raise HTTPException(status_code=404, detail="Bowler not found.")
-        deleted = db.delete_workload_log(bowler_id, log_id)
-        if not deleted:
-            raise HTTPException(status_code=404, detail="Workload log entry not found.")
+        _get_bowler_or_404(bowler_id)
+        if not db.delete_workload_log(bowler_id, log_id):
+            raise api_error(404, "not_found", "That workload entry was not found.", None)
         return {"deleted": True, "log_id": log_id}
 
-    # Serve compiled Vite frontend if `web/dist` exists (disable HTML caching so rebuilds load immediately)
-    web_dist = Path(__file__).resolve().parents[3] / "web" / "dist"
-    if web_dist.exists():
-        index_html = web_dist / "index.html"
-        if index_html.exists():
-            @app.get("/", include_in_schema=False)
-            @app.get("/index.html", include_in_schema=False)
-            def serve_spa_index() -> FileResponse:
-                return FileResponse(
-                    index_html,
-                    media_type="text/html; charset=utf-8",
-                    headers={
-                        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-                        "Pragma": "no-cache",
-                    },
-                )
-        app.mount("/", StaticFiles(directory=str(web_dist), html=True), name="studio_ui")
+    # Shared with routes_v6 (read at request time from app.state)
+    app.state.resolve_delivery = _resolve_delivery_story_and_card
+    app.state.delivery_detail = _delivery_detail
+    app.state.recompute_and_save = _recompute_and_save
+    app.include_router(build_v6_router(db, sessions_root))
+
+    # ---- web UI -------------------------------------------------------------------------------------------------
+    web_dist = web_dist_dir()
+    index_html = web_dist / "index.html"
+    if index_html.exists():
+        @app.get("/", include_in_schema=False)
+        @app.get("/index.html", include_in_schema=False)
+        def serve_spa_index() -> FileResponse:
+            return FileResponse(
+                index_html,
+                media_type="text/html; charset=utf-8",
+                headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"},
+            )
+
+        app.mount("/", _StudioStatic(directory=str(web_dist), html=True), name="studio_ui")
+    else:
+        @app.get("/", include_in_schema=False)
+        @app.get("/index.html", include_in_schema=False)
+        def serve_build_hint() -> HTMLResponse:
+            return HTMLResponse(_BUILD_HINT_HTML, headers={"Cache-Control": "no-store"})
 
     return app
+
+
+def create_studio_app() -> FastAPI:
+    """Factory for `bowling-biomech serve-studio` and `studio`: samples are seeded in the background."""
+    return create_app(seed_demo=True, seed_in_background=True)

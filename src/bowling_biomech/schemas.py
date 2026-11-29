@@ -2,14 +2,21 @@
 
 Enforces uncertainty quantification, timebase honesty, observability gating, and
 definition-matched literature reporting structurally across every stage.
+
+Schema 3.0.0 (Studio v6) is additive over 2.0.0: every new field has a default, so v5
+payloads still load. The one new hard rule is the N29 guardrail on `MetricEstimate`: a
+metric that is not suppressed must carry a value inside [ci_low, ci_high].
 """
 
 from __future__ import annotations
 
+import math
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+SCHEMA_VERSION = "3.0.0"
 
 
 class BowlingArm(str, Enum):
@@ -47,10 +54,31 @@ class ObservabilityGrade(str, Enum):
 
 
 IntervalType = Literal[
-    "repeatability_interval",
+    "repeatability_interval",  # v5 label for the pose-ensemble interval; kept so stored v5 payloads load
+    "model_repeatability",  # v6 label: spread of re-runs of one pose model (precision, never accuracy)
     "analytical_uncertainty",
     "conformal_calibrated_ci",
 ]
+
+VerdictStatus = Literal["strong", "on_track", "watch", "focus", "no_reference", "uncertain", "not_visible"]
+MetricPhase = Literal["runup", "bfc", "ffc", "release", "follow_through", "ball", "timing", "session"]
+
+
+class ReferenceBand(BaseModel):
+    lo: Optional[float] = None
+    hi: Optional[float] = None
+    mean: Optional[float] = None
+    sd: Optional[float] = None
+    cohort: str = Field(description='Who the band describes, e.g. "Elite male, n=20 (Worthington 2013a)".')
+    n: Optional[int] = None
+    source: str = Field(description="Full, verified citation.")
+    definition_match: Literal["exact", "close", "different"]
+
+
+class MetricVerdict(BaseModel):
+    status: VerdictStatus
+    reason: str
+    reference: Optional[ReferenceBand] = None
 
 
 class VideoAudit(BaseModel):
@@ -94,6 +122,33 @@ class VideoAudit(BaseModel):
         default_factory=list,
         description="0-based absolute frame indices in source video corresponding to processed frames 0..T-1.",
     )
+    # Per-frame timestamps and variable frame rate (v6, N23)
+    timestamps_source: str = Field(default="container_fps", description="pts | container_fps")
+    is_vfr: bool = False
+    frame_interval_cv: Optional[float] = Field(
+        default=None, description="Coefficient of variation of PTS deltas over the processed frames."
+    )
+    frame_times_s: List[float] = Field(
+        default_factory=list,
+        description="Per processed frame PTS in seconds, relative to the first processed frame (empty without PTS).",
+    )
+    rotation_deg: int = Field(default=0, description="Display rotation metadata: 0, 90, 180 or 270.")
+    # Capture frame rate provenance (RealVideoAudit F1, Q17)
+    fps_status: Literal["metadata", "confirmed", "estimated", "container"] = Field(
+        default="container",
+        description=(
+            "Where the capture rate in `fps` comes from: metadata (a capture-rate tag in the file), confirmed (typed "
+            "or confirmed by the user, not verified), estimated (inferred from the bowler's motion, about +-25%) or "
+            "container (the file's playback rate, no slow motion suspected)."
+        ),
+    )
+    fps_estimate: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description=(
+            "Content-based capture-rate inference: {proposed_fps, confidence, slow_motion_suspected, "
+            "base_fps, arm_deg_per_frame, candidates: [{fps, probability, arm_dps, bfc_to_br_ms}], method}."
+        ),
+    )
     warnings: List[str] = Field(default_factory=list)
 
 
@@ -135,6 +190,25 @@ class PitchCalibration(BaseModel):
     )
     camera_motion_metrics: Dict[str, float] = Field(default_factory=dict)
     calibration_notes: List[str] = Field(default_factory=list)
+    # v6 additions (N1, N21)
+    pitch_length_m: float = Field(
+        default=20.12,
+        gt=0.0,
+        description="Stump-to-stump distance used for the solve (20.12 m senior; 16 to 22 yards for juniors).",
+    )
+    k_consistent_with_pose: bool = Field(
+        default=True,
+        description=(
+            "False when the calibrated focal length differs from the focal length the pose model used by more "
+            "than 10%; metric-scale outputs stay suppressed until pose is re-run with the calibrated camera."
+        ),
+    )
+    focal_sigma_rel: Optional[float] = Field(
+        default=None, description="1-sigma relative focal length uncertainty propagated from the solve."
+    )
+    camera_position_sigma_m: Optional[float] = Field(
+        default=None, description="1-sigma camera position uncertainty in metres."
+    )
 
 
 class EventTimestamp(BaseModel):
@@ -176,6 +250,17 @@ class MetricEstimate(BaseModel):
     sigma_temporal: Optional[float] = None
     sigma_epistemic: Optional[float] = None
     sigma_calibration: Optional[float] = None
+    sigma_floor: Optional[float] = Field(
+        default=None,
+        description="Literature accuracy floor included in sigma_total; treated as shared by balls filmed with the same setup.",
+    )
+    sigma_random: Optional[float] = Field(
+        default=None,
+        description=(
+            "Clip-specific part of sigma_total (analytical propagation and repeatability, no floor): "
+            "sqrt(max(sigma_total^2 - sigma_floor^2, 0)). Used for same-setup comparisons."
+        ),
+    )
     observability: ObservabilityGrade
     suppressed: bool = False
     suppression_reason: Optional[str] = None
@@ -187,6 +272,120 @@ class MetricEstimate(BaseModel):
         description="Primary-source cohort norm or biomechanical context."
     )
     literature_source: str
+    # v6 additions (spec 10.1)
+    verdict: Optional[MetricVerdict] = Field(default=None, description="Set by Stage 5; the UI never derives a status.")
+    phase: Optional[MetricPhase] = None
+    plain_label: str = ""
+    moment_frame: Optional[int] = Field(default=None, description="Analysis frame the value refers to (seek target).")
+    joints: List[str] = Field(default_factory=list, description="SMPL joint names to highlight.")
+    interval_basis: str = Field(
+        default="",
+        description="How the interval was formed, naming the method and any literature accuracy floor.",
+    )
+    # One-sided report (RealVideoAudit F7, Q21): set when the interval was clamped at a physical bound, so the value
+    # is only known to lie beyond `bound_value` ("at least 168 deg" for bound="lower").
+    bound: Optional[Literal["lower", "upper"]] = Field(
+        default=None,
+        description=(
+            "lower: the true value is at least `bound_value`; upper: at most `bound_value`. `value` then equals "
+            "`bound_value` and the UI shows 'at least' / 'at most' instead of a point value."
+        ),
+    )
+    bound_value: Optional[float] = Field(default=None, description="The one-sided limit (one of ci_low or ci_high).")
+
+    @model_validator(mode="after")
+    def _reported_metrics_carry_an_interval(self) -> "MetricEstimate":
+        """N29 guardrail: a reported (non-suppressed) metric needs a value inside a finite interval.
+
+        Every number on a reported metric (value, interval ends, sigmas, bound_value) must be finite. A one-sided
+        report names its side and a `bound_value` equal to the matching interval end.
+        """
+        if self.suppressed:
+            return self
+        numbers = {
+            "value": self.value, "ci_low": self.ci_low, "ci_high": self.ci_high, "sigma_total": self.sigma_total,
+            "sigma_projective": self.sigma_projective, "sigma_temporal": self.sigma_temporal,
+            "sigma_epistemic": self.sigma_epistemic, "sigma_calibration": self.sigma_calibration,
+            "sigma_floor": self.sigma_floor, "sigma_random": self.sigma_random, "bound_value": self.bound_value,
+        }
+        bad = [name for name, x in numbers.items() if x is not None and not math.isfinite(x)]
+        if bad:
+            raise ValueError(f"metric '{self.key}' has non-finite {', '.join(bad)}; report finite numbers or suppress it")
+        if self.value is None or self.ci_low is None or self.ci_high is None:
+            raise ValueError(
+                f"metric '{self.key}' is not suppressed but lacks value/ci_low/ci_high; "
+                "report an interval or suppress it with a reason"
+            )
+        tol = 1e-6 * max(1.0, abs(self.value))
+        if not (self.ci_low - tol <= self.value <= self.ci_high + tol):
+            raise ValueError(
+                f"metric '{self.key}' value {self.value} lies outside its interval "
+                f"[{self.ci_low}, {self.ci_high}]"
+            )
+        if (self.bound is None) != (self.bound_value is None):
+            raise ValueError(f"metric '{self.key}' sets only one of bound and bound_value")
+        if self.bound is not None:
+            end = self.ci_low if self.bound == "lower" else self.ci_high
+            if abs(float(self.bound_value) - float(end)) > tol:  # type: ignore[arg-type]
+                raise ValueError(
+                    f"metric '{self.key}' bound_value {self.bound_value} must equal its "
+                    f"{'ci_low' if self.bound == 'lower' else 'ci_high'} ({end})"
+                )
+        return self
+
+
+CaptureCheckGrade = Literal["clear", "fair", "rough", "unusable"]
+
+
+class CaptureCheckItem(BaseModel):
+    id: str
+    label: str
+    status: Literal["pass", "warn", "fail"]
+    detail: str
+    fix: Optional[str] = None
+
+
+class CaptureUnlock(BaseModel):
+    label: str
+    how: str
+
+
+class CaptureCheck(BaseModel):
+    grade: CaptureCheckGrade
+    checks: List[CaptureCheckItem] = Field(default_factory=list)
+    measured: int = 0
+    total: int = 0
+    unlocks: List[CaptureUnlock] = Field(default_factory=list)
+
+
+class BallAnchors(BaseModel):
+    release_frame: int
+    release_source: Literal["pose_event", "user"]
+    bounce_frame: int
+    bounce_px: Tuple[float, float]
+    bounce_source: Literal["user", "suggested_confirmed"]
+
+
+LengthZone = Literal["yorker", "full", "good", "short_of_good", "short"]
+
+
+class BallAnalysis(BaseModel):
+    status: Literal["measured", "refused"]
+    refusal_reason: Optional[str] = None
+    unlock_hint: Optional[str] = None
+    anchors: Optional[BallAnchors] = None
+    speed_kmh: MetricEstimate = Field(description="Release speed, drag-corrected; suppressed when sigma > 8 km/h.")
+    avg_speed_kmh: MetricEstimate = Field(description="Plain distance over time, release to bounce.")
+    bounce_world_m: Optional[Tuple[float, float]] = Field(
+        default=None, description="[x down the pitch from the bowling-end stumps, z lateral] in metres."
+    )
+    length_from_stumps_m: MetricEstimate
+    line_from_middle_m: MetricEstimate = Field(description="+ = bowler's right, looking down the pitch.")
+    length_zone: Optional[LengthZone] = Field(
+        default=None, description="Only set when the whole length interval sits in one zone."
+    )
+    pitch_length_m: float = 20.12
+    method_note: str = ""
 
 
 class CohortComparison(BaseModel):
@@ -201,9 +400,12 @@ class CohortComparison(BaseModel):
     cohort_sd: float
     z_score: float
     percentile_approx: float
-    definition_match: Literal["exact", "proxy_global_frame", "proxy_trunk_vector"]
+    definition_match: Literal["exact", "close", "different", "proxy_global_frame", "proxy_trunk_vector"]
     definition_note: str
     source: str
+    cohort_n: Optional[int] = None
+    percentile_ci_low: Optional[float] = None
+    percentile_ci_high: Optional[float] = None
 
 
 class WorkloadGuidance(BaseModel):
@@ -214,6 +416,12 @@ class WorkloadGuidance(BaseModel):
     max_balls_per_week: Optional[int] = None
     current_bowls_per_week: Optional[int] = None
     status_note: str
+    max_overs_per_spell: Optional[int] = None
+    max_overs_per_day: Optional[int] = None
+    weekly_target_overs: Optional[Tuple[int, int]] = None
+    weekly_max_overs: Optional[int] = None
+    sources: List[str] = Field(default_factory=list)
+    rules: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class PillarScore(BaseModel):
@@ -271,14 +479,18 @@ CheckpointId = Literal[
     "runup_stride",
 ]
 BodyZone = Literal["knee", "trunk", "spine", "shoulders", "approach"]
-CheckpointStatus = Literal["strong", "on_track", "watch", "focus", "not_visible"]
+CheckpointStatus = Literal["strong", "on_track", "watch", "focus", "not_visible", "no_reference", "uncertain"]
 CheckpointStatusLabel = Literal[
     "Strong",
     "On Track",
+    "Watch",
+    # Label of `watch` in fact sheets stored before spec 7 renamed it to "Watch"; never produced now.
     "Borderline",
     "Needs Focus",
     "Needs Better Angle",
     "Not Visible",
+    "Measured, no validated reference",
+    "Too uncertain to call",
 ]
 UnlockReason = Literal[
     "angle",
@@ -322,7 +534,7 @@ class CaptureQuality(BaseModel):
 
 
 class StoryTakeaway(BaseModel):
-    kind: Literal["focus", "watch", "strength", "capture", "all_clear"]
+    kind: Literal["focus", "watch", "strength", "capture", "all_clear", "uncertain"]
     title: str
     plain_explanation: str
     what_to_try: str
@@ -437,10 +649,13 @@ class StoryMetricRow(BaseModel):
 
 
 SequenceVerdict = Literal[
-    "optimal_proximal_to_distal",
-    "simultaneous_rotational",
+    "proximal_to_distal",
+    "order_not_resolvable",
     "out_of_order",
     "unmeasurable",
+    # v5 values: no longer emitted, kept so stored v5 payloads still load
+    "optimal_proximal_to_distal",
+    "simultaneous_rotational",
 ]
 
 
@@ -651,7 +866,7 @@ class CompareStory(BaseModel):
 class BiomechanicalFactSheet(BaseModel):
     """Strict neuro-symbolic contract between deterministic biomechanics engine and coaching narrator."""
 
-    schema_version: str = "2.0.0"
+    schema_version: str = SCHEMA_VERSION
     bowler_id: str
     bowling_arm: BowlingArm
     action_class: BowlerActionClass
@@ -664,6 +879,11 @@ class BiomechanicalFactSheet(BaseModel):
     workload_guidance: Optional[WorkloadGuidance] = None
     metrics: Dict[str, MetricEstimate]
     v5_metrics: Dict[str, MetricEstimate] = Field(default_factory=dict)
+    v6_metrics: Dict[str, MetricEstimate] = Field(default_factory=dict)
+    capture_check: Optional[CaptureCheck] = None
+    usable: bool = True
+    unusable_reason: Optional[str] = None
+    ball: Optional[BallAnalysis] = None
     cohort_comparisons: List[CohortComparison] = Field(default_factory=list)
     # Retained for schema compatibility; composite 0-100 scores are retired (score=None) pending external validation.
     kinetic_efficiency: PillarScore
@@ -686,16 +906,14 @@ class BiomechanicalFactSheet(BaseModel):
         default_factory=lambda: [
             "ICC 15-degree elbow legality CANNOT be adjudicated from monocular or casual 2D/3D video; accredited >=250 Hz 3D optical lab testing is required.",
             "Biomechanical load screening estimates single-delivery mechanical posture only and is NOT a medical diagnosis; injury risk depends strongly on workload, age/skeletal maturity, and physical capacity.",
-            "Intervals reported without held-out physical reference calibration represent repeatability or analytical sensitivity estimates rather than externally calibrated laboratory confidence intervals.",
+            "Intervals combine analytical error propagation with published accuracy floors from multi-camera studies; they have not been calibrated against a laboratory reference for this app, and pose-model repeatability is precision, not accuracy.",
         ]
     )
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
     def all_metric_estimates(self) -> Dict[str, MetricEstimate]:
-        """Return merged dictionary of canonical 23 metrics + extended Studio v5 MetricEstimates."""
-        if not self.v5_metrics:
-            return dict(self.metrics)
-        return {**self.v5_metrics, **self.metrics}
+        """Merge v5, canonical and v6 metrics; v6 wins (its refined keys such as runup_speed_mps replace older ones)."""
+        return {**self.v5_metrics, **self.metrics, **self.v6_metrics}
 
 
 class CoachingReport(BaseModel):

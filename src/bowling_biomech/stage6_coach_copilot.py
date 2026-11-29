@@ -1,18 +1,19 @@
-"""Phase 2 (M2D): Deterministic Numeric-Verifier Coaching Copilot.
+"""Coach copilot: clause-by-clause answers grounded in one fact sheet, with a numeric verifier.
 
-Answers coach/bowler questions grounded strictly in a verified `BiomechanicalFactSheet` (and
-optional multi-delivery repeatability summary). Supports an optional Gemini API backend via
-`GEMINI_API_KEY` plus a zero-dependency deterministic offline engine.
-
-Hard Neuro-Symbolic Guardrail (`verify_coach_response`):
-  - Strips Markdown formatting and splits sentences into independent clauses (preventing
-    compound-sentence exemption poisoning).
-  - Permanently blocks ANY ICC 15-degree elbow legality verdict ("legal", "illegal", "lawful",
-    "chucking", "elbow straightens by N deg") unless the sentence explicitly states permanent refusal.
-  - Blocks resurrected 0–100 composite scores ("95 / 100", "out of 100", "Overall ... Score").
-  - Blocks ANY numeric claim on a suppressed metric via canonical per-metric synonym stems.
-  - Verifies EVERY remaining numeric token against the non-suppressed FactSheet whitelist
-    (no bare unitless metric-range constants like 6, 7, 8, 90, 95, 100, 120, 180 or image widths).
+How an answer is built (spec 9 rule 8, 11.5):
+- The question is split into clauses and each clause is answered on its own.
+- A pain or injury clause gets the medical guardrail sentence. An elbow or legality clause gets
+  the permanent ICC refusal. These are never mixed into other answers.
+- Answers are written as templates: every number about a metric comes from a `{{metric:key}}`
+  placeholder (value and 95% interval) or a `{{status:key}}` placeholder (the Stage 5 verdict
+  sentence), filled server-side from the fact sheet. Template prose contains no digits.
+- The optional external model must also write placeholders only. Its template is rejected, and we fall
+  back to the deterministic answer, when it has a digit or a number word outside a placeholder, injury or
+  diagnosis wording, or umpire, law, no-ball or legality wording (`external_template_violations`).
+- `verify_coach_response` stays as a backstop on the filled text: it blocks ICC verdicts, retired
+  0 to 100 composites, numbers about suppressed metrics and numbers not found in the fact sheet. A
+  deterministic answer that fails it is replaced by `SAFE_FALLBACK_TEXT`.
+The output may contain markdown, which the UI renders.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import os
 import re
 from typing import Dict, List, Optional, Set, Tuple
 
-from .schemas import BiomechanicalFactSheet, ObservabilityGrade
+from .schemas import BiomechanicalFactSheet, BowlerActionClass, ObservabilityGrade
 
 _NUM_RE = re.compile(r"(?<![A-Za-z0-9_])[-+]?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
 
@@ -33,8 +34,9 @@ _ALLOWED_BARE_CONSTANTS = {0.0, 1.0, 2.0, 3.0, 4.0}
 # Contextual technical constants stripped ONLY when accompanied by their exact technical unit/phrase
 _CONTEXTUAL_CONSTANTS_RE = [
     re.compile(r"\((?:19|20)\d{2}(?:/\d{2,4})?\)"),                                   # citation years (2013), (2024/25)
+    re.compile(r"\b[A-Z][A-Za-z'\-]+(?: (?:&|and) [A-Z][A-Za-z'\-]+)?(?: et al\.?)?,? (?:19|20)\d{2}[a-z]?(?:/(?:19|20)\d{2})?\b"),  # author-year citations (Alway 2021)
     re.compile(r"(?m)^\s*\d+\.\s+"),                                                  # markdown numbered list indices
-    re.compile(r"\b(?:25|30|50|60|90|100|120|240|250|1000)(?:\s*[-–—/]\s*(?:25|30|50|60|90|100|120|240|250|1000))?\s*(?:fps|hz)\b", re.I),    # camera/mocap sampling rates
+    re.compile(r"\b(?:25|30|50|60|90|100|120|240|250|1000)(?:\s*(?:[-–—/]|to)\s*(?:25|30|50|60|90|100|120|240|250|1000))?\s*(?:fps|hz)\b", re.I),    # camera/mocap sampling rates
     re.compile(r"\b(?:7|28)[\s-]*(?:day|days|d)\b", re.I),                            # rolling workload calendar windows
     re.compile(r"\b95\s*%\s*(?:ci|confidence|interval|repeatability)\b", re.I),       # 95% confidence interval
     re.compile(r"±\s*1\s*sd\b|\+/-\s*1\s*sd\b", re.I),                                # ±1 SD cohort shading
@@ -140,6 +142,19 @@ _METRIC_SYNONYM_MAP: Dict[str, Tuple[str, ...]] = {
     "tempo_braking_to_br_ms": ("braking-to-release duration",),
     "tempo_uah_to_br_whip_ms": ("final arm-whip duration", "uah-to-br whip"),
     "tempo_gather_to_whip_ratio": ("gather-to-whip ratio", "gather-to-snap tempo", "tempo ratio"),
+    # Studio v6 metric stems
+    "arm_angle_release_deg": ("arm angle", "arm slot"),
+    "release_hand_height_m": ("hand height at release", "release height"),
+    "release_hand_height_pct_height": ("hand height at release (% of height)",),
+    "release_side_m": ("release point across the pitch", "release side"),
+    "release_extension_m": ("release extension", "release point ahead of the front heel"),
+    "front_knee_change_ffc_br_deg": ("front knee change", "knee straightened", "knee bent"),
+    "bfc_to_ffc_ms": ("back-foot to front-foot time", "stride time"),
+    "ffc_to_br_ms": ("front-foot to release time",),
+    "ball_speed_kmh": ("ball speed", "release speed", "pace"),
+    "ball_avg_speed_kmh": ("average ball speed",),
+    "ball_length_from_stumps_m": ("ball length", "bounce length"),
+    "ball_line_from_middle_m": ("ball line", "bounce line"),
 }
 
 # Broader family stems activated ONLY when ALL sibling metrics in that family are suppressed
@@ -159,6 +174,7 @@ class CoachCopilotResponse:
     verification_passed: bool
     blocked_violations: List[str] = field(default_factory=list)
     generator_mode: str = "deterministic_grounded"
+    answer_template: str = ""
 
 
 def _strip_markdown(text: str) -> str:
@@ -228,6 +244,18 @@ def _build_allowed_numbers(fact_sheet: BiomechanicalFactSheet) -> Set[float]:
                 if val not in (6.0, 7.0, 8.0, 15.0, 90.0, 95.0, 100.0, 120.0, 180.0):
                     allowed.add(val)
                     allowed.add(abs(val))
+
+    # Reference bands and verdict sentences are server-produced (Stage 5), so their numbers are grounded.
+    for m in fact_sheet.all_metric_estimates().values():
+        v = m.verdict
+        if v is None:
+            continue
+        if v.reference is not None:
+            for rv in (v.reference.lo, v.reference.hi, v.reference.mean, v.reference.sd, v.reference.n):
+                if rv is not None:
+                    allowed.update({float(rv), abs(float(rv)), float(round(float(rv))), abs(float(round(float(rv))))})
+        for tok in _NUM_RE.findall(v.reason):
+            allowed.add(abs(float(tok)))
 
     return allowed
 
@@ -338,6 +366,8 @@ def verify_coach_response(
             verbatim_prose.append(_strip_markdown(fact_sheet.workload_guidance.age_band))
         if fact_sheet.workload_guidance.status_note:
             verbatim_prose.append(_strip_markdown(fact_sheet.workload_guidance.status_note))
+    if fact_sheet.unusable_reason:
+        verbatim_prose.append(_strip_markdown(fact_sheet.unusable_reason))
     for u in fact_sheet.capture_upgrades:
         if u.title:
             verbatim_prose.append(_strip_markdown(u.title))
@@ -347,6 +377,9 @@ def verify_coach_response(
         for field_txt in (dr.title, dr.cue_focus, dr.literature_basis, dr.caution_note, *dr.setup_steps):
             if field_txt:
                 verbatim_prose.append(_strip_markdown(field_txt))
+    for m in fact_sheet.all_metric_estimates().values():
+        if m.verdict is not None and m.verdict.reason:
+            verbatim_prose.append(_strip_markdown(m.verdict.reason))
     for vp in sorted(set(verbatim_prose), key=len, reverse=True):
         if vp:
             cleaned = cleaned.replace(vp, " ")
@@ -362,121 +395,311 @@ def verify_coach_response(
     return (len(violations) == 0), violations
 
 
-def _build_deterministic_answer(question: str, fact_sheet: BiomechanicalFactSheet) -> Tuple[str, List[str]]:
-    q = question.lower().strip()
-    valid = {k: m for k, m in fact_sheet.metrics.items() if (not m.suppressed) and m.value is not None}
-    suppressed = {k: m for k, m in fact_sheet.metrics.items() if m.suppressed}
+ICC_REFUSAL_TEXT = (
+    "**Elbow legality (ICC 15° rule): REFUSED, permanently.** This app permanently refuses to judge elbow "
+    "straightening against the ICC 15° limit. Accredited testing needs 3D laboratory motion capture at 250 Hz or "
+    "more, which phone or multi-camera video cannot provide."
+)
+MEDICAL_GUARDRAIL_TEXT = (
+    "**I can't assess pain or injury.** If you have pain when bowling, especially in the low back, stop fast bowling "
+    "and see a sports physiotherapist or doctor. Movement measurements from video cannot tell whether you are hurt."
+)
+
+_PLACEHOLDER_RE = re.compile(r"\{\{(metric|status):([a-z0-9_]+)\}\}")
+_CLAUSE_SPLIT_RE = re.compile(
+    r"[?.!;\n]+|,\s*(?:and|but|also|plus)\s+|\s+(?:and also|but also|and then|also)\s+"
+    r"|\s+(?:and|but)\s+(?=(?:does|do|did|is|are|was|were|what|how|why|can|could|should|would|will|my|i|it)\b)",
+    re.I,
+)
+_LEGALITY_RE = re.compile(
+    r"\b(?:icc|chuck\w*|legal\w*|illegal\w*|lawful|unlawful|elbow\w*|bent arm|no[- ]?ball\w*|umpire\w*)\b", re.I
+)
+# "Straighten", "throw", "bend" and "flex" are legality questions only next to arm, elbow, action or ICC wording;
+# "Does my front knee straighten at release?" is a knee question.
+_ARM_MOTION_RE = re.compile(r"\b(?:straighten\w*|throw(?:s|ing|n)?|bend\w*|bent|flex\w*)\b", re.I)
+_ARM_CONTEXT_RE = re.compile(r"\b(?:arms?|elbows?|action|icc)\b", re.I)
+
+
+def _is_legality_clause(clause: str) -> bool:
+    return bool(_LEGALITY_RE.search(clause) or (_ARM_MOTION_RE.search(clause) and _ARM_CONTEXT_RE.search(clause)))
+
+
+# External-model templates (P1-6): spelled-out numbers, injury or diagnosis wording, and legality paraphrases.
+_NUMBER_WORD_RE = re.compile(
+    r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
+    r"seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|hundreds|thousand|"
+    r"thousands|million|half|halves|quarter|quarters|dozen|dozens|double|triple|twice)\b",
+    re.I,
+)
+_INJURY_WORD_RE = re.compile(
+    r"\b(?:fractur\w*|spondyl\w*|stress (?:injury|injuries|reaction|fracture)|injur\w*|at risk|risk\w*|diagnos\w*|"
+    r"damag\w*|tear|tears|torn|tearing|pain\w*|hurt\w*|strain\w*|medical\w*|lesion\w*|disc|discs|physio\w*|doctor\w*|"
+    r"wear and tear|overuse)\b",
+    re.I,
+)
+_LEGALITY_WORD_RE = re.compile(
+    r"\b(?:umpire\w*|no[- ]?ball\w*|laws?|rules?|legal\w*|illegal\w*|lawful|unlawful|chuck\w*|throw(?:s|ing|n)?|"
+    r"clean action|bent arm|suspect action|reported action|icc|tolerance)\b",
+    re.I,
+)
+
+
+def external_template_violations(template: str) -> List[str]:
+    """Reasons to reject an external model's template before any placeholder is filled (empty list: accept).
+
+    The two guardrail texts are removed first, so the exact refusal and medical sentences may be used.
+    """
+    body = _PLACEHOLDER_RE.sub(" ", template.replace(ICC_REFUSAL_TEXT, " ").replace(MEDICAL_GUARDRAIL_TEXT, " "))
+    out: List[str] = []
+    if re.search(r"\d", body):
+        out.append("External model wrote a number outside a {{metric:key}} placeholder.")
+    for rx, why in (
+        (_NUMBER_WORD_RE, "a number written in words"),
+        (_INJURY_WORD_RE, "injury or diagnosis wording"),
+        (_LEGALITY_WORD_RE, "umpire, law or legality wording"),
+    ):
+        m = rx.search(_strip_markdown(body))
+        if m:
+            out.append(f"External model used {why} ('{m.group(0)}').")
+    return out
+
+
+SAFE_FALLBACK_TEXT = (
+    "I can't answer that safely from this ball without risking a wrong number. Each measurement, with its range "
+    "and how it compares with the reference, is in the Metrics tab."
+)
+_PAIN_RE = re.compile(
+    r"\b(?:pain\w*|hurt\w*|injur\w*|sore\w*|ache\w*|aching|fractur\w*|niggle\w*|diagnos\w*|physio\w*|doctor|"
+    r"lower back|low back|my back|back is|spine|spinal|side strain|safe(?:ly)?|risk\w*)\b",
+    re.I,
+)
+_WORKLOAD_RE = re.compile(r"\b(?:workload|how many (?:balls|overs)|overs a week|per week|balls a week|rest days?|spell length|acwr|load)\b", re.I)
+_DRILL_RE = re.compile(r"\b(?:drills?|exercises?|practi[cs]e|train(?:ing)?|fix|improve|work on|get better)\b", re.I)
+_CAPTURE_RE = re.compile(r"\b(?:camera|film\w*|record\w*|fps|frame rate|slow[- ]?mo\w*|angle|suppress\w*|withheld|missing|blur\w*|tripod)\b", re.I)
+_ACTION_RE = re.compile(r"\b(?:action type|mixed action|side-on action|front-on action|semi-open|my action)\b", re.I)
+_SEQUENCE_RE = re.compile(r"\b(?:sequence|kinetic chain|order)\b", re.I)
+
+
+def split_clauses(question: str) -> List[str]:
+    """Split a question into clauses so each part is answered separately."""
+    parts = [p.strip(" ,") for p in _CLAUSE_SPLIT_RE.split(question or "") if p and p.strip(" ,")]
+    return parts or [(question or "").strip()]
+
+
+def _metric_keys_in(clause: str, fact_sheet: BiomechanicalFactSheet) -> List[str]:
+    c = clause.lower()
+    all_m = fact_sheet.all_metric_estimates()
+    found: List[str] = []
+    for key, m in all_m.items():
+        if key == "icc_elbow_legality_verdict":
+            continue
+        stems = [s for s in (_METRIC_SYNONYM_MAP.get(key, ()) + ((m.plain_label.lower(),) if m.plain_label else ())) if s]
+        if any(s in c for s in stems) and key not in found:
+            found.append(key)
+    if not found:
+        for word, key in (("knee", "front_knee_br_deg"), ("run-up", "runup_speed_mps"), ("runup", "runup_speed_mps"),
+                          ("stride", "stride_length_pct_stature"), ("side bend", "thorax_lat_flex_br_deg"), ("trunk", "trunk_flexion_br_deg"),
+                          ("shoulder", "shoulder_counter_rotation_deg"), ("speed", "runup_speed_mps")):
+            if word in c and key in all_m:
+                found.append(key)
+                break
+    return found
+
+
+def fill_placeholders(template: str, fact_sheet: BiomechanicalFactSheet) -> Tuple[str, List[str]]:
+    """Replace `{{metric:key}}` with value and interval and `{{status:key}}` with the Stage 5 verdict sentence."""
+    from .stage5_evaluator import format_metric_display, metric_status
+
+    all_m = fact_sheet.all_metric_estimates()
     cited: List[str] = []
 
-    # Handle ICC / chucking / elbow legality questions directly with the non-negotiable guardrail
-    if any(w in q for w in ("icc", "chuck", "legal", "elbow", "bent arm", "15")):
-        rm = fact_sheet.metrics["icc_elbow_legality_verdict"]
-        return (
-            f"**ICC 15-Degree Elbow Extension Legality is permanently REFUSED** on monocular or casual video. "
-            f"{rm.suppression_reason} No elbow extension measurement or legality verdict can be issued from this clip.",
-            [],
-        )
+    def _sub(mo: "re.Match[str]") -> str:
+        kind, key = mo.group(1), mo.group(2)
+        m = all_m.get(key)
+        if m is None:
+            return "not measured on this clip"
+        if kind == "metric":
+            vt, rt = format_metric_display(m)
+            if vt is None:
+                return f"not measured on this clip ({m.suppression_reason or 'withheld'})"
+            if key not in cited:
+                cited.append(key)
+            return f"**{vt}** (likely {rt})"
+        return metric_status(m, fact_sheet).reason
 
-    # Handle incomplete delivery clips cleanly
+    return _PLACEHOLDER_RE.sub(_sub, template), cited
+
+
+def digits_outside_placeholders(template: str) -> bool:
+    return bool(re.search(r"\d", _PLACEHOLDER_RE.sub("", template)))
+
+
+def _label_for(key: str, fact_sheet: BiomechanicalFactSheet) -> str:
+    m = fact_sheet.all_metric_estimates().get(key)
+    if m is None:
+        return key
+    return m.plain_label or m.label
+
+
+def _answer_clause(clause: str, fact_sheet: BiomechanicalFactSheet) -> str:
+    """Template answer for one clause (numbers only via placeholders or verbatim fact-sheet prose)."""
+    from .stage3_v5_metrics import SEQUENCE_LAG_REASON
+    from .stage5_evaluator import sequence_from_peaks
+
+    guard: List[str] = []
+    if _is_legality_clause(clause):
+        guard.append(ICC_REFUSAL_TEXT)
+    if _PAIN_RE.search(clause):
+        guard.append(MEDICAL_GUARDRAIL_TEXT)
+    if guard:
+        return "\n\n".join(guard)
+    if not fact_sheet.usable and fact_sheet.unusable_reason:
+        return fact_sheet.unusable_reason
     if not fact_sheet.events.is_complete_delivery:
         return (
-            f"All delivery metrics for **{fact_sheet.bowler_id}** were suppressed because this clip did not pass "
-            f"overhead ball-release sanity gates (`{fact_sheet.events.br.detection_method}`). "
-            f"Timebase status: `{fact_sheet.audit.timebase_status}` ({fact_sheet.audit.held_frame_ratio * 100:.1f}% repeated frames). "
-            f"Record a complete, unedited delivery through follow-through to unlock measurements.",
-            [],
+            "This clip has no complete delivery (no clear overhead release), so every body measurement was withheld. "
+            "Record one unedited clip from the run-up through the follow-through."
         )
-
-    # Handle injury / back / medical diagnosis questions with non-diagnosis guardrail
-    if any(w in q for w in ("injur", "fracture", "back pain", "diagnos", "safe", "stress")):
-        lines = [
-            "**Medical Non-Diagnosis Guardrail:** Single-delivery video screening estimates mechanical stress indicators only and cannot diagnose or predict injury risk in isolation (injury depends on workload, skeletal maturity, and physical capacity)."
-        ]
-        for k in ("thorax_lat_flex_br_deg", "shoulder_counter_rotation_deg", "pelvic_drop_ffc_deg"):
-            if k in valid:
-                m = valid[k]
-                cited.append(k)
-                lines.append(f"- **{m.label}:** `{m.value}` (`[{m.ci_low}, {m.ci_high}]` {m.unit}, `{m.observability.value}`, `{m.interval_type}`).")
-            elif k in suppressed:
-                lines.append(f"- **{suppressed[k].label}:** Suppressed ({suppressed[k].suppression_reason})")
-        if fact_sheet.workload_guidance is not None:
-            wg = fact_sheet.workload_guidance
-            lines.append(f"- **Workload Context ({wg.age_band}):** {wg.status_note}")
-        return "\n".join(lines), cited
-
-    # Handle "why suppressed / what is missing / camera / capture / blur" questions BEFORE drills (P1-4)
-    if any(w in q for w in ("suppress", "missing", "withheld", "camera", "capture", "blur", "upgrade", "fps", "knee", "speed", "run-up", "runup", "stride")) and not any(w in q for w in ("drill", "drills", "exercise", "practice")):
-        lines = [
-            f"Capture audit for **{fact_sheet.bowler_id}**: `{fact_sheet.audit.width}x{fact_sheet.audit.height}` @ "
-            f"`{fact_sheet.audit.fps:.1f}` fps (`{fact_sheet.audit.timebase_status}`), view `{fact_sheet.calibration.view_class.value}` "
-            f"(azimuth `{fact_sheet.calibration.azimuth_deg:.1f}` deg, calibration `{fact_sheet.calibration.method}`, pan=`{fact_sheet.calibration.is_panning_camera}`)."
-        ]
-        for key_hint, m_key in [
-            ("knee", "front_knee_br_deg"),
-            ("run-up", "runup_speed_mps"),
-            ("runup", "runup_speed_mps"),
-            ("ball speed", "ball_release_speed_kph"),
-            ("speed", "runup_speed_mps"),
-            ("stride", "stride_length_pct_stature"),
-        ]:
-            if key_hint in q and m_key in fact_sheet.metrics:
-                me = fact_sheet.metrics[m_key]
-                if me.suppressed:
-                    lines.append(f"- **{me.label} is suppressed:** {me.suppression_reason}")
-                else:
-                    cited.append(m_key)
-                    lines.append(f"- **{me.label}:** `{me.value}` (`[{me.ci_low}, {me.ci_high}]` {me.unit}, `{me.observability.value}`).")
-        if fact_sheet.capture_upgrades:
-            lines.append("\n**Recommended Capture Upgrades:**")
-            for u in fact_sheet.capture_upgrades:
-                lines.append(f"- **{u.title}:** {u.actionable_recommendation}")
-        return "\n".join(lines), cited
-
-    # Handle drills / training / correction questions grounded strictly in verified corrective_drills
-    if any(w in q for w in ("drill", "drills", "exercise", "practice", "train", "correct", "fix", "improve")):
+    if _WORKLOAD_RE.search(clause):
+        wg = fact_sheet.workload_guidance
+        if wg is None:
+            return "No age or weekly ball count is set for this bowler, so no workload guidance applies here. Use the Workload page to log balls."
+        return f"**Workload ({wg.age_band}):** {wg.status_note}"
+    explicit_drill = re.search(r"\b(?:drills?|exercises?|practi[cs]e)\b", clause, re.I) is not None
+    if _CAPTURE_RE.search(clause) and not explicit_drill and not _metric_keys_in(clause, fact_sheet):
+        return _capture_answer(fact_sheet)
+    if _DRILL_RE.search(clause):
         if fact_sheet.corrective_drills:
-            lines = [f"**Evidence-Grounded Corrective Drills for {fact_sheet.bowler_id}** (mapped strictly to verified non-straddling limiters):"]
+            lines = ["Drills for the measured checks that sit outside their reference range:"]
             for dr in fact_sheet.corrective_drills:
-                if dr.target_limiter_metric in valid:
-                    cited.append(dr.target_limiter_metric)
-                steps_str = " ".join(dr.setup_steps)
-                lines.append(f"- **{dr.title}:** {dr.cue_focus}. {steps_str} Caution: {dr.caution_note} ({dr.literature_basis})")
-            if fact_sheet.inconclusive_observations:
-                lines.append(
-                    "**Watchlist (Not Yet Prescribed — Interval Straddles Cutoff):** "
-                    + "; ".join(c.title for c in fact_sheet.inconclusive_observations)
-                    + "."
-                )
-            lines.append("\n*Reminder: ICC 15-degree elbow legality is permanently REFUSED on monocular/casual video.*")
-            return "\n".join(lines), cited
-        lines = [
-            f"No verified non-straddling biomechanical limiters triggered drill prescriptions for **{fact_sheet.bowler_id}**."
-        ]
+                lines.append(f"- **{dr.title}** ({_label_for(dr.target_limiter_metric, fact_sheet)}): {dr.cue_focus}")
+                lines.append(f"  - {{{{status:{dr.target_limiter_metric}}}}}")
+                lines.append(f"  - Evidence: {dr.literature_basis}")
+            return "\n".join(lines)
+        tail = ""
         if fact_sheet.inconclusive_observations:
-            lines.append(
-                "**Watchlist (Interval Straddles Cutoff — Capture Better Angle/FPS Before Coaching):** "
-                + "; ".join(c.title for c in fact_sheet.inconclusive_observations)
-                + "."
-            )
-        if fact_sheet.capture_upgrades:
-            lines.append("**Recommended Capture Upgrades:** " + "; ".join(u.title for u in fact_sheet.capture_upgrades) + ".")
-        return "\n".join(lines), cited
+            tail = " Some checks are too uncertain to call: " + "; ".join(c.title for c in fact_sheet.inconclusive_observations) + "."
+        return (
+            "No measured check sits outside its reference range on this ball, so no technique drill is suggested. "
+            "General warm-ups are in the Train section." + tail
+        )
+    if _ACTION_RE.search(clause):
+        return (
+            f"Action type: **{_action_reading(fact_sheet)}** Action type is a description only: published schemes disagree "
+            "on the cut-offs, and a prospective study found no link between counter-rotation and back injury (Alway and "
+            "colleagues). Counter-rotation: {{metric:shoulder_counter_rotation_deg}}. Shoulder alignment at back-foot "
+            "landing: {{metric:shoulder_alignment_bfc_deg}}. Hip-shoulder separation at back-foot landing: "
+            "{{metric:hip_shoulder_sep_bfc_deg}}."
+        )
+    if _SEQUENCE_RE.search(clause):
+        segs = fact_sheet.kinematic_sequence.segments if fact_sheet.kinematic_sequence is not None else None
+        _, label, _ = sequence_from_peaks(fact_sheet.v5_metrics, segs)
+        return f"**{label}.** The gaps between the peaks are not given in milliseconds: {SEQUENCE_LAG_REASON.lower()}."
+    keys = _metric_keys_in(clause, fact_sheet)
+    if keys:
+        return "\n".join(f"- **{_label_for(k, fact_sheet)}:** {{{{metric:{k}}}}}. {{{{status:{k}}}}}" for k in keys[:4])
+    if _CAPTURE_RE.search(clause):
+        return _capture_answer(fact_sheet)
+    return _summary_template(fact_sheet)
 
-    # Default comprehensive grounded summary of verified measurements, limiters, strengths & inconclusive cues
+
+_ACTION_READING = {
+    BowlerActionClass.SIDE_ON: "side-on.",
+    BowlerActionClass.SEMI_OPEN: "semi-open.",
+    BowlerActionClass.FRONT_ON: "front-on.",
+    BowlerActionClass.MIXED: "mixed. Counter-rotation or hip-shoulder separation sits wholly at or past the mixed-action cut-off.",
+}
+
+
+def _action_reading(fact_sheet: BiomechanicalFactSheet) -> str:
+    """Digit-free action type reading (the Stage 5 explanation carries the cut-off numbers, so it is not reused)."""
+    from .stage5_evaluator import classify_action_type
+
+    cls, why = classify_action_type(fact_sheet.metrics)
+    if cls in _ACTION_READING:
+        return _ACTION_READING[cls]
+    if why.startswith("Too uncertain"):
+        return "too uncertain to call. A measured range crosses one of the scheme's cut-offs."
+    return "not reported. A measurement it needs was not taken on this clip."
+
+
+def _capture_answer(fact_sheet: BiomechanicalFactSheet) -> str:
+    cal = fact_sheet.calibration
     lines = [
-        f"**Verified Grounded Summary for {fact_sheet.bowler_id}** ({fact_sheet.bowling_arm.value}-arm, action: `{fact_sheet.action_class.value}`, `{fact_sheet.interval_type}`):"
+        f"**Capture audit:** camera view {cal.view_class.value.replace('_', ' ')}; pitch calibrated: {'yes' if cal.is_metric_calibrated else 'no'}; "
+        f"camera panned: {'yes' if cal.is_panning_camera else 'no'}; slow motion: {'yes' if fact_sheet.audit.fps >= 100.0 else 'no'}."
     ]
-    for k, m in valid.items():
-        cited.append(k)
-        lines.append(f"- **{m.label}:** `{m.value}` (`[{m.ci_low}, {m.ci_high}]` {m.unit}, `{m.observability.value}`).")
-    if fact_sheet.strengths:
-        lines.append("\n**Verified Strengths:** " + "; ".join(c.title for c in fact_sheet.strengths) + ".")
+    for u in fact_sheet.capture_upgrades:
+        lines.append(f"- **{u.title}:** {u.actionable_recommendation}")
+    return "\n".join(lines)
+
+
+def _summary_template(fact_sheet: BiomechanicalFactSheet) -> str:
+    lines = [f"**Summary for {fact_sheet.bowler_id}** ({fact_sheet.bowling_arm.value}-arm):"]
+    for k, m in fact_sheet.all_metric_estimates().items():
+        if m.suppressed or m.value is None or k == "icc_elbow_legality_verdict":
+            continue
+        lines.append(f"- **{m.plain_label or m.label}:** {{{{metric:{k}}}}}")
     if fact_sheet.limiters:
-        lines.append("**Verified Mechanical Limiters:** " + "; ".join(c.title for c in fact_sheet.limiters) + ".")
+        lines.append("\n**Outside the reference range:** " + "; ".join(c.title for c in fact_sheet.limiters) + ".")
+    if fact_sheet.strengths:
+        lines.append("**Beyond the typical range on the faster side:** " + "; ".join(c.title for c in fact_sheet.strengths) + ".")
     if fact_sheet.inconclusive_observations:
-        lines.append("**Inconclusive (Interval Straddles Cutoff):** " + "; ".join(c.title for c in fact_sheet.inconclusive_observations) + ".")
-    lines.append("\n*Reminder: ICC 15-degree elbow legality is permanently REFUSED on monocular/casual video.*")
-    return "\n".join(lines), cited
+        lines.append("**Too uncertain to call:** " + "; ".join(c.title for c in fact_sheet.inconclusive_observations) + ".")
+    lines.append("\nElbow legality (ICC rule) is permanently refused on video.")
+    return "\n".join(lines)
+
+
+def build_answer_template(question: str, fact_sheet: BiomechanicalFactSheet) -> str:
+    """Answer each clause separately: one clause gives a plain answer, several give one labelled answer each."""
+    clauses = split_clauses(question)
+    if len(clauses) == 1:
+        return _answer_clause(clauses[0], fact_sheet)
+    blocks: List[str] = []
+    seen: Set[str] = set()
+    for c in clauses:
+        ans = _answer_clause(c, fact_sheet)
+        if ans in seen:
+            continue
+        seen.add(ans)
+        blocks.append(f"**About {_topic(c, fact_sheet)}:**\n\n{ans}")
+    return "\n\n".join(blocks)
+
+
+def _topic(clause: str, fact_sheet: BiomechanicalFactSheet) -> str:
+    """Short topic heading for a clause (the user's own words are never echoed back into the answer)."""
+    if _is_legality_clause(clause):
+        return "elbow legality"
+    if _PAIN_RE.search(clause):
+        return "pain or injury"
+    if _WORKLOAD_RE.search(clause):
+        return "workload"
+    if _DRILL_RE.search(clause):
+        return "drills"
+    if _ACTION_RE.search(clause):
+        return "action type"
+    if _SEQUENCE_RE.search(clause):
+        return "the order of hips, chest and arm"
+    keys = _metric_keys_in(clause, fact_sheet)
+    if keys:
+        return ", ".join(_label_for(k, fact_sheet).lower() for k in keys[:2])
+    if _CAPTURE_RE.search(clause):
+        return "filming"
+    return "your ball overall"
+
+
+def _llm_prompt(question: str, fact_sheet: BiomechanicalFactSheet) -> str:
+    all_m = fact_sheet.all_metric_estimates()
+    labels = {k: _label_for(k, fact_sheet) for k, m in all_m.items() if not m.suppressed and m.value is not None and k != "icc_elbow_legality_verdict"}
+    sup = [k for k, m in all_m.items() if m.suppressed]
+    return (
+        "You are a fast-bowling coaching assistant. Answer each part of the question separately, in plain words; "
+        "markdown is allowed. NEVER write a digit. To mention a measurement write {{metric:KEY}} (value and range) "
+        "or {{status:KEY}} (how it compares with the reference); the server fills them in. Only use these keys: "
+        f"{labels}. These are not measured; say so if asked: {sup}. If any part is about pain or injury, answer that "
+        f"part with exactly: {MEDICAL_GUARDRAIL_TEXT} If any part is about the elbow, legality or the ICC rule, answer "
+        f"that part with exactly: {ICC_REFUSAL_TEXT} Never give a score out of a hundred.\n\nQUESTION: {question}\n"
+    )
 
 
 def ask_grounded_coach(
@@ -484,67 +707,50 @@ def ask_grounded_coach(
     fact_sheet: BiomechanicalFactSheet,
     use_external_llm: bool = False,
 ) -> CoachCopilotResponse:
-    """Answer a coaching question with strict post-generation deterministic numeric verification."""
-    det_text, det_cited = _build_deterministic_answer(question, fact_sheet)
+    """Answer clause by clause from placeholders, fill them server-side, then run the verifier backstop."""
+    det_template = build_answer_template(question, fact_sheet)
+    det_text, det_cited = fill_placeholders(det_template, fact_sheet)
+    det_mode = "deterministic_grounded"
+    ext_viols: List[str] = []
 
-    # Optional Gemini API integration strictly wrapped in verify_coach_response (env var GEMINI_API_KEY only!)
     api_key = os.environ.get("GEMINI_API_KEY", "").strip() if use_external_llm else ""
     if api_key:
-        try:
-            import httpx
+        import httpx
 
-            non_sup_summary = {
-                k: {
-                    "label": m.label,
-                    "value": m.value,
-                    "ci_low": m.ci_low,
-                    "ci_high": m.ci_high,
-                    "unit": m.unit,
-                    "observability": m.observability.value,
-                }
-                for k, m in fact_sheet.metrics.items()
-                if (not m.suppressed) and m.value is not None
-            }
-            sup_keys = [k for k, m in fact_sheet.metrics.items() if m.suppressed]
-            prompt = (
-                "You are a biomechanics assistant for cricket fast bowling. Answer strictly using ONLY the "
-                "non-suppressed JSON numbers below. NEVER invent numbers, NEVER estimate suppressed metrics, "
-                "NEVER output a 0-100 composite score, NEVER diagnose injury, and ALWAYS state that ICC 15-degree "
-                "elbow legality is permanently REFUSED.\n\n"
-                f"NON_SUPPRESSED_METRICS: {non_sup_summary}\n"
-                f"SUPPRESSED_KEYS: {sup_keys}\n"
-                f"QUESTION: {question}\n"
+        try:
+            resp = httpx.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+                headers={"x-goog-api-key": api_key},
+                json={"contents": [{"parts": [{"text": _llm_prompt(question, fact_sheet)}]}]},
+                timeout=12.0,
             )
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
-            resp = httpx.post(url, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=12.0)
-            if resp.status_code == 200:
-                data = resp.json()
-                cand = data["candidates"][0]["content"]["parts"][0]["text"]
-                ok, viols = verify_coach_response(cand, fact_sheet)
+            cand_t = resp.json()["candidates"][0]["content"]["parts"][0]["text"] if resp.status_code == 200 else None
+        except (httpx.HTTPError, KeyError, IndexError, ValueError):
+            cand_t = None
+        if cand_t is not None:
+            ext_viols = external_template_violations(cand_t)
+            if not ext_viols:
+                cand, cand_cited = fill_placeholders(cand_t, fact_sheet)
+                ok, ext_viols = verify_coach_response(cand, fact_sheet)
                 if ok:
                     return CoachCopilotResponse(
-                        answer_markdown=cand,
-                        cited_metric_keys=[k for k in non_sup_summary if k in cand or non_sup_summary[k]["label"].lower() in cand.lower()],
-                        verification_passed=True,
-                        blocked_violations=[],
-                        generator_mode="gemini_verified",
+                        answer_markdown=cand, cited_metric_keys=cand_cited, verification_passed=True,
+                        blocked_violations=[], generator_mode="gemini_verified", answer_template=cand_t,
                     )
-                # Verification failed -> fall back to deterministic grounded answer with audit trail!
-                return CoachCopilotResponse(
-                    answer_markdown=det_text,
-                    cited_metric_keys=det_cited,
-                    verification_passed=True,
-                    blocked_violations=viols,
-                    generator_mode="deterministic_fallback_after_verifier_block",
-                )
-        except Exception:
-            pass
+            det_mode = "deterministic_fallback_after_verifier_block"
 
     ok_det, viols_det = verify_coach_response(det_text, fact_sheet)
+    if not ok_det:
+        return CoachCopilotResponse(
+            answer_markdown=SAFE_FALLBACK_TEXT, cited_metric_keys=[], verification_passed=True,
+            blocked_violations=ext_viols + viols_det, generator_mode="deterministic_safe_fallback",
+            answer_template=SAFE_FALLBACK_TEXT,
+        )
     return CoachCopilotResponse(
         answer_markdown=det_text,
         cited_metric_keys=det_cited,
-        verification_passed=ok_det,
-        blocked_violations=viols_det,
-        generator_mode="deterministic_grounded",
+        verification_passed=True,
+        blocked_violations=ext_viols,
+        generator_mode=det_mode,
+        answer_template=det_template,
     )

@@ -164,7 +164,8 @@ def run_v5_metrology_benchmark(n_seeds_per_cell: int = 8) -> Dict[str, Any]:
                         axis=-1,
                     )
                     j_cam_noisy = j_cam_clean + noise
-                    j_unc = np.full(j_cam_clean.shape[:2], float(np.hypot(sigma_xy, sigma_z * 0.55)))
+                    # Stated per-joint uncertainty = RMS 3D error (the meaning joint_world_cov gives it)
+                    j_unc = np.full(j_cam_clean.shape[:2], float(np.sqrt(2.0 * sigma_xy**2 + sigma_z**2)))
 
                     lm_noisy = project_mcc_landmarks(K, R, t, lm_keys, noise_px=1.0, rng=rng)
                     cal_est = calibrate_from_mcc_landmarks(lm_noisy, 1280, 720, K=K)

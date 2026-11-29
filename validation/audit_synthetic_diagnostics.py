@@ -135,7 +135,7 @@ def _stock_noise(shape: tuple, fps: float, rng: np.random.Generator, scale: floa
         ],
         axis=-1,
     )
-    return noise, float(np.hypot(sigma_xy, sigma_z * 0.55))
+    return noise, float(np.sqrt(2.0 * sigma_xy**2 + sigma_z**2))  # RMS 3D error, as joint_world_cov reads it
 
 
 def _rot_y(deg: float) -> np.ndarray:

@@ -1,25 +1,38 @@
-"""Stage 5: Definition-Matched Cohort Evaluator, Interval-Aware Cues, & Workload Guidance.
+"""Stage 5: verdicts, reference comparisons, drills, coaching story and compare story (spec 11.5).
 
-Fixes EXP-007:
-  - Section 6 & 7.8: Retires unvalidated 0-100 composite kinetic/durability scores (`score=None`)
-                     until externally validated against real reference outcomes; replaces them with
-                     definition-matched primary-source cohort comparisons and official ECB (2024) /
-                     Cricket Australia (2026) age-band workload guidance.
-  - B8 (S9): Enforces strict non-straddling printed-interval gating (`ci_low >= thresh` /
-             `ci_high <= thresh` AND `observability in (HIGH, MODERATE)`) on all strength/limiter cues,
-             routing interval-straddling observations cleanly to `inconclusive_observations`.
-  - B9 / B21: Eliminates single-metric 0.22 score loophole; upgrades `evaluate_repeatability` to
-              subtract mean measurement variance before reporting inter-delivery repeatability.
+Every status in the product comes from one function, `verdict(metric, reference, rule)`:
+- `not_visible` when the metric is suppressed or missing;
+- `no_reference` when no verified, definition-matched reference band applies to this bowler
+  (juniors, cross-sex, different definitions, outcome measures);
+- `uncertain` when the 95% interval straddles a band edge (or, for sign checks, zero);
+- otherwise the band status: `on_track` inside the cohort band (mean plus or minus one SD),
+  `watch` outside it, and, only where the cited cohort showed a direction with ball speed,
+  `strong` beyond the band on the faster side and `focus` more than two SD on the slower side.
+
+Nothing here is a medical assessment; elbow legality is permanently refused upstream (Stage 4).
 """
 
 from __future__ import annotations
 
 import math
 import re
-from typing import Dict, List, Optional, Set, Tuple
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .drills_library import drills_for_limiters
+from .metrics_dictionary import (
+    OUTCOME_KEYS,
+    VERDICT_MIN_FPS,
+    entry,
+    joints_for,
+    moment_event_for,
+    phase_for,
+    plain_label,
+    reference_band,
+    speed_direction,
+)
 from .schemas import (
     ActionStyleSummary,
     BiomechanicalFactSheet,
@@ -49,12 +62,15 @@ from .schemas import (
     IntervalType,
     KeyMoment,
     MetricEstimate,
+    MetricVerdict,
     MomentId,
     ObservabilityGrade,
     PillarScore,
     PitchCalibration,
     PrioritizedCue,
     QuadrantPlacement,
+    ReferenceBand,
+    SequenceSegmentPeak,
     StoryMetricRow,
     StoryNotice,
     StoryNotices,
@@ -67,84 +83,282 @@ from .schemas import (
     WorkloadContext,
     WorkloadGuidance,
 )
-from .stage3_kinematics import classify_action_portus
-from .stage3_v5_metrics import V5DeepBiomechBundle
+from .stage3_v5_metrics import SEQUENCE_PEAK_KEYS, V5DeepBiomechBundle, peak_order_verdict
+from .spell_analytics import per_ball_sigma
+from .stage4_uncertainty import PHYSICAL_CI_BOUNDS, change_interval
+from .workload_acwr import workload_guidance
+from .robustness_gates import (
+    apply_robustness_gates,
+    build_capture_check,
+    limiter_block_reason,
+    robustness_notices,
+)
+
+# ---------------------------------------------------------------------------------------------
+# The verdict function
+# ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class VerdictRule:
+    """How a metric is judged against its reference band.
+
+    direction: +1 when higher values went with faster balls in the cited cohort, -1 when lower
+        values did, 0 when no direction is sourced (then only on_track or watch are possible).
+    min_fps / fps: band verdicts need at least `min_fps` (timing metrics need 120 fps).
+    outcome: outcome measures (ball speed, line, length) get no status.
+    sign_test: judge only whether the interval excludes zero (order or direction checks with no
+        published band), giving `uncertain` or `no_reference` with a descriptive reason.
+    no_reference_reason: explanation used when `reference` is None.
+    positive_text / negative_text: descriptive words for sign tests.
+    physical_min / physical_max: the metric's physical range. When the band's faster-side edge sits at or
+        past it, no measurement can sit beyond the band, so `strong` is not offered and the reason says so.
+    """
+
+    direction: int = 0
+    min_fps: Optional[float] = None
+    fps: Optional[float] = None
+    outcome: bool = False
+    sign_test: bool = False
+    no_reference_reason: str = "No verified reference band matches this measurement."
+    positive_text: str = "positive"
+    negative_text: str = "negative"
+    physical_min: Optional[float] = None
+    physical_max: Optional[float] = None
+
+
+def _fmt(v: float, unit: str) -> str:
+    if unit in ("deg", "deg/s", "ms", "cm", "%", "% stature"):
+        return f"{v:.0f}"
+    if unit in ("m/s", "km/h", "kph"):
+        return f"{v:.1f}"
+    return f"{v:.2f}"
+
+
+def _unit_word(unit: str) -> str:
+    return {"deg": "deg", "% stature": "% of height", "deg/s": "deg/s"}.get(unit, unit)
+
+
+def verdict(metric: Optional[MetricEstimate], reference: Optional[ReferenceBand], rule: VerdictRule) -> MetricVerdict:
+    """The only place a status is decided (spec 11.5)."""
+    if metric is None or metric.suppressed or metric.value is None or metric.ci_low is None or metric.ci_high is None:
+        reason = (metric.suppression_reason if metric is not None and metric.suppression_reason else "Not measured on this clip.")
+        return MetricVerdict(status="not_visible", reason=reason, reference=None)
+
+    lo, hi, u = float(metric.ci_low), float(metric.ci_high), metric.unit
+    rng = f"{_fmt(lo, u)} to {_fmt(hi, u)} {_unit_word(u)}"
+
+    if rule.sign_test:
+        if lo <= 0.0 <= hi:
+            return MetricVerdict(status="uncertain", reason=f"The range ({rng}) includes zero, so this cannot be called either way.", reference=None)
+        word = rule.positive_text if lo > 0.0 else rule.negative_text
+        return MetricVerdict(status="no_reference", reason=f"The whole range ({rng}) is {word}. No published reference values exist for this.", reference=None)
+
+    if rule.outcome:
+        return MetricVerdict(
+            status="no_reference",
+            reason="This is an outcome, not a technique check, so no status is given against elite cohorts.",
+            reference=None,
+        )
+    if reference is None:
+        return MetricVerdict(status="no_reference", reason=rule.no_reference_reason, reference=None)
+    if reference.definition_match == "different":
+        return MetricVerdict(
+            status="no_reference",
+            reason=f"The closest published values ({reference.cohort}) measure something different, so they are context only.",
+            reference=reference,
+        )
+    if reference.lo is None or reference.hi is None:
+        return MetricVerdict(status="no_reference", reason="The source gives no spread for this value, so there is no band to compare with.", reference=reference)
+    if rule.min_fps is not None and rule.fps is not None and rule.fps < rule.min_fps:
+        frame_ms = 1000.0 / max(rule.fps, 1.0)
+        return MetricVerdict(
+            status="uncertain",
+            reason=f"Needs {rule.min_fps:.0f} fps or more for a verdict: at {rule.fps:.0f} fps one frame is {frame_ms:.0f} ms.",
+            reference=reference,
+        )
+
+    b_lo, b_hi = float(reference.lo), float(reference.hi)
+    band_txt = f"{_fmt(b_lo, u)} to {_fmt(b_hi, u)} {_unit_word(u)}"
+    sd = float(reference.sd) if reference.sd is not None else (b_hi - b_lo) / 2.0
+    mean = float(reference.mean) if reference.mean is not None else (b_lo + b_hi) / 2.0
+
+    # Region edges (ascending) and the status of each region.
+    no_strong_note = ""
+    if rule.direction > 0:
+        edges = [mean - 2.0 * sd, b_lo, b_hi]
+        statuses = ["focus", "watch", "on_track", "strong"]
+        if rule.physical_max is not None and b_hi >= rule.physical_max:
+            edges, statuses = edges[:2], statuses[:3]
+            no_strong_note = (
+                f" The top of the typical range is at or past the physical limit ({_fmt(rule.physical_max, u)} {_unit_word(u)}), "
+                "so no measurement can sit beyond it and this check has no Strong status."
+            )
+    elif rule.direction < 0:
+        edges = [b_lo, b_hi, mean + 2.0 * sd]
+        statuses = ["strong", "on_track", "watch", "focus"]
+        if rule.physical_min is not None and b_lo <= rule.physical_min:
+            edges, statuses = edges[1:], statuses[1:]
+            no_strong_note = (
+                f" The bottom of the typical range is at or past the physical limit ({_fmt(rule.physical_min, u)} {_unit_word(u)}), "
+                "so no measurement can sit beyond it and this check has no Strong status."
+            )
+    else:
+        edges = [b_lo, b_hi]
+        statuses = ["watch", "on_track", "watch"]
+
+    def _region(x: float) -> int:
+        for i, e in enumerate(edges):
+            if x < e:
+                return i
+        return len(edges)
+
+    r_lo, r_hi = _region(lo), _region(hi)
+    if r_lo != r_hi:
+        straddled = [e for e in edges if lo < e <= hi]
+        edge_txt = ", ".join(_fmt(e, u) for e in straddled)
+        return MetricVerdict(
+            status="uncertain",
+            reason=f"Too uncertain to call: your range ({rng}) crosses {edge_txt} {_unit_word(u)}, an edge of the typical range ({band_txt}) of {reference.cohort}.",
+            reference=reference,
+        )
+    status = statuses[r_lo]
+    if status == "on_track":
+        txt = f"Your range ({rng}) sits within the typical range ({band_txt}) of {reference.cohort}.{no_strong_note}"
+    elif status == "strong":
+        txt = f"Your range ({rng}) sits beyond the typical range ({band_txt}) on the side that went with faster balls in {reference.cohort}."
+    elif status == "focus":
+        txt = f"Your range ({rng}) sits more than two spreads from the average of {reference.cohort}, on the side that went with slower balls."
+    else:
+        side = "below" if hi < b_lo else "above"
+        txt = f"Your range ({rng}) sits {side} the typical range ({band_txt}) of {reference.cohort}. This describes a difference, not a fault."
+    return MetricVerdict(status=status, reason=txt, reference=reference)  # type: ignore[arg-type]
+
+
+# Sign-test rules for metrics with a meaningful zero but no published band.
+_SIGN_RULES: Dict[str, Tuple[str, str]] = {
+    "front_knee_change_ffc_br_deg": ("straightened (knee extended from landing to release)", "bent (knee flexed from landing to release)"),
+    "front_knee_change_deg": ("straightened from landing to release", "bent from landing to release"),
+    "seq_pelvis_to_thorax_lag_ms": ("positive: hips peaked before the chest", "negative: chest peaked before the hips"),
+    "seq_thorax_to_arm_lag_ms": ("positive: chest peaked before the arm", "negative: arm peaked before the chest"),
+}
+
+
+@dataclass(frozen=True)
+class VerdictContext:
+    sex: str = "male"
+    age_years: Optional[int] = None
+    fps: float = 30.0
+    right_arm: bool = True
+
+    @property
+    def is_junior(self) -> bool:
+        return self.age_years is not None and self.age_years < 18
+
+
+def rule_for(key: str, ctx: VerdictContext) -> VerdictRule:
+    if key in _SIGN_RULES:
+        pos, neg = _SIGN_RULES[key]
+        return VerdictRule(sign_test=True, positive_text=pos, negative_text=neg)
+    if ctx.is_junior:
+        why = "No junior reference with spreads by age band exists, and adult elite values do not apply to juniors."
+    elif str(ctx.sex).lower().startswith("f"):
+        why = "No verified female reference band matches this measurement."
+    else:
+        why = "No verified reference band matches this measurement."
+    phys_lo, phys_hi = PHYSICAL_CI_BOUNDS.get(key, (None, None))
+    return VerdictRule(
+        direction=speed_direction(key, ctx.sex),
+        min_fps=VERDICT_MIN_FPS.get(key),
+        fps=ctx.fps,
+        outcome=key in OUTCOME_KEYS,
+        no_reference_reason=why,
+        physical_min=phys_lo,
+        physical_max=phys_hi,
+    )
+
+
+def evaluate_metric(m: MetricEstimate, ctx: VerdictContext) -> MetricVerdict:
+    return verdict(m, reference_band(m.key, ctx.sex, ctx.age_years), rule_for(m.key, ctx))
+
+
+def _moment_frame(key: str, events: DeliveryEvents) -> Optional[int]:
+    if not events.is_complete_delivery:
+        return None
+    ev = moment_event_for(key)
+    if ev == "bfc":
+        return int(events.bfc.frame_idx)
+    if ev == "ffc":
+        return int(events.ffc.frame_idx)
+    if ev == "br":
+        return int(events.br.frame_idx)
+    if ev == "uah" and events.uah is not None:
+        return int(events.uah.frame_idx)
+    return None
+
+
+def apply_verdicts(metrics: Dict[str, MetricEstimate], ctx: VerdictContext, events: DeliveryEvents) -> Dict[str, MetricEstimate]:
+    """Attach a verdict to every metric and fill phase, plain_label, moment_frame and joints where empty."""
+    from .stage4_uncertainty import cap_grade_for_reference
+
+    out: Dict[str, MetricEstimate] = {}
+    for key, m in metrics.items():
+        v = evaluate_metric(m, ctx)
+        upd: Dict[str, object] = {"verdict": v}
+        if m.phase is None:
+            upd["phase"] = phase_for(key)
+        if not m.plain_label:
+            upd["plain_label"] = plain_label(key) or m.label
+        if m.moment_frame is None:
+            upd["moment_frame"] = _moment_frame(key, events)
+        if not m.joints:
+            upd["joints"] = joints_for(key, ctx.right_arm)
+        new_m = m.model_copy(update=upd)
+        if v.reference is not None and v.reference.definition_match != "different" and not new_m.suppressed:
+            new_m = cap_grade_for_reference(new_m, v.reference).model_copy(update={"verdict": v})
+        out[key] = new_m
+    return out
+
+
+def _context_for(fs: BiomechanicalFactSheet) -> VerdictContext:
+    wk = fs.workload_context
+    return VerdictContext(
+        sex=wk.sex,
+        age_years=wk.age_years,
+        fps=float(fs.audit.fps),
+        right_arm=fs.bowling_arm == BowlingArm.RIGHT,
+    )
+
+
+def metric_status(m: Optional[MetricEstimate], fs: BiomechanicalFactSheet) -> MetricVerdict:
+    """Verdict of a metric already in a fact sheet (stored verdict, or computed for v5 payloads)."""
+    if m is not None and m.verdict is not None:
+        return m.verdict
+    if m is None:
+        return verdict(None, None, VerdictRule())
+    return evaluate_metric(m, _context_for(fs))
+
+
+# ---------------------------------------------------------------------------------------------
+# Cohort comparisons, action type, kinematic sequence
+# ---------------------------------------------------------------------------------------------
 
 
 def _normal_cdf_pct(z: float) -> float:
     return round(50.0 * (1.0 + math.erf(z / math.sqrt(2.0))), 1)
 
 
-def build_cohort_comparisons(
-    metrics: Dict[str, MetricEstimate],
-    workload: WorkloadContext,
-) -> List[CohortComparison]:
-    """Compare verified non-suppressed metrics against published primary-source cohort distributions."""
-    is_female = workload.sex.lower().startswith("f")
-    # (key, cohort_name, mean, sd, definition_match, definition_note, source)
-    specs = [
-        (
-            "runup_speed_mps",
-            "Elite Female Fast (Felton 2019, n=20)" if is_female else "Elite Male Fast (Worthington 2013, n=20)",
-            4.81 if is_female else 5.83,
-            0.42 if is_female else 0.50,
-            "exact",
-            "Horizontal pelvis speed approaching BFC (+0.89 m/s ball speed per SD in Worthington 2013).",
-            "Worthington et al. (2013) / Felton et al. (2019)",
-        ),
-        (
-            "front_knee_br_deg",
-            "Elite Male Fast (Worthington 2013, n=20)",
-            165.0,
-            14.0,
-            "exact",
-            "Internal 3D front-knee angle at BR (+0.79 m/s ball speed per SD in Worthington 2013).",
-            "Worthington, King, & Ranson (2013), J. Applied Biomechanics",
-        ),
-        (
-            "trunk_flexion_delta_deg",
-            "Elite Male Fast (Worthington 2013, n=20)",
-            33.0,
-            7.5,
-            "proxy_global_frame",
-            "Global vertical trunk inclination change (proxy; Worthington measured upper-vs-lower trunk angle).",
-            "Worthington et al. (2013) [global-frame proxy]",
-        ),
-        (
-            "thorax_lat_flex_br_deg",
-            "Adolescent Uninjured Cohort (Bayne 2016, ages 14-19, n=13)",
-            40.0,
-            8.0,
-            "proxy_global_frame",
-            "Whole-trunk global tilt proxy. Note: Bayne (2016) studied adolescents (injured 50+-6 vs uninjured 40+-8); Alway (2021) adult study found injured bowlers LESS side-flexed at BR.",
-            "Bayne et al. (2016) [adolescents]; Alway et al. (2021) [adults]",
-        ),
-        (
-            "rear_hip_bfc_deg",
-            "Elite Adult Uninjured vs LBSI (Alway 2021, n=50)",
-            156.0,
-            9.0,
-            "proxy_trunk_vector",
-            "Trunk-to-thigh vector proxy (Alway 2021 measured 3D pelvis-to-thigh: uninjured 156+-9 vs LBSI 146+-10 deg; 88% in-sample vs 78% base rate).",
-            "Alway et al. (2021), MSSE [trunk-thigh proxy]",
-        ),
-        (
-            "shoulder_counter_rotation_deg",
-            "AIS Fast-Bowling Cohort (Portus 2001/2004, n=42)",
-            22.0,
-            10.0,
-            "exact",
-            "AIS mixed-action threshold is >=30 deg (retrospective link in Portus 2004; no prospective LBSI link in Alway 2021).",
-            "Portus et al. (2001/2004); Alway et al. (2021)",
-        ),
-    ]
-
+def build_cohort_comparisons(metrics: Dict[str, MetricEstimate]) -> List[CohortComparison]:
+    """Comparisons for metrics whose verdict carries a definition-matched reference. Percentiles use the interval."""
     comps: List[CohortComparison] = []
-    for key, cname, mean_v, sd_v, dmatch, dnote, src in specs:
-        m = metrics.get(key)
-        if m is None or m.suppressed or m.value is None or m.ci_low is None or m.ci_high is None:
+    for key, m in metrics.items():
+        v = m.verdict
+        if v is None or v.reference is None or m.suppressed or m.value is None or m.ci_low is None or m.ci_high is None:
             continue
-        z = (m.value - mean_v) / max(sd_v, 1e-6)
+        ref = v.reference
+        if ref.definition_match == "different" or ref.mean is None or ref.sd is None or ref.sd <= 0:
+            continue
+        z = (m.value - ref.mean) / ref.sd
         comps.append(
             CohortComparison(
                 metric_key=key,
@@ -153,62 +367,265 @@ def build_cohort_comparisons(
                 ci_low=m.ci_low,
                 ci_high=m.ci_high,
                 unit=m.unit,
-                cohort_name=cname,
-                cohort_mean=mean_v,
-                cohort_sd=sd_v,
+                cohort_name=ref.cohort,
+                cohort_mean=ref.mean,
+                cohort_sd=ref.sd,
                 z_score=round(z, 2),
                 percentile_approx=_normal_cdf_pct(z),
-                definition_match=dmatch,  # type: ignore[arg-type]
-                definition_note=dnote,
-                source=src,
+                definition_match=ref.definition_match,
+                definition_note=m.definition_note,
+                source=ref.source,
+                cohort_n=ref.n,
+                percentile_ci_low=_normal_cdf_pct((m.ci_low - ref.mean) / ref.sd),
+                percentile_ci_high=_normal_cdf_pct((m.ci_high - ref.mean) / ref.sd),
             )
         )
     return comps
 
 
+ACTION_SCHEME_NOTE = (
+    "Scheme used: Portus et al. (2004): side-on below 210 deg shoulder alignment at back-foot landing, semi-open "
+    "210 to 240, front-on above 240, mixed when shoulder counter-rotation or hip-shoulder separation is 30 deg or more. "
+    "Published schemes disagree (mixed-action cut-offs of 20, 30 and 40 deg are all in use). Action type is a "
+    "description only: a prospective study found no link between counter-rotation and back injury (Alway 2021)."
+)
+_SCR_CUT = 30.0
+_SEP_CUT = 30.0
+
+
+def _measured(m: Optional[MetricEstimate]) -> bool:
+    return m is not None and not m.suppressed and m.value is not None and m.ci_low is not None and m.ci_high is not None
+
+
+def classify_action_type(metrics: Dict[str, MetricEstimate]) -> Tuple[BowlerActionClass, str]:
+    """Interval-gated Portus (2004) action type. Returns (class, plain explanation)."""
+    scr = metrics.get("shoulder_counter_rotation_deg")
+    sep = metrics.get("hip_shoulder_sep_bfc_deg")
+    sho = metrics.get("shoulder_alignment_bfc_deg")
+    if not _measured(scr):
+        return BowlerActionClass.UNKNOWN, "Shoulder counter-rotation was not measured on this clip, so action type is not reported."
+    assert scr is not None
+    if scr.ci_low >= _SCR_CUT:  # type: ignore[operator]
+        return BowlerActionClass.MIXED, f"Shoulder counter-rotation range ({scr.ci_low:.0f} to {scr.ci_high:.0f} deg) sits wholly at or above {_SCR_CUT:.0f} deg."
+    if _measured(sep) and min(abs(sep.ci_low), abs(sep.ci_high)) >= _SEP_CUT and not (sep.ci_low <= 0.0 <= sep.ci_high):  # type: ignore[union-attr,operator,arg-type]
+        return BowlerActionClass.MIXED, f"Hip-shoulder separation range sits wholly at or beyond {_SEP_CUT:.0f} deg."
+    if scr.ci_high >= _SCR_CUT:  # type: ignore[operator]
+        return BowlerActionClass.UNKNOWN, f"Too uncertain to call: the counter-rotation range ({scr.ci_low:.0f} to {scr.ci_high:.0f} deg) crosses {_SCR_CUT:.0f} deg."
+    if not _measured(sep):
+        return BowlerActionClass.UNKNOWN, "Hip-shoulder separation was not measured, so a mixed action cannot be ruled out."
+    assert sep is not None
+    if max(abs(sep.ci_low), abs(sep.ci_high)) >= _SEP_CUT:  # type: ignore[arg-type]
+        return BowlerActionClass.UNKNOWN, f"Too uncertain to call: the hip-shoulder separation range crosses {_SEP_CUT:.0f} deg."
+    if not _measured(sho):
+        return BowlerActionClass.UNKNOWN, "Shoulder alignment at back-foot landing was not measured."
+    assert sho is not None
+    lo, hi = float(sho.ci_low), float(sho.ci_high)  # type: ignore[arg-type]
+    if hi < 210.0:
+        return BowlerActionClass.SIDE_ON, f"Shoulder alignment range ({lo:.0f} to {hi:.0f} deg) sits wholly below 210 deg, and counter-rotation stays below {_SCR_CUT:.0f} deg."
+    if lo >= 210.0 and hi <= 240.0:
+        return BowlerActionClass.SEMI_OPEN, f"Shoulder alignment range ({lo:.0f} to {hi:.0f} deg) sits wholly within 210 to 240 deg, and counter-rotation stays below {_SCR_CUT:.0f} deg."
+    if lo > 240.0:
+        return BowlerActionClass.FRONT_ON, f"Shoulder alignment range ({lo:.0f} to {hi:.0f} deg) sits wholly above 240 deg, and counter-rotation stays below {_SCR_CUT:.0f} deg."
+    return BowlerActionClass.UNKNOWN, f"Too uncertain to call: the shoulder alignment range ({lo:.0f} to {hi:.0f} deg) crosses a scheme boundary (210 or 240 deg)."
+
+
+_SEQUENCE_LABEL_STATUS: Dict[str, Tuple[str, CheckpointStatus]] = {
+    "unmeasurable": ("Sequence not measured on this clip", "not_visible"),
+    "order_not_resolvable": ("Order not resolvable", "uncertain"),
+    "proximal_to_distal": ("Hips, then chest, then arm", "no_reference"),
+    "out_of_order": ("Measured order differs from hips, chest, arm", "no_reference"),
+}
+
+
+def sequence_from_peaks(
+    v5m: Dict[str, MetricEstimate], segments: Optional[Sequence[SequenceSegmentPeak]],
+) -> Tuple[str, str, CheckpointStatus]:
+    """Kinematic-sequence verdict from the hips, chest and arm peak-time intervals.
+
+    Returns (SequenceVerdict, plain label, status). The rule is `stage3_v5_metrics.peak_order_verdict`: the order
+    is called only where the peak-time 95% intervals do not overlap (spec 11.5). The peak metrics are taken from
+    `v5m`, so a peak withheld by a later gate (frame rate, robustness) makes the sequence unmeasurable. The
+    millisecond gaps are never reported (`SEQUENCE_LAG_REASON`).
+    """
+    peaks = [
+        s.model_copy(update={"peak_dps": v5m.get(SEQUENCE_PEAK_KEYS[s.segment], s.peak_dps)}) for s in (segments or [])
+    ]
+    sv = peak_order_verdict(peaks)
+    label, status = _SEQUENCE_LABEL_STATUS[sv]
+    return sv, label, status
+
+
+# ---------------------------------------------------------------------------------------------
+# Cues, drills, workload
+# ---------------------------------------------------------------------------------------------
+
+
 def build_workload_guidance(workload: WorkloadContext) -> Optional[WorkloadGuidance]:
-    """Provide official ECB (2024) / Cricket Australia (2026) age-band workload limits (no risk score)."""
-    if workload.age_years is None and workload.bowls_per_week is None:
+    """Published ECB 2025 / CA 2026 caps for this age (no adult caps exist; no risk score)."""
+    return workload_guidance(workload.age_years, workload.bowls_per_week, bool(workload.recent_growth_spurt))
+
+
+def _all_with_verdicts(metrics: Dict[str, MetricEstimate], v5: Dict[str, MetricEstimate], v6: Dict[str, MetricEstimate]) -> Dict[str, MetricEstimate]:
+    return {**v6, **v5, **metrics}
+
+
+_STATUS_PRIORITY = {"focus": 0, "watch": 1}
+
+
+def _limiters(all_m: Dict[str, MetricEstimate]) -> List[Tuple[str, str, MetricEstimate]]:
+    """(key, side, metric) for watch/focus verdicts, focus first, then by distance from the band."""
+    out: List[Tuple[float, int, str, str, MetricEstimate]] = []
+    for k, m in all_m.items():
+        v = m.verdict
+        if v is None or v.status not in _STATUS_PRIORITY or v.reference is None or m.value is None:
+            continue
+        ref = v.reference
+        mean = ref.mean if ref.mean is not None else ((ref.lo or 0.0) + (ref.hi or 0.0)) / 2.0
+        sd = ref.sd if ref.sd else 1.0
+        side = "below" if m.value < mean else "above"
+        out.append((-abs(m.value - mean) / sd, _STATUS_PRIORITY[v.status], k, side, m))
+    out.sort(key=lambda x: (x[1], x[0]))
+    return [(k, side, m) for _, _, k, side, m in out]
+
+
+def _cues_from_verdicts(all_m: Dict[str, MetricEstimate]) -> Tuple[List[PrioritizedCue], List[PrioritizedCue], List[PrioritizedCue]]:
+    strengths: List[PrioritizedCue] = []
+    limiters: List[PrioritizedCue] = []
+    uncertain: List[PrioritizedCue] = []
+    for k, side, m in _limiters(all_m):
+        assert m.verdict is not None
+        limiters.append(PrioritizedCue(
+            category="limiter",
+            title=f"{m.plain_label or m.label}: {side} the reference range",
+            evidence_metrics=[k],
+            biomechanical_mechanism=m.verdict.reason,
+            actionable_recommendation="See the suggested drill, then re-film from the same view to check for a real change.",
+        ))
+    for k, m in all_m.items():
+        v = m.verdict
+        if v is None:
+            continue
+        if v.status == "strong":
+            strengths.append(PrioritizedCue(
+                category="strength", title=f"{m.plain_label or m.label}: beyond the typical range on the faster side",
+                evidence_metrics=[k], biomechanical_mechanism=v.reason, actionable_recommendation="Keep doing what you are doing.",
+            ))
+        elif v.status == "uncertain" and v.reference is not None:
+            uncertain.append(PrioritizedCue(
+                category="inconclusive", title=f"{m.plain_label or m.label}: too uncertain to call",
+                evidence_metrics=[k], biomechanical_mechanism=v.reason,
+                actionable_recommendation="Film at 120 to 240 fps from a steady tripod in the view this metric needs to narrow the range.",
+            ))
+    return strengths[:3], limiters[:4], uncertain[:6]
+
+
+def build_corrective_drills(all_m: Dict[str, MetricEstimate]) -> List[CorrectiveDrill]:
+    """Drills only for measured limiters (verdict watch or focus), from the shared drill library (U12)."""
+    pairs = [(k, side) for k, side, _ in _limiters(all_m)]
+    out: List[CorrectiveDrill] = []
+    for d in drills_for_limiters(pairs):
+        out.append(CorrectiveDrill(
+            id=d["id"],
+            target_limiter_metric=d["for_metric_key"],
+            title=d["title"],
+            cue_focus=d["cues"][0] if d["cues"] else d["title"],
+            setup_steps=list(d["steps"]) + [f"Move on when: {d['exit_criterion']}"],
+            literature_basis=d["evidence"],
+            caution_note=d["caution"],
+        ))
+    return out
+
+
+def _capture_upgrades(metrics: Dict[str, MetricEstimate], audit: VideoAudit, cal: PitchCalibration, events: DeliveryEvents) -> List[PrioritizedCue]:
+    upgrades: List[PrioritizedCue] = []
+    if not events.is_complete_delivery:
+        upgrades.append(PrioritizedCue(
+            category="capture_upgrade", title="Record the whole delivery through the follow-through",
+            evidence_metrics=["front_knee_br_deg", "thorax_lat_flex_br_deg"],
+            biomechanical_mechanism="No clear overhead ball release was seen (the clip was cut short, gather only, or frozen).",
+            actionable_recommendation="Record one unedited clip from three steps before back-foot landing to three steps after release.",
+        ))
+    if audit.timebase_unreliable:
+        upgrades.append(PrioritizedCue(
+            category="capture_upgrade", title="Use the original slow-motion file (no retimed exports)",
+            evidence_metrics=["runup_speed_mps", "peak_arm_angular_vel_dps"],
+            biomechanical_mechanism=f"Clip timing is {audit.timebase_status} ({audit.held_frame_ratio:.0%} repeated frames).",
+            actionable_recommendation="Share the original 120 or 240 fps camera-roll file, without app slow-motion effects or freeze frames.",
+        ))
+    if audit.fps < 100.0:
+        upgrades.append(PrioritizedCue(
+            category="capture_upgrade", title="Switch the phone to slow motion (120 to 240 fps)",
+            evidence_metrics=["peak_arm_angular_vel_dps", "delayed_arm_ffc_deg"],
+            biomechanical_mechanism=f"Effective rate is {audit.fps:.1f} fps (about {audit.est_arm_deg_per_frame:.0f} deg of arm travel per frame).",
+            actionable_recommendation="Record outdoors in 1080p at 240 fps slow motion.",
+        ))
+    if cal.is_intrinsics_calibrated and cal.is_panning_camera:
+        upgrades.append(PrioritizedCue(
+            category="capture_upgrade", title="Lock the camera on a tripod (no panning)",
+            evidence_metrics=["runup_speed_mps", "stride_length_pct_stature", "follow_through_drift_deg"],
+            biomechanical_mechanism="The pitch was calibrated, but the camera panned, so ground distances and speeds cannot be measured.",
+            actionable_recommendation="Lock the tripod head during the delivery so the stumps stay still in the frame.",
+        ))
+    elif cal.is_panning_camera or not cal.is_metric_calibrated:
+        upgrades.append(PrioritizedCue(
+            category="capture_upgrade", title="Use a steady tripod with both sets of stumps or the creases in view",
+            evidence_metrics=["runup_speed_mps", "stride_length_pct_stature", "follow_through_drift_deg"],
+            biomechanical_mechanism="Calibrating the camera from the creases or stumps unlocks run-up speed, stride and release position.",
+            actionable_recommendation="Mount the phone on a steady tripod with the creases and stumps visible.",
+        ))
+    suppressed_coronal = any(metrics[k].suppressed for k in ("thorax_lat_flex_br_deg", "pelvic_drop_ffc_deg") if k in metrics)
+    suppressed_sagittal = any(metrics[k].suppressed for k in ("front_knee_br_deg", "trunk_flexion_delta_deg") if k in metrics)
+    az_abs = abs(cal.azimuth_deg) % 360.0
+    az_abs = 360.0 - az_abs if az_abs > 180.0 else az_abs
+    if suppressed_coronal and abs(math.cos(math.radians(az_abs))) < 0.65:
+        upgrades.append(PrioritizedCue(
+            category="capture_upgrade", title="Add a camera behind the bowler",
+            evidence_metrics=["thorax_lat_flex_br_deg", "pelvic_drop_ffc_deg"],
+            biomechanical_mechanism="A side-on camera cannot see sideways trunk bend or hip tilt.",
+            actionable_recommendation="Place a phone at waist height behind the bowler, in line with middle stump.",
+        ))
+    if suppressed_sagittal and abs(math.sin(math.radians(az_abs))) < 0.65:
+        upgrades.append(PrioritizedCue(
+            category="capture_upgrade", title="Add a side-on camera",
+            evidence_metrics=["front_knee_br_deg", "trunk_flexion_delta_deg", "delayed_arm_ffc_deg"],
+            biomechanical_mechanism="Behind or front-on cameras cannot see the front knee or forward trunk lean clearly.",
+            actionable_recommendation="Place a phone 8 to 12 m away, square to the popping crease, with the whole body in frame.",
+        ))
+    return upgrades[:4]
+
+
+def evaluate_repeatability(fact_sheets: List[BiomechanicalFactSheet]) -> Optional[PillarScore]:
+    """Ball-to-ball spread after removing per-ball measurement noise.
+
+    The literature accuracy floor is shared by every ball from one setup and cannot create ball-to-ball
+    spread, so only the clip-specific part of each ball's sigma (`sigma_random`) is removed (N13).
+    """
+    if len(fact_sheets) < 3:
         return None
-    age = workload.age_years
-    if age is None:
-        band, spell, day, wk = "Adult (unspecified age)", None, None, 240
-    elif age <= 13:
-        band, spell, day, wk = "U13 (<=13 yrs)", 30, 60, 120
-    elif age <= 15:
-        band, spell, day, wk = "U15 (14-15 yrs)", 36, 72, 150
-    elif age <= 17:
-        band, spell, day, wk = "U17 (16-17 yrs)", 42, 84, 180
-    elif age <= 19:
-        band, spell, day, wk = "U19 (18-19 yrs)", 42, 108, 210
-    else:
-        band, spell, day, wk = "Adult (20+ yrs)", None, None, 240
-
-    notes = []
-    if workload.bowls_per_week is not None and wk is not None:
-        if workload.bowls_per_week > wk:
-            notes.append(
-                f"Reported weekly load ({workload.bowls_per_week} balls/wk) exceeds general {band} guideline "
-                f"(~{wk} balls/wk); manage acute spikes gradually."
-            )
-        else:
-            notes.append(
-                f"Reported weekly load ({workload.bowls_per_week} balls/wk) is within general {band} guideline "
-                f"(~{wk} balls/wk)."
-            )
-    else:
-        notes.append(f"Reference workload guideline for {band}; avoid sudden >20-30% week-to-week spikes.")
-    if workload.recent_growth_spurt:
-        notes.append("Recent growth spurt flagged: adolescent bone-load tolerance is transiently lower.")
-
-    return WorkloadGuidance(
-        age_band=band,
-        governing_body_source="ECB Recreational Fast Bowling Guidance (2024) & Cricket Australia Junior Guidelines (2026)",
-        max_balls_per_spell=spell,
-        max_balls_per_day=day,
-        max_balls_per_week=wk,
-        current_bowls_per_week=workload.bowls_per_week,
-        status_note=" ".join(notes),
+    tracked_keys = ["front_knee_br_deg", "trunk_flexion_delta_deg", "thorax_lat_flex_br_deg", "stride_length_pct_stature", "release_height_m"]
+    used: List[str] = []
+    for k in tracked_keys:
+        entries = [fs.metrics[k] for fs in fact_sheets if k in fs.metrics and not fs.metrics[k].suppressed and fs.metrics[k].value is not None]
+        if len(entries) >= 3:
+            vals = np.array([e.value for e in entries], dtype=np.float64)
+            per_ball = np.array([per_ball_sigma(e) ** 2 for e in entries], dtype=np.float64)
+            obs_var = float(np.var(vals, ddof=1))
+            true_sd = math.sqrt(max(obs_var - float(np.mean(per_ball)), 0.0))
+            noise_sd = math.sqrt(float(np.mean(per_ball)))
+            if true_sd <= 0.0:
+                used.append(f"{k} (spread below measurement noise: at most {noise_sd:.2f})")
+            else:
+                used.append(f"{k} (raw SD {math.sqrt(obs_var):.2f}, after per-ball noise {true_sd:.2f})")
+    if not used:
+        return None
+    return PillarScore(
+        name="Ball-to-ball spread",
+        score=None,
+        ci_half_width=None,
+        status_label="Descriptive spread after removing per-ball measurement noise",
+        contributing_metrics=used,
+        missing_or_suppressed_metrics=[],
+        summary=f"Across {len(fact_sheets)} balls, spread computed for {len(used)} metrics ({'; '.join(used)}).",
     )
 
 
@@ -219,563 +636,42 @@ def _retired_pillar(name: str, metrics: Dict[str, MetricEstimate], tracked_keys:
         name=name,
         score=None,
         ci_half_width=None,
-        status_label="Retired (Unvalidated Composite — See Verified Metrics & Cohort Norms)",
+        status_label="Retired: unvalidated composite (see the individual metrics)",
         contributing_metrics=used,
         missing_or_suppressed_metrics=missing,
-        summary=(
-            f"0-100 composite scores are retired until validated against external ground-truth outcomes "
-            f"({len(used)}/{len(tracked_keys)} underlying metrics observable)."
-        ),
+        summary=f"0 to 100 composite scores are retired until validated against outside measurements ({len(used)} of {len(tracked_keys)} underlying metrics measured).",
     )
 
 
 def _retired_quadrant() -> QuadrantPlacement:
     return QuadrantPlacement(
-        kinetic_efficiency_x=None,
-        kinetic_efficiency_ci=None,
-        durability_safety_y=None,
-        durability_safety_ci=None,
-        quadrant_label="Retired (See Individual Verified Metrics & Cohort Comparisons)",
-        interpretation=(
-            "Composite 2D quadrant placement is disabled until underlying metrics are calibrated against "
-            "external biomechanical & workload outcomes."
-        ),
+        quadrant_label="Retired (see the individual metrics)",
+        interpretation="The two-axis composite placement is switched off until its inputs are validated against outside measurements.",
     )
 
 
-def _gate_action_class(
-    raw_action_class: BowlerActionClass,
-    metrics: Dict[str, MetricEstimate],
-) -> BowlerActionClass:
-    """Gate action classification on HIGH/MODERATE observable transverse alignment."""
-    sho = metrics.get("shoulder_alignment_bfc_deg")
-    pelv = metrics.get("pelvis_alignment_bfc_deg")
-    scr = metrics.get("shoulder_counter_rotation_deg")
+def withhold_below_min_fps(metrics: Dict[str, MetricEstimate], fps: float) -> Dict[str, MetricEstimate]:
+    """Withhold every reported metric whose dictionary `min_fps` is above the clip's frame rate.
 
-    if sho is None or sho.suppressed or sho.value is None or sho.observability not in (ObservabilityGrade.HIGH, ObservabilityGrade.MODERATE):
-        return BowlerActionClass.UNKNOWN
-    if scr is not None and not scr.suppressed and scr.value is not None and scr.observability in (ObservabilityGrade.HIGH, ObservabilityGrade.MODERATE):
-        p_val = pelv.value if (pelv is not None and not pelv.suppressed and pelv.value is not None) else sho.value
-        return classify_action_portus(sho.value, p_val, scr.value)
-    # Without reliable SCR we cannot rule out MIXED action honestly
-    return BowlerActionClass.UNKNOWN
-
-
-def _clears_upper(m: Optional[MetricEstimate], thresh: float) -> Tuple[bool, bool]:
-    """Return (cleared_interval, straddled_point_only) for upper-tail threshold `value >= thresh`."""
-    if m is None or m.suppressed or m.value is None or m.ci_low is None or m.ci_high is None:
-        return False, False
-    if m.observability not in (ObservabilityGrade.HIGH, ObservabilityGrade.MODERATE):
-        return False, (m.value >= thresh)
-    if m.ci_low >= thresh:
-        return True, False
-    if m.value >= thresh:
-        return False, True
-    return False, False
-
-
-def _clears_lower(m: Optional[MetricEstimate], thresh: float) -> Tuple[bool, bool]:
-    """Return (cleared_interval, straddled_point_only) for lower-tail threshold `value <= thresh`."""
-    if m is None or m.suppressed or m.value is None or m.ci_low is None or m.ci_high is None:
-        return False, False
-    if m.observability not in (ObservabilityGrade.HIGH, ObservabilityGrade.MODERATE):
-        return False, (m.value <= thresh)
-    if m.ci_high <= thresh:
-        return True, False
-    if m.value <= thresh:
-        return False, True
-    return False, False
-
-
-def _clears_abs_upper(m: Optional[MetricEstimate], thresh: float) -> Tuple[bool, bool]:
-    """Return (cleared_interval, straddled_point_only) for two-sided `|value| >= thresh`."""
-    if m is None or m.suppressed or m.value is None or m.ci_low is None or m.ci_high is None:
-        return False, False
-    if m.observability not in (ObservabilityGrade.HIGH, ObservabilityGrade.MODERATE):
-        return False, (abs(m.value) >= thresh)
-    min_abs = 0.0 if (m.ci_low <= 0.0 <= m.ci_high) else min(abs(m.ci_low), abs(m.ci_high))
-    if min_abs >= thresh:
-        return True, False
-    if abs(m.value) >= thresh:
-        return False, True
-    return False, False
-
-
-def _extract_prioritized_cues(
-    metrics: Dict[str, MetricEstimate],
-    audit: VideoAudit,
-    cal: PitchCalibration,
-    events: DeliveryEvents,
-) -> Tuple[List[PrioritizedCue], List[PrioritizedCue], List[PrioritizedCue], List[PrioritizedCue]]:
-    """Extract strictly interval-cleared strengths & limiters plus inconclusive observations & capture upgrades."""
-    strengths: List[PrioritizedCue] = []
-    limiters: List[PrioritizedCue] = []
-    inconclusive: List[PrioritizedCue] = []
-    upgrades: List[PrioritizedCue] = []
-
-    def _add_inconclusive(title: str, m: MetricEstimate, thresh_desc: str) -> None:
-        inconclusive.append(
-            PrioritizedCue(
-                category="inconclusive",
-                title=f"Inconclusive: {title}",
-                evidence_metrics=[m.key],
-                biomechanical_mechanism=(
-                    f"Point estimate ({m.value:.1f} {m.unit}) sits past {thresh_desc}, but its interval "
-                    f"[{m.ci_low:.1f}, {m.ci_high:.1f}] (observability={m.observability.value}) straddles the threshold."
-                ),
-                actionable_recommendation="Record at higher FPS (120-240 fps) or with calibrated pitch landmarks to narrow uncertainty before acting.",
-            )
-        )
-
-    # 1. Front knee at BR & knee change (strict interval clearance -> eliminates S9 51/53 false alarms!)
-    fk_br = metrics.get("front_knee_br_deg")
-    fk_ch = metrics.get("front_knee_change_deg")
-    ch_collapse, ch_collapse_inc = _clears_lower(fk_ch, -10.0)
-    if ch_collapse and fk_ch is not None:
-        limiters.append(
-            PrioritizedCue(
-                category="limiter",
-                title="Front-Knee Collapse During Delivery (FFC -> BR)",
-                evidence_metrics=["front_knee_change_deg"],
-                biomechanical_mechanism=(
-                    f"Front knee flexed across delivery (change={fk_ch.value:.1f} deg, interval "
-                    f"[{fk_ch.ci_low:.1f}, {fk_ch.ci_high:.1f}], strictly <= -10 deg), indicating a flexor-collapse braking pattern."
-                ),
-                actionable_recommendation="Develop eccentric single-leg braking strength and cue driving hip extension over a braced front leg.",
-            )
-        )
-    elif ch_collapse_inc and fk_ch is not None:
-        _add_inconclusive("Front-Knee Collapse (FFC -> BR)", fk_ch, "<= -10 deg")
-
-    fk_strong, _ = _clears_upper(fk_br, 160.0)
-    fk_yield, fk_yield_inc = _clears_lower(fk_br, 150.0)
-    if fk_strong and not ch_collapse and fk_br is not None:
-        strengths.append(
-            PrioritizedCue(
-                category="strength",
-                title="Strong Front-Leg Bracing at Release",
-                evidence_metrics=["front_knee_br_deg"],
-                biomechanical_mechanism=(
-                    f"Front knee angle at release ({fk_br.value:.1f} deg, interval [{fk_br.ci_low:.1f}, {fk_br.ci_high:.1f}]) "
-                    "clears 160 deg, providing a firm braking lever associated with higher ball speed (Worthington 2013)."
-                ),
-                actionable_recommendation="Maintain eccentric quadriceps/hamstring braking capacity and consistent stride length.",
-            )
-        )
-    elif fk_yield and fk_br is not None:
-        limiters.append(
-            PrioritizedCue(
-                category="limiter",
-                title="Front-Knee Flexion / Yielding at Release",
-                evidence_metrics=["front_knee_br_deg"],
-                biomechanical_mechanism=(
-                    f"Front knee at release ({fk_br.value:.1f} deg, interval [{fk_br.ci_low:.1f}, {fk_br.ci_high:.1f}]) "
-                    "stays strictly below 150 deg, absorbing braking impulse instead of transferring linear momentum."
-                ),
-                actionable_recommendation="Review stride length (avoid over-striding) and build eccentric lead-leg stiffness.",
-            )
-        )
-    elif fk_yield_inc and fk_br is not None:
-        _add_inconclusive("Front-Knee Yielding at Release", fk_br, "< 150 deg")
-
-    # 2. Global trunk flexion change (FFC -> BR)
-    tf_d = metrics.get("trunk_flexion_delta_deg")
-    tf_strong, _ = _clears_upper(tf_d, 26.0)
-    tf_lim, tf_lim_inc = _clears_lower(tf_d, 18.0)
-    if tf_strong and tf_d is not None:
-        strengths.append(
-            PrioritizedCue(
-                category="strength",
-                title="Effective Forward Trunk Flexion (FFC -> BR)",
-                evidence_metrics=["trunk_flexion_delta_deg"],
-                biomechanical_mechanism=(
-                    f"Global sagittal trunk inclination increased by {tf_d.value:.1f} deg (interval "
-                    f"[{tf_d.ci_low:.1f}, {tf_d.ci_high:.1f}]), cleanly exceeding 26 deg."
-                ),
-                actionable_recommendation="Preserve forward trunk flexion timing over the braced front leg.",
-            )
-        )
-    elif tf_lim and tf_d is not None:
-        limiters.append(
-            PrioritizedCue(
-                category="limiter",
-                title="Limited Forward Trunk Flexion (FFC -> BR)",
-                evidence_metrics=["trunk_flexion_delta_deg"],
-                biomechanical_mechanism=(
-                    f"Global sagittal trunk flexion change ({tf_d.value:.1f} deg, interval [{tf_d.ci_low:.1f}, {tf_d.ci_high:.1f}]) "
-                    "is strictly below 18 deg, limiting linear-to-angular momentum transfer."
-                ),
-                actionable_recommendation="Pair front-leg bracing with dynamic chest-drive drills through release.",
-            )
-        )
-    elif tf_lim_inc and tf_d is not None:
-        _add_inconclusive("Limited Forward Trunk Flexion", tf_d, "< 18 deg")
-
-    # 3. Delayed bowling arm at FFC (only at >=90 fps)
-    da = metrics.get("delayed_arm_ffc_deg")
-    da_strong, _ = _clears_upper(da, 128.0)
-    da_early, da_early_inc = _clears_lower(da, 105.0)
-    if da_strong and da is not None:
-        strengths.append(
-            PrioritizedCue(
-                category="strength",
-                title="Well-Delayed Bowling Arm at FFC",
-                evidence_metrics=["delayed_arm_ffc_deg"],
-                biomechanical_mechanism=(
-                    f"Bowling arm remained {da.value:.1f} deg behind global vertical at FFC (interval "
-                    f"[{da.ci_low:.1f}, {da.ci_high:.1f}]), supporting late proximal-to-distal acceleration."
-                ),
-                actionable_recommendation="Retain late arm acceleration rhythm under high-effort spells.",
-            )
-        )
-    elif da_early and da is not None:
-        limiters.append(
-            PrioritizedCue(
-                category="limiter",
-                title="Early Bowling-Arm Circumduction at FFC",
-                evidence_metrics=["delayed_arm_ffc_deg"],
-                biomechanical_mechanism=(
-                    f"Bowling arm delay at FFC ({da.value:.1f} deg, interval [{da.ci_low:.1f}, {da.ci_high:.1f}]) "
-                    "is strictly below 105 deg, suggesting arm acceleration begins ahead of front-foot block."
-                ),
-                actionable_recommendation="Practice gather-to-FFC separation drills keeping the bowling hand back until FFC.",
-            )
-        )
-    elif da_early_inc and da is not None:
-        _add_inconclusive("Early Bowling-Arm Circumduction", da, "< 105 deg")
-
-    # 4. Shoulder Counter-Rotation (Portus 2001/2004 AIS mixed threshold >=30 deg; strict interval clearance!)
-    scr = metrics.get("shoulder_counter_rotation_deg")
-    scr_high, scr_inc = _clears_upper(scr, 30.0)
-    if scr_high and scr is not None:
-        limiters.append(
-            PrioritizedCue(
-                category="limiter",
-                title="Mixed-Action Shoulder Counter-Rotation (>=30 deg)",
-                evidence_metrics=["shoulder_counter_rotation_deg"],
-                biomechanical_mechanism=(
-                    f"Shoulder counter-rotation ({scr.value:.1f} deg, interval [{scr.ci_low:.1f}, {scr.ci_high:.1f}]) "
-                    "strictly clears the 30-degree AIS mixed-action threshold (Portus 2001/2004 retrospective; "
-                    "note Alway 2021 prospective adult study did not find an independent SCR-LBSI association)."
-                ),
-                actionable_recommendation="Align hips and shoulders coherently at BFC to minimize abrupt upper-trunk recoil.",
-            )
-        )
-    elif scr_inc and scr is not None:
-        _add_inconclusive("Mixed-Action Shoulder Counter-Rotation", scr, ">= 30 deg")
-
-    # 5. Global trunk lateral inclination at BR (honestly caveat adolescent vs adult literature!)
-    lf_br = metrics.get("thorax_lat_flex_br_deg")
-    lf_high, lf_high_inc = _clears_upper(lf_br, 48.0)
-    if lf_high and lf_br is not None:
-        limiters.append(
-            PrioritizedCue(
-                category="limiter",
-                title="High Global Contralateral Trunk Inclination at Release",
-                evidence_metrics=["thorax_lat_flex_br_deg"],
-                biomechanical_mechanism=(
-                    f"Global contralateral trunk inclination at BR ({lf_br.value:.1f} deg, interval "
-                    f"[{lf_br.ci_low:.1f}, {lf_br.ci_high:.1f}]) exceeds 48 deg. Bayne (2016) linked >=50 deg "
-                    "to low-back injury in adolescents (n=25), though Alway (2021) did not observe this direction in adults."
-                ),
-                actionable_recommendation="Do not force an artificial 0-degree vertical spine; assess trunk stability and workload progression.",
-            )
-        )
-    elif lf_high_inc and lf_br is not None:
-        _add_inconclusive("High Contralateral Trunk Inclination at BR", lf_br, ">= 48 deg")
-
-    # 6. Pelvic tilt / drop & follow-through drift (only when metric passed translation/crop gates AND clears interval!)
-    pd = metrics.get("pelvic_drop_ffc_deg")
-    pd_high, pd_inc = _clears_abs_upper(pd, 14.0)
-    if pd_high and pd is not None:
-        limiters.append(
-            PrioritizedCue(
-                category="limiter",
-                title="Elevated Frontal-Plane Pelvic Tilt at FFC",
-                evidence_metrics=["pelvic_drop_ffc_deg"],
-                biomechanical_mechanism=(
-                    f"Frontal pelvic tilt at FFC ({pd.value:.1f} deg, interval [{pd.ci_low:.1f}, {pd.ci_high:.1f}]) "
-                    "strictly exceeds +-14 deg, indicating elevated frontal-plane lumbopelvic excursion."
-                ),
-                actionable_recommendation="Train eccentric single-leg gluteus medius and lumbopelvic control.",
-            )
-        )
-    elif pd_inc and pd is not None:
-        _add_inconclusive("Elevated Pelvic Tilt at FFC", pd, "|tilt| >= 14 deg")
-
-    ft = metrics.get("follow_through_drift_deg")
-    ft_high, ft_inc = _clears_abs_upper(ft, 18.0)
-    if ft_high and ft is not None:
-        limiters.append(
-            PrioritizedCue(
-                category="limiter",
-                title="Excessive Lateral Follow-Through Drift",
-                evidence_metrics=["follow_through_drift_deg"],
-                biomechanical_mechanism=(
-                    f"Calibrated post-release pelvis trajectory drifted {abs(ft.value):.1f} deg off pitch axis "
-                    f"(interval [{ft.ci_low:.1f}, {ft.ci_high:.1f}])."
-                ),
-                actionable_recommendation="Cue driving the chest and back leg through the target corridor on the first two steps.",
-            )
-        )
-    elif ft_inc and ft is not None:
-        _add_inconclusive("Lateral Follow-Through Drift", ft, "|drift| >= 18 deg")
-
-    # Capture quality upgrades
-    if not events.is_complete_delivery:
-        upgrades.append(
-            PrioritizedCue(
-                category="capture_upgrade",
-                title="Record Complete Unedited Delivery Through Follow-Through",
-                evidence_metrics=["front_knee_br_deg", "thorax_lat_flex_br_deg"],
-                biomechanical_mechanism="No valid overhead ball release was observed (clip was truncated, gather-only, or frozen).",
-                actionable_recommendation="Record raw unedited footage from 3 steps before BFC through 3 steps after ball release.",
-            )
-        )
-    if audit.timebase_unreliable:
-        upgrades.append(
-            PrioritizedCue(
-                category="capture_upgrade",
-                title="Use Native Unedited Slow-Motion (Avoid Retimed/App Exports)",
-                evidence_metrics=["runup_speed_mps", "peak_arm_angular_vel_dps"],
-                biomechanical_mechanism=f"Clip timebase is {audit.timebase_status} ({audit.held_frame_ratio:.0%} repeated frames).",
-                actionable_recommendation="Export original camera roll 120/240 fps files without third-party slow-mo re-encoding or freeze frames.",
-            )
-        )
-    if audit.fps < 100.0:
-        upgrades.append(
-            PrioritizedCue(
-                category="capture_upgrade",
-                title="Switch Smartphone to 120–240 fps Slow-Motion",
-                evidence_metrics=["peak_arm_angular_vel_dps", "delayed_arm_ffc_deg"],
-                biomechanical_mechanism=(
-                    f"Effective unique rate is {audit.fps:.1f} fps (~{audit.est_arm_deg_per_frame:.0f} deg arm sweep/frame)."
-                ),
-                actionable_recommendation="Record outdoors in native 1080p 240 fps slow-motion.",
-            )
-        )
-    if cal.is_intrinsics_calibrated and cal.is_panning_camera:
-        upgrades.append(
-            PrioritizedCue(
-                category="capture_upgrade",
-                title="Lock Camera on a Static Tripod (Eliminate Handheld Pan)",
-                evidence_metrics=["runup_speed_mps", "stride_length_pct_stature", "follow_through_drift_deg"],
-                biomechanical_mechanism=(
-                    "Pitch intrinsics were calibrated from visible wickets/creases, but handheld camera panning "
-                    "prevents reliable world-frame pelvis translation, stride length, and follow-through drift."
-                ),
-                actionable_recommendation="Lock the tripod head during the delivery so background wickets stay stationary.",
-            )
-        )
-    elif cal.is_panning_camera or not cal.is_metric_calibrated:
-        upgrades.append(
-            PrioritizedCue(
-                category="capture_upgrade",
-                title="Use a Static Tripod Framing Both Wickets or Pitch Creases",
-                evidence_metrics=["runup_speed_mps", "stride_length_pct_stature", "follow_through_drift_deg"],
-                biomechanical_mechanism=(
-                    "Calibrating camera focal length, gravity, and pitch axis from MCC creases/wickets removes "
-                    "telephoto depth compression and unlocks world-grounded run-up speed, stride, and drift."
-                ),
-                actionable_recommendation="Mount on a static tripod framing visible creases/stumps and supply pitch landmarks.",
-            )
-        )
-
-    suppressed_coronal = any(
-        metrics[k].suppressed for k in ("thorax_lat_flex_br_deg", "pelvic_drop_ffc_deg") if k in metrics
-    )
-    suppressed_sagittal = any(
-        metrics[k].suppressed for k in ("front_knee_br_deg", "trunk_flexion_delta_deg") if k in metrics
-    )
-    az_abs = abs(cal.azimuth_deg) % 360.0
-    az_abs = 360.0 - az_abs if az_abs > 180.0 else az_abs
-    if suppressed_coronal and abs(math.cos(math.radians(az_abs))) < 0.65:
-        upgrades.append(
-            PrioritizedCue(
-                category="capture_upgrade",
-                title="Add a Behind-the-Bowler (Rear) Camera Angle",
-                evidence_metrics=["thorax_lat_flex_br_deg", "pelvic_drop_ffc_deg"],
-                biomechanical_mechanism="Side-on cameras cannot accurately resolve coronal lateral spine inclination or pelvic tilt.",
-                actionable_recommendation="Place a tripod phone at waist height behind the umpire aligned with middle stump.",
-            )
-        )
-    if suppressed_sagittal and abs(math.sin(math.radians(az_abs))) < 0.65:
-        upgrades.append(
-            PrioritizedCue(
-                category="capture_upgrade",
-                title="Add a Side-On (90 deg) Camera Angle",
-                evidence_metrics=["front_knee_br_deg", "trunk_flexion_delta_deg", "delayed_arm_ffc_deg"],
-                biomechanical_mechanism="Rear/front cameras cannot accurately resolve sagittal front-knee bracing or trunk flexion.",
-                actionable_recommendation="Place a tripod phone 8-12 m perpendicular to the popping crease showing full body.",
-            )
-        )
-
-    return strengths[:3], limiters[:4], inconclusive[:4], upgrades[:4]
-
-
-def evaluate_repeatability(
-    fact_sheets: List[BiomechanicalFactSheet],
-) -> Optional[PillarScore]:
-    """Compute multi-delivery inter-ball repeatability after subtracting mean within-ball measurement variance."""
-    if len(fact_sheets) < 3:
-        return None
-    tracked_keys = [
-        "front_knee_br_deg",
-        "trunk_flexion_delta_deg",
-        "thorax_lat_flex_br_deg",
-        "stride_length_pct_stature",
-        "release_height_m",
-    ]
-    used: List[str] = []
-    for k in tracked_keys:
-        entries = [
-            fs.metrics[k]
-            for fs in fact_sheets
-            if k in fs.metrics and not fs.metrics[k].suppressed and fs.metrics[k].value is not None
-        ]
-        if len(entries) >= 3:
-            vals = np.array([e.value for e in entries], dtype=np.float64)
-            sigs = np.array([e.sigma_total or 0.0 for e in entries], dtype=np.float64)
-            obs_var = float(np.var(vals, ddof=1))
-            meas_var = float(np.mean(sigs**2))
-            true_sd = math.sqrt(max(obs_var - meas_var, 0.0))
-            used.append(f"{k}(raw_SD={math.sqrt(obs_var):.2f}, debiased_SD={true_sd:.2f})")
-    if not used:
-        return None
-    return PillarScore(
-        name="Multi-Delivery Inter-Ball Repeatability",
-        score=None,
-        ci_half_width=None,
-        status_label="Descriptive Multi-Delivery Spread (Measurement-Variance Debiased)",
-        contributing_metrics=used,
-        missing_or_suppressed_metrics=[],
-        summary=(
-            f"Across {len(fact_sheets)} deliveries, measurement-debiased inter-delivery spread computed for "
-            f"{len(used)} metrics ({'; '.join(used)})."
-        ),
-    )
-
-
-def build_corrective_drills(limiters: List[PrioritizedCue]) -> List[CorrectiveDrill]:
-    """Map strictly verified non-straddling limiters to evidence-grounded coaching drills.
-
-    Never prescribes drills from inconclusive (interval-straddling) or suppressed metrics,
-    never produces clinical injury diagnoses, and preserves anatomical nuance.
+    The dictionary tells the user "at least N fps for a number to be shown", so this is where that promise is kept.
     """
-    drill_catalog: Dict[str, CorrectiveDrill] = {
-        "front_knee_br_deg": CorrectiveDrill(
-            id="drill_front_leg_brace",
-            target_limiter_metric="front_knee_br_deg",
-            title="Short-Approach Tall-Hip Front-Block Drill",
-            cue_focus="Plant firmly on a braced front leg and resist knee collapse from FFC through release.",
-            setup_steps=[
-                "Start from a controlled 6-step approach at ~75% effort on a flat turf or rubber crease.",
-                "Place a flat marker cone 1.1 m ahead of BFC to groove a repeatable stride length without over-striding.",
-                "Cue 'tall front hip over a firm front heel' at FFC and hold balance for 1 second after release.",
-                "Complement in the gym with eccentric split-squats and single-leg isometric braking holds.",
-            ],
-            literature_basis="Worthington, King, & Ranson (2013); Portus et al. (2004)",
-            caution_note="Gradually build approach speed over 2-3 weeks; stop immediately if anterior knee pain occurs.",
-        ),
-        "front_knee_change_deg": CorrectiveDrill(
-            id="drill_knee_extension_brace",
-            target_limiter_metric="front_knee_change_deg",
-            title="Eccentric-to-Braced Front-Leg Absorption Progression",
-            cue_focus="Eliminate late front-knee buckling between front-foot strike and ball release.",
-            setup_steps=[
-                "Perform 2 sets of 6 step-in shadow deliveries emphasizing firm quad lock at FFC.",
-                "Progress to target bowling from half run-up, checking knee angle stability on 240 fps side-on video.",
-            ],
-            literature_basis="Worthington, King, & Ranson (2013)",
-            caution_note="Avoid sudden volume spikes while re-grooving ground-reaction braking mechanics.",
-        ),
-        "trunk_flexion_delta_deg": CorrectiveDrill(
-            id="drill_trunk_flexion_drive",
-            target_limiter_metric="trunk_flexion_delta_deg",
-            title="Braced Lead-Leg Chest-Drive Medicine-Ball Throw",
-            cue_focus="Drive the chest rapidly forward over a stabilized front leg between FFC and release.",
-            setup_steps=[
-                "Hold a light 2-3 kg medicine ball overhead in the bowling gather position.",
-                "Step forward onto a braced lead leg and snap the trunk forward into a downward target throw.",
-                "Transfer the same 'chest drives over front knee' timing into 6-ball half-run-up spells.",
-            ],
-            literature_basis="Worthington, King, & Ranson (2013)",
-            caution_note="Keep medicine-ball weight light (2-3 kg) to prioritize speed and clean posture over load.",
-        ),
-        "delayed_arm_ffc_deg": CorrectiveDrill(
-            id="drill_arm_delay_separation",
-            target_limiter_metric="delayed_arm_ffc_deg",
-            title="Gather-to-FFC 'Hip Leads Hand' Walk-Through",
-            cue_focus="Keep the bowling hand behind the shoulder line at FFC before accelerating into release.",
-            setup_steps=[
-                "Start from a slow walk-through pausing momentarily at FFC with the bowling arm still below horizontal behind the hip.",
-                "Feel the non-bowling arm pull down toward the front hip before the bowling arm whips through overhead.",
-                "Film 3 reps side-on at 240 fps to confirm delayed-arm timing before scaling to full pace.",
-            ],
-            literature_basis="Worthington, King, & Ranson (2013)",
-            caution_note="Maintain relaxed shoulders; forcing hyper-delay with shoulder tension reduces arm speed.",
-        ),
-        "shoulder_counter_rotation_deg": CorrectiveDrill(
-            id="drill_scr_alignment",
-            target_limiter_metric="shoulder_counter_rotation_deg",
-            title="BFC Alignment Corridor & Coherent Hip-Shoulder Step-In",
-            cue_focus="Keep back-foot alignment, pelvis, and shoulders in one consistent plane from BFC to FFC.",
-            setup_steps=[
-                "Lay two flat strips down the bowling crease forming a 0.6 m alignment corridor.",
-                "Run in smoothly and land the back foot aligned with your natural gather (side-on or front-on) without rotating the chest away after BFC.",
-                "Verify hip-shoulder coherence from a static rear-on (0 deg) tripod clip.",
-            ],
-            literature_basis="Portus et al. (2004); Alway et al. (2021) (note: SCR is a coaching alignment cue, not a standalone injury diagnosis)",
-            caution_note="Make alignment changes gradually with a qualified coach; never force an unnatural action overnight.",
-        ),
-        "thorax_lat_flex_br_deg": CorrectiveDrill(
-            id="drill_lateral_trunk_control",
-            target_limiter_metric="thorax_lat_flex_br_deg",
-            title="Side-Plank Hip-Abduction & Controlled Release-Plane Drill",
-            cue_focus="Build lateral trunk & glute-medius capacity rather than forcing an artificial upright spine.",
-            setup_steps=[
-                "Perform 3 x 25 s side-planks with slow top-leg abduction and anti-lateral-flexion Pallof presses off-field.",
-                "In nets, check that non-bowling arm pull stays close to the ribcage rather than flaring wide off-target.",
-                "Cross-check weekly bowling volume against ECB / Cricket Australia workload ceilings.",
-            ],
-            literature_basis="Bayne et al. (2016) (adolescent cohort); Alway et al. (2021)",
-            caution_note="Non-diagnostic screening only: fast bowlers naturally exhibit ~30-45 deg contralateral tilt — never force a 0 deg vertical spine. Manage weekly ball workload.",
-        ),
-        "pelvic_drop_ffc_deg": CorrectiveDrill(
-            id="drill_pelvic_stability",
-            target_limiter_metric="pelvic_drop_ffc_deg",
-            title="Single-Leg Stance Hip-Lock & Step-Down Control",
-            cue_focus="Stabilize the stance-side glute medius so the pelvis stays level through front-foot impact.",
-            setup_steps=[
-                "Perform slow controlled single-leg step-downs from a 15 cm box keeping both iliac crests level.",
-                "Progress to hop-and-stick landings holding a level pelvis for 2 seconds.",
-            ],
-            literature_basis="Bayne et al. (2016); Glazier (2010)",
-            caution_note="Mechanical stress screening only — consult a sports physiotherapist if hip or lower-back pain is present.",
-        ),
-        "follow_through_drift_deg": CorrectiveDrill(
-            id="drill_follow_through_corridor",
-            target_limiter_metric="follow_through_drift_deg",
-            title="Two-Cone Target-Corridor Follow-Through Gate",
-            cue_focus="Drive momentum straight down the pitch on the first two steps after ball release.",
-            setup_steps=[
-                "Place two flat cones 1.0 m apart, 2.5 m down the pitch on the bowler's delivery line (outside the danger area).",
-                "Cue driving the back knee and chest cleanly through the gate on steps 1 and 2 post-release.",
-            ],
-            literature_basis="Glazier (2010)",
-            caution_note="Keep cones flat and safely clear of landing zones to avoid trip hazards.",
-        ),
-    }
-
-    drills: List[CorrectiveDrill] = []
-    seen_ids: set = set()
-    for cue in limiters:
-        for mk in cue.evidence_metrics:
-            d = drill_catalog.get(mk)
-            if d is not None and d.id not in seen_ids:
-                seen_ids.add(d.id)
-                drills.append(d)
-    return drills
+    out: Dict[str, MetricEstimate] = {}
+    for k, m in metrics.items():
+        e = entry(k)
+        need = float(e["min_fps"]) if e is not None and e.get("min_fps") else None
+        if m.suppressed or need is None or fps >= need:
+            out[k] = m
+            continue
+        out[k] = m.model_copy(update={
+            "value": None, "ci_low": None, "ci_high": None, "bound": None, "bound_value": None,
+            "suppressed": True, "observability": ObservabilityGrade.UNMEASURABLE,
+            "suppression_reason": (
+                f"Needs {need:.0f} fps or more: this clip is {fps:.0f} fps, so the movement between frames is too large "
+                "to measure this. "
+                + ("Film in slow motion (120 to 240 fps)." if need > 60.0 else "Film at 30 fps or more.")
+            ),
+        })
+    return out
 
 
 def build_fact_sheet(
@@ -791,26 +687,47 @@ def build_fact_sheet(
     metadata: Optional[Dict] = None,
     interval_type: IntervalType = "analytical_uncertainty",
     v5_bundle: Optional[V5DeepBiomechBundle] = None,
+    v6_metrics: Optional[Dict[str, MetricEstimate]] = None,
 ) -> BiomechanicalFactSheet:
-    """Assemble the complete, strictly verified BiomechanicalFactSheet (schema v2.0.0 + additive v5 modules)."""
-    wk = workload if workload is not None else WorkloadContext()
-    gated_action = _gate_action_class(action_class, metrics) if events.is_complete_delivery else BowlerActionClass.UNKNOWN
-    cohort_comps = build_cohort_comparisons(metrics, wk)
-    wk_guidance = build_workload_guidance(wk)
+    """Assemble the fact sheet with a verdict on every metric (canonical, v5 and v6).
 
-    kinetic = _retired_pillar(
-        "Kinetic & Pace Efficiency",
-        metrics,
-        ["front_knee_br_deg", "front_knee_change_deg", "trunk_flexion_delta_deg", "delayed_arm_ffc_deg", "runup_speed_mps"],
+    `action_class` from the kinematics stage is ignored: the action type is re-derived here from
+    the metric intervals (N7).
+    """
+    wk = workload if workload is not None else WorkloadContext()
+    ctx = VerdictContext(sex=wk.sex, age_years=wk.age_years, fps=float(audit.fps), right_arm=bowling_arm == BowlingArm.RIGHT)
+    meta = dict(metadata or {})
+    # Dictionary frame-rate minimum, then the robustness gates, before any verdict (frame rate, uncalibrated
+    # telephoto, stature, physical bounds; RealVideoAudit)
+    stature = meta.get("profile_height_m") or meta.get("estimated_stature_m")
+    fps = float(audit.fps)
+    g_m, g_v5, g_v6 = apply_robustness_gates(
+        withhold_below_min_fps(metrics, fps),
+        withhold_below_min_fps(dict(v5_bundle.v5_metrics) if v5_bundle is not None else {}, fps),
+        withhold_below_min_fps(dict(v6_metrics or {}), fps),
+        audit,
+        cal,
+        stature_m=float(stature) if stature else None,
     )
-    durability = _retired_pillar(
-        "Mechanical Load & Durability Screening",
-        metrics,
-        ["thorax_lat_flex_br_deg", "thorax_lat_flex_ffc_deg", "shoulder_counter_rotation_deg", "pelvic_drop_ffc_deg", "rear_hip_bfc_deg"],
-    )
-    quad = _retired_quadrant()
-    strengths, limiters, inconclusive, upgrades = _extract_prioritized_cues(metrics, audit, cal, events)
-    drills = build_corrective_drills(limiters)
+    m_v = apply_verdicts(g_m, ctx, events)
+    v5_v = apply_verdicts(g_v5, ctx, events)
+    v6_v = apply_verdicts(g_v6, ctx, events)
+    all_m = _all_with_verdicts(m_v, v5_v, v6_v)
+
+    gated_action, _ = classify_action_type(m_v) if events.is_complete_delivery else (BowlerActionClass.UNKNOWN, "")
+    strengths, limiters, inconclusive = _cues_from_verdicts(all_m)
+    upgrades = _capture_upgrades(m_v, audit, cal, events)
+    drills = build_corrective_drills(all_m)
+    # No limiters or drills on a borderline anchor event or an unreliable time base (RealVideoAudit F7)
+    block = limiter_block_reason(audit, events) if events.is_complete_delivery else None
+    if block is not None:
+        limiters, drills = [], []
+        meta["limiters_blocked"] = block
+
+    ks = v5_bundle.kinematic_sequence if v5_bundle is not None else None
+    if ks is not None:
+        sv, slabel, _ = sequence_from_peaks(v5_v, ks.segments)
+        ks = ks.model_copy(update={"verdict": sv, "verdict_label_plain": slabel, "summary_plain": _sequence_summary(sv, v5_v)})
 
     fs = BiomechanicalFactSheet(
         bowler_id=bowler_id,
@@ -822,170 +739,152 @@ def build_fact_sheet(
         calibration=cal,
         events=events,
         workload_context=wk,
-        workload_guidance=wk_guidance,
-        metrics=metrics,
-        v5_metrics=dict(v5_bundle.v5_metrics) if v5_bundle is not None else {},
-        cohort_comparisons=cohort_comps,
-        kinetic_efficiency=kinetic,
-        lumbar_load_screening=durability,
+        workload_guidance=build_workload_guidance(wk),
+        metrics=m_v,
+        v5_metrics=v5_v,
+        v6_metrics=v6_v,
+        cohort_comparisons=build_cohort_comparisons(all_m),
+        kinetic_efficiency=_retired_pillar("Kinetic and pace efficiency", m_v, ["front_knee_br_deg", "front_knee_change_deg", "trunk_flexion_delta_deg", "delayed_arm_ffc_deg", "runup_speed_mps"]),
+        lumbar_load_screening=_retired_pillar("Load screening", m_v, ["thorax_lat_flex_br_deg", "thorax_lat_flex_ffc_deg", "shoulder_counter_rotation_deg", "pelvic_drop_ffc_deg", "rear_hip_bfc_deg"]),
         repeatability=None,
-        quadrant=quad,
+        quadrant=_retired_quadrant(),
         strengths=strengths,
         limiters=limiters,
         inconclusive_observations=inconclusive,
         capture_upgrades=upgrades,
         corrective_drills=drills,
-        kinematic_sequence=v5_bundle.kinematic_sequence if v5_bundle is not None else None,
+        kinematic_sequence=ks,
         com_braking=v5_bundle.com_braking if v5_bundle is not None else None,
         head_stability=v5_bundle.head_stability if v5_bundle is not None else None,
         lead_arm=v5_bundle.lead_arm if v5_bundle is not None else None,
         crease_tunnel=v5_bundle.crease_tunnel if v5_bundle is not None else None,
         tempo_rhythm=v5_bundle.tempo_rhythm if v5_bundle is not None else None,
-        metadata=metadata or {},
+        metadata=meta,
     )
+    fs = fs.model_copy(update={"capture_check": build_capture_check(fs)})
     return fs.model_copy(update={"coaching_story": build_coaching_story(fs)})
 
 
+def _sequence_summary(sv: str, v5m: Dict[str, MetricEstimate]) -> str:
+    if sv == "unmeasurable":
+        return "The turn speeds of hips, chest and arm could not all be measured on this clip, so their order is not reported."
+    if sv == "order_not_resolvable":
+        return (
+            "The timing ranges of the hip, chest and arm peaks overlap, or a peak sat at the edge of the searched time "
+            "window, so their order cannot be told apart on this clip."
+        )
+    if sv == "proximal_to_distal":
+        return "Hips peaked first, then the chest, then the arm, with timing ranges that do not overlap. Lab studies report this order; no normal timing gaps have been published."
+    return "The peaks are clearly separated but not in hips, chest, arm order. No normal values exist to judge this."
+
+
+# ---------------------------------------------------------------------------------------------
+# Coaching story (deterministic plain-language layer over the verdicts)
+# ---------------------------------------------------------------------------------------------
+
 _CANONICAL_22_KEYS: Tuple[str, ...] = (
-    "front_knee_br_deg",
-    "front_knee_ffc_deg",
-    "front_knee_change_deg",
-    "trunk_flexion_delta_deg",
-    "trunk_flexion_br_deg",
-    "trunk_flexion_ffc_deg",
-    "delayed_arm_ffc_deg",
-    "thorax_lat_flex_br_deg",
-    "thorax_lat_flex_ffc_deg",
-    "pelvic_drop_ffc_deg",
-    "shoulder_counter_rotation_deg",
-    "shoulder_alignment_bfc_deg",
-    "pelvis_alignment_bfc_deg",
-    "hip_shoulder_sep_bfc_deg",
-    "max_hip_shoulder_sep_deg",
-    "stride_length_pct_stature",
-    "runup_speed_mps",
-    "follow_through_drift_deg",
-    "rear_hip_bfc_deg",
-    "non_bowling_arm_elev_ffc_deg",
-    "peak_arm_angular_vel_dps",
-    "release_height_m",
+    "front_knee_br_deg", "front_knee_ffc_deg", "front_knee_change_deg", "trunk_flexion_delta_deg", "trunk_flexion_br_deg",
+    "trunk_flexion_ffc_deg", "delayed_arm_ffc_deg", "thorax_lat_flex_br_deg", "thorax_lat_flex_ffc_deg", "pelvic_drop_ffc_deg",
+    "shoulder_counter_rotation_deg", "shoulder_alignment_bfc_deg", "pelvis_alignment_bfc_deg", "hip_shoulder_sep_bfc_deg",
+    "max_hip_shoulder_sep_deg", "stride_length_pct_stature", "runup_speed_mps", "follow_through_drift_deg", "rear_hip_bfc_deg",
+    "non_bowling_arm_elev_ffc_deg", "peak_arm_angular_vel_dps", "release_height_m",
 )
 
-_PLAIN_METRIC_LABELS: Dict[str, str] = {
-    "front_knee_br_deg": "Front-knee straightness at release",
-    "front_knee_ffc_deg": "Front-knee angle at front-foot plant",
-    "front_knee_change_deg": "Front-knee brace change (plant to release)",
-    "trunk_flexion_delta_deg": "Forward chest whip (plant to release)",
-    "trunk_flexion_br_deg": "Forward trunk lean at ball release",
-    "trunk_flexion_ffc_deg": "Forward trunk lean at front-foot plant",
-    "delayed_arm_ffc_deg": "Bowling-arm delay at front-foot plant",
-    "thorax_lat_flex_br_deg": "Sideways trunk tilt at ball release",
-    "thorax_lat_flex_ffc_deg": "Sideways trunk tilt at front-foot plant",
-    "pelvic_drop_ffc_deg": "Hip levelness at front-foot plant",
-    "shoulder_counter_rotation_deg": "Backward shoulder twist after back-foot land",
-    "shoulder_alignment_bfc_deg": "Shoulder direction at back-foot land",
-    "pelvis_alignment_bfc_deg": "Hip direction at back-foot land",
-    "hip_shoulder_sep_bfc_deg": "Hip-to-shoulder twist at back-foot land",
-    "max_hip_shoulder_sep_deg": "Peak hip-to-shoulder twist",
-    "stride_length_pct_stature": "Delivery stride length",
-    "runup_speed_mps": "Approach speed into the crease",
-    "follow_through_drift_deg": "Follow-through line down the pitch",
-    "rear_hip_bfc_deg": "Back-leg hip posture at back-foot land",
-    "non_bowling_arm_elev_ffc_deg": "Front-arm height at front-foot plant",
-    "peak_arm_angular_vel_dps": "Peak bowling-arm whip speed",
-    "release_height_m": "Ball release height",
-    "ball_release_speed_kph": "Estimated ball release speed",
-}
-
 _METRIC_GROUP_MAP: Dict[str, str] = {
-    "front_knee_br_deg": "front_leg_brace",
-    "front_knee_ffc_deg": "front_leg_brace",
-    "front_knee_change_deg": "front_leg_brace",
-    "trunk_flexion_delta_deg": "trunk_whip",
-    "trunk_flexion_br_deg": "trunk_whip",
-    "trunk_flexion_ffc_deg": "trunk_whip",
-    "delayed_arm_ffc_deg": "trunk_whip",
-    "thorax_lat_flex_br_deg": "side_bend",
-    "thorax_lat_flex_ffc_deg": "side_bend",
-    "pelvic_drop_ffc_deg": "side_bend",
-    "shoulder_counter_rotation_deg": "shoulder_alignment",
-    "shoulder_alignment_bfc_deg": "shoulder_alignment",
-    "pelvis_alignment_bfc_deg": "shoulder_alignment",
-    "hip_shoulder_sep_bfc_deg": "shoulder_alignment",
-    "max_hip_shoulder_sep_deg": "shoulder_alignment",
-    "stride_length_pct_stature": "runup_stride",
-    "runup_speed_mps": "runup_stride",
-    "follow_through_drift_deg": "runup_stride",
-    "rear_hip_bfc_deg": "other",
-    "non_bowling_arm_elev_ffc_deg": "other",
-    "peak_arm_angular_vel_dps": "other",
-    "release_height_m": "other",
+    "front_knee_br_deg": "front_leg_brace", "front_knee_ffc_deg": "front_leg_brace", "front_knee_change_deg": "front_leg_brace",
+    "trunk_flexion_delta_deg": "trunk_whip", "trunk_flexion_br_deg": "trunk_whip", "trunk_flexion_ffc_deg": "trunk_whip",
+    "delayed_arm_ffc_deg": "trunk_whip", "thorax_lat_flex_br_deg": "side_bend", "thorax_lat_flex_ffc_deg": "side_bend",
+    "pelvic_drop_ffc_deg": "side_bend", "shoulder_counter_rotation_deg": "shoulder_alignment", "shoulder_alignment_bfc_deg": "shoulder_alignment",
+    "pelvis_alignment_bfc_deg": "shoulder_alignment", "hip_shoulder_sep_bfc_deg": "shoulder_alignment", "max_hip_shoulder_sep_deg": "shoulder_alignment",
+    "stride_length_pct_stature": "runup_stride", "runup_speed_mps": "runup_stride", "follow_through_drift_deg": "runup_stride",
+    "rear_hip_bfc_deg": "other", "non_bowling_arm_elev_ffc_deg": "other", "peak_arm_angular_vel_dps": "other", "release_height_m": "other",
     "ball_release_speed_kph": "other",
 }
 
+_V5_GROUP_FOR_KEY: Dict[str, Tuple[str, str]] = {
+    "seq_pelvis_peak_dps": ("kinematic_sequence", "transverse"), "seq_thorax_peak_dps": ("kinematic_sequence", "transverse"),
+    "seq_arm_peak_dps": ("kinematic_sequence", "sagittal"), "seq_wrist_whip_peak_dps": ("kinematic_sequence", "sagittal"),
+    "seq_pelvis_to_thorax_lag_ms": ("kinematic_sequence", "transverse"), "seq_thorax_to_arm_lag_ms": ("kinematic_sequence", "sagittal"),
+    "seq_arm_to_wrist_lag_ms": ("kinematic_sequence", "sagittal"), "seq_whip_gain_arm_over_thorax": ("kinematic_sequence", "sagittal"),
+    "seq_pelvis_braking_decel_pct": ("kinematic_sequence", "transverse"), "com_ffc_speed_mps": ("com_braking", "metric_scale"),
+    "com_br_speed_mps": ("com_braking", "metric_scale"), "com_braking_delta_vx_mps": ("com_braking", "metric_scale"),
+    "com_braking_efficiency_pct": ("com_braking", "sagittal"), "com_vertical_sink_pct_stature": ("com_braking", "sagittal"),
+    "front_leg_plant_angle_ffc_deg": ("com_braking", "sagittal"), "head_coronal_angle_br_deg": ("head_stability", "coronal"),
+    "head_fall_away_ffc_to_br_deg": ("head_stability", "coronal"), "head_lateral_offset_from_ankle_br_pct_stature": ("head_stability", "coronal"),
+    "head_lateral_offset_from_ankle_br_cm": ("head_stability", "coronal"), "head_vertical_drop_ffc_to_br_pct_stature": ("head_stability", "sagittal"),
+    "lead_arm_gather_peak_elev_deg": ("lead_arm", "sagittal"), "lead_arm_early_drop_pre_ffc_deg": ("lead_arm", "sagittal"),
+    "lead_arm_pulldown_peak_vel_dps": ("lead_arm", "sagittal"), "lead_elbow_ribcage_flare_br_pct_stature": ("lead_arm", "coronal"),
+    "foot_plant_corridor_offset_cm": ("crease_tunnel", "metric_scale"), "stride_alignment_angle_deg": ("crease_tunnel", "metric_scale"),
+    "front_heel_crease_margin_cm": ("crease_tunnel", "metric_scale"), "release_height_pct_stature": ("crease_tunnel", "sagittal"),
+    "release_lateral_from_ankle_m": ("crease_tunnel", "coronal"), "release_lateral_from_stump_m": ("crease_tunnel", "metric_scale"),
+    "release_extension_past_crease_m": ("crease_tunnel", "metric_scale"), "tempo_stride_duration_ms": ("tempo_rhythm", "sagittal"),
+    "tempo_braking_to_br_ms": ("tempo_rhythm", "sagittal"), "tempo_uah_to_br_whip_ms": ("tempo_rhythm", "sagittal"),
+    "tempo_gather_to_whip_ratio": ("tempo_rhythm", "sagittal"),
+}
+
+
+def _label(key: str, m: Optional[MetricEstimate]) -> str:
+    if m is not None and m.plain_label:
+        return m.plain_label
+    return plain_label(key) or (m.label if m is not None else key)
+
 
 def _humanize_coaching_copy(text: str) -> str:
-    """Replace biomechanics acronyms with calm, everyday cricket terms."""
+    """Replace biomechanics acronyms with everyday cricket words."""
     out = text
-    replacements = [
-        (r"\bBFC\s*->\s*FFC\b", "back-foot land to front-foot plant"),
-        (r"\bFFC\s*->\s*BR\b", "front-foot plant to ball release"),
+    for pat, rep in [
+        (r"\bBFC\s*->\s*FFC\b", "back-foot landing to front-foot landing"),
+        (r"\bFFC\s*->\s*BR\b", "front-foot landing to ball release"),
         (r"\bBFC\b", "back-foot landing"),
-        (r"\bFFC\b", "front-foot plant"),
-        (r"\bUAH\b", "arm-level position"),
+        (r"\bFFC\b", "front-foot landing"),
+        (r"\bUAH\b", "arm-horizontal point"),
         (r"\bBR\b", "ball release"),
-        (r"\bSCR\b", "shoulder twist"),
-    ]
-    for pat, rep in replacements:
+        (r"\bSCR\b", "shoulder counter-rotation"),
+    ]:
         out = re.sub(pat, rep, out)
     return out
 
 
 def format_metric_display(m: Optional[MetricEstimate]) -> Tuple[Optional[str], Optional[str]]:
-    """Format `(value_text, range_text)` cleanly for everyday users while matching numeric-verifier rounding."""
+    """`(value_text, range_text)` with the same rounding the copilot verifier accepts.
+
+    A one-sided metric (value on a physical limit, `bound` set) reads "at least X" / "at most X", where X is its
+    `bound_value` (one of its own interval ends) with the unit's usual rounding.
+    """
+    vt, rt = _format_point_display(m)
+    if vt is not None and m is not None and m.bound is not None and m.bound_value is not None:
+        bt, _ = _format_point_display(m.model_copy(update={"value": m.bound_value}))
+        vt = f"{'at least' if m.bound == 'lower' else 'at most'} {bt}"
+    return vt, rt
+
+
+def _format_point_display(m: Optional[MetricEstimate]) -> Tuple[Optional[str], Optional[str]]:
     if m is None or m.suppressed or m.value is None or m.ci_low is None or m.ci_high is None:
         return None, None
     u = m.unit
-    if u == "deg":
+    if u in ("deg", "kph", "km/h", "% stature", "%", "cm", "ms"):
         v, lo, hi = int(round(m.value)), int(round(m.ci_low)), int(round(m.ci_high))
-        return f"{v}°", f"{lo}°–{hi}°"
-    if u in ("kph", "km/h"):
-        v, lo, hi = int(round(m.value)), int(round(m.ci_low)), int(round(m.ci_high))
-        return f"{v} km/h", f"{lo}–{hi} km/h"
-    if u == "% stature":
-        v, lo, hi = int(round(m.value)), int(round(m.ci_low)), int(round(m.ci_high))
-        return f"{v}% of height", f"{lo}%–{hi}%"
-    if u == "%":
-        v, lo, hi = int(round(m.value)), int(round(m.ci_low)), int(round(m.ci_high))
-        return f"{v}%", f"{lo}%–{hi}%"
-    if u == "cm":
-        v, lo, hi = int(round(m.value)), int(round(m.ci_low)), int(round(m.ci_high))
-        return f"{v} cm", f"{lo}–{hi} cm"
-    if u == "ms":
-        v, lo, hi = int(round(m.value)), int(round(m.ci_low)), int(round(m.ci_high))
-        return f"{v} ms", f"{lo}–{hi} ms"
+        sfx = {"deg": "°", "kph": " km/h", "km/h": " km/h", "% stature": "% of height", "%": "%", "cm": " cm", "ms": " ms"}[u]
+        if u == "deg":
+            return f"{v}°", f"{lo}° to {hi}°"
+        if u == "% stature":
+            return f"{v}% of height", f"{lo}% to {hi}%"
+        if u == "%":
+            return f"{v}%", f"{lo}% to {hi}%"
+        return f"{v}{sfx}", f"{lo} to {hi}{sfx}"
     if u == "ratio":
-        return f"{m.value:.2f}×", f"{m.ci_low:.2f}–{m.ci_high:.2f}×"
+        return f"{m.value:.2f}×", f"{m.ci_low:.2f} to {m.ci_high:.2f}×"
     if u == "m":
-        return f"{m.value:.2f} m", f"{m.ci_low:.2f}–{m.ci_high:.2f} m"
+        return f"{m.value:.2f} m", f"{m.ci_low:.2f} to {m.ci_high:.2f} m"
     if u == "m/s":
-        return f"{m.value:.1f} m/s", f"{m.ci_low:.1f}–{m.ci_high:.1f} m/s"
+        return f"{m.value:.1f} m/s", f"{m.ci_low:.1f} to {m.ci_high:.1f} m/s"
     if u == "deg/s":
-        v = int(round(m.value, -1))
-        lo = int(round(m.ci_low, -1))
-        hi = int(round(m.ci_high, -1))
-        return f"{v} °/s", f"{lo}–{hi} °/s"
-    return f"{m.value:.1f} {u}", f"{m.ci_low:.1f}–{m.ci_high:.1f} {u}"
+        return f"{int(round(m.value, -1))} °/s", f"{int(round(m.ci_low, -1))} to {int(round(m.ci_high, -1))} °/s"
+    return f"{m.value:.1f} {u}", f"{m.ci_low:.1f} to {m.ci_high:.1f} {u}"
 
 
 def _view_clarity_for(obs: ObservabilityGrade) -> Optional[ViewClarity]:
-    if obs == ObservabilityGrade.HIGH:
-        return "clear"
-    if obs == ObservabilityGrade.MODERATE:
-        return "fair"
-    if obs == ObservabilityGrade.LOW:
-        return "rough"
-    return None
+    return {ObservabilityGrade.HIGH: "clear", ObservabilityGrade.MODERATE: "fair", ObservabilityGrade.LOW: "rough"}.get(obs)  # type: ignore[return-value]
 
 
 def _status_label_for(status: CheckpointStatus, unlock_reason: Optional[UnlockReason]) -> CheckpointStatusLabel:
@@ -994,75 +893,52 @@ def _status_label_for(status: CheckpointStatus, unlock_reason: Optional[UnlockRe
     if status == "on_track":
         return "On Track"
     if status == "watch":
-        return "Borderline"
+        return "Watch"
     if status == "focus":
         return "Needs Focus"
+    if status == "no_reference":
+        return "Measured, no validated reference"
+    if status == "uncertain":
+        return "Too uncertain to call"
     if unlock_reason in ("angle", "frame_rate"):
         return "Needs Better Angle"
     return "Not Visible"
 
 
-def _classify_unlock_reason(
-    m: Optional[MetricEstimate],
-    plane_hint: str,
-    audit: VideoAudit,
-    events: DeliveryEvents,
-) -> Tuple[UnlockReason, str, str]:
-    """Return `(unlock_reason, reason_plain, how_to_unlock)` with zero leaked numbers or acronyms."""
+def _classify_unlock_reason(m: Optional[MetricEstimate], plane_hint: str, audit: VideoAudit, events: DeliveryEvents) -> Tuple[UnlockReason, str, str]:
+    """`(unlock_reason, reason_plain, how_to_unlock)` with no numbers or acronyms."""
     if not events.is_complete_delivery:
-        return (
-            "incomplete_delivery",
-            "Clip ended or froze before a clear overhead ball release.",
-            "Film one continuous clip from run-up through two follow-through steps after release.",
-        )
+        return ("incomplete_delivery", "No clear overhead release was found in this clip.",
+                "Film the whole action, from three steps before the crease to two steps after release.")
     raw = (m.suppression_reason or "").lower() if m is not None else ""
+    if "frame rate not confirmed" in raw:
+        return ("frame_rate", "Timing and speed need the frame rate this slow-motion clip was filmed at.",
+                "Tell us the frame rate it was filmed at.")
+    if "not possible for an overhead release" in raw:
+        return ("out_of_frame", "The pose at release did not fit the bowler's height on this clip.",
+                "Film side-on with the whole body and the overhead reach in frame.")
     if "timebase" in raw or "freeze" in raw or "repeated frames" in raw or (audit.timebase_unreliable and "fps" in raw):
-        return (
-            "timing_unreliable",
-            "Edited slow-motion or repeated frames prevented accurate timing.",
-            "Upload the original unedited camera-roll clip without app slow-mo or freeze effects.",
-        )
-    if any(w in raw for w in ("cropped", "out of frame", "missing", "visibility", "non-finite")):
-        return (
-            "out_of_frame",
-            "Key body points stepped outside the camera frame.",
-            "Step back slightly so head-to-toe and overhead reach stay inside the frame.",
-        )
+        return ("timing_unreliable", "Edited slow motion or repeated frames made timing unreliable.",
+                "Upload the original camera-roll clip without app slow-motion or freeze effects.")
+    if any(w in raw for w in ("cropped", "out of frame", "outside the camera frame", "missing", "visibility", "non-finite")):
+        return ("out_of_frame", "Key body points left the camera frame.", "Step back so head to toe and the overhead reach stay in frame.")
     if "fps" in raw or "high-velocity" in raw:
-        return (
-            "frame_rate",
-            "Normal-speed video moves too fast between frames for this check.",
-            "Switch your phone camera to slow-motion (120–240 fps) in bright light.",
-        )
-    if any(w in raw for w in ("world-grounded translation", "pan", "calibrated mcc", "uncalibrated fov")):
-        return (
-            "calibration",
-            "Needs a steady tripod camera with visible pitch creases or stumps.",
-            "Rest the phone on a steady tripod or fence framing the creases and stumps.",
-        )
+        return ("frame_rate", "Normal-speed video moves too far between frames for this check.",
+                "Switch the phone camera to slow motion (120 to 240 fps) in good light.")
+    if any(w in raw for w in ("world-grounded translation", "pan", "calibrat", "uncalibrated fov", "focal")):
+        return ("calibration", "Needs a steady tripod camera with the creases or stumps in view.",
+                "Rest the phone on a steady tripod with the creases and stumps in frame.")
     if plane_hint == "sagittal":
-        return (
-            "angle",
-            "Side-on knee and trunk movement cannot be seen clearly from behind or in front.",
-            "Film from side-on (90 deg camera view) perpendicular to the popping crease.",
-        )
+        return ("angle", "Knee and forward trunk movement cannot be seen clearly from behind or in front.",
+                "Film side-on, square to the popping crease.")
     if plane_hint == "coronal":
-        return (
-            "angle",
-            "Sideways spine and hip tilt cannot be seen clearly from a side-on angle.",
-            "Film from behind the bowler (0 deg camera view) in line with the stumps.",
-        )
+        return ("angle", "Sideways trunk and hip tilt cannot be seen clearly from side-on.",
+                "Film from behind the bowler, in line with the stumps.")
     if plane_hint == "transverse":
-        return (
-            "angle",
-            "Shoulder and hip twist were too uncertain from this camera angle and distance.",
-            "Film from behind the bowler in crisp 120–240 fps slow-motion.",
-        )
-    return (
-        "angle",
-        "This camera angle could not measure this movement with a narrow enough range.",
-        "Film from a steady side-on or behind-the-bowler tripod setup.",
-    )
+        return ("angle", "Shoulder and hip turn were too uncertain from this camera angle and distance.",
+                "Film from behind the bowler in 120 to 240 fps slow motion.")
+    return ("angle", "This camera angle could not measure this movement with a narrow enough range.",
+            "Film from a steady side-on or behind-the-bowler tripod.")
 
 
 def _map_capture_view(cal: PitchCalibration) -> Tuple[CaptureViewKind, str]:
@@ -1080,10 +956,12 @@ def _map_capture_view(cal: PitchCalibration) -> Tuple[CaptureViewKind, str]:
     return "unknown", "Camera angle unclear"
 
 
-def _format_fps_label(fps: float, timebase_unreliable: bool) -> str:
+def _format_fps_label(fps: float, timebase_unreliable: bool, fps_status: Optional[str] = None) -> str:
     f_int = int(round(fps))
     if timebase_unreliable:
         return f"{f_int} fps (edited timing)"
+    if fps_status == "estimated":
+        return f"about {f_int} fps (estimated)"
     if fps >= 100.0:
         return f"{f_int} fps slow-mo"
     if fps >= 50.0:
@@ -1091,56 +969,36 @@ def _format_fps_label(fps: float, timebase_unreliable: bool) -> str:
     return f"{f_int} fps (normal speed)"
 
 
-def _format_cohort_reference(comp: Optional[CohortComparison]) -> Optional[CheckpointReference]:
-    if comp is None:
+def _reference_for_story(v: MetricVerdict, unit: str) -> Optional[CheckpointReference]:
+    ref = v.reference
+    if ref is None or ref.mean is None or ref.sd is None:
         return None
-    u = comp.unit
-    if u == "deg":
-        txt = f"Research group average: {int(round(comp.cohort_mean))}° (typical spread ±{int(round(comp.cohort_sd))}°)"
-    elif u == "m/s":
-        txt = f"Research group average: {comp.cohort_mean:.1f} m/s (typical spread ±{comp.cohort_sd:.1f} m/s)"
+    if unit == "deg":
+        txt = f"{ref.cohort}: average {ref.mean:.0f}° (typical spread ±{ref.sd:.0f}°)"
+    elif unit == "m/s":
+        txt = f"{ref.cohort}: average {ref.mean:.1f} m/s (typical spread ±{ref.sd:.1f} m/s)"
     else:
-        txt = f"Research group average: {comp.cohort_mean:.1f} {u} (typical spread ±{comp.cohort_sd:.1f} {u})"
-    return CheckpointReference(
-        text=txt,
-        source=comp.source,
-        definition_match=comp.definition_match,
-    )
+        txt = f"{ref.cohort}: average {ref.mean:.1f} {unit} (typical spread ±{ref.sd:.1f} {unit})"
+    return CheckpointReference(text=txt, source=ref.source, definition_match=ref.definition_match)
 
 
-def _build_action_style(action_class: BowlerActionClass) -> Optional[ActionStyleSummary]:
-    if action_class == BowlerActionClass.UNKNOWN:
+def _build_action_style(fs: BiomechanicalFactSheet) -> Optional[ActionStyleSummary]:
+    cls, why = classify_action_type(fs.metrics)
+    if not fs.events.is_complete_delivery or not _measured(fs.metrics.get("shoulder_counter_rotation_deg")):
         return None
-    mapping = {
-        BowlerActionClass.SIDE_ON: (
-            "Side-on action",
-            "Back foot, hips, and shoulders enter the crease aligned sideways toward the target.",
-        ),
-        BowlerActionClass.FRONT_ON: (
-            "Front-on action",
-            "Hips and chest enter the crease facing open toward the batter in one matched plane.",
-        ),
-        BowlerActionClass.SEMI_OPEN: (
-            "Semi-open action",
-            "Hips and shoulders align on a balanced diagonal between side-on and front-on.",
-        ),
-        BowlerActionClass.SEMI_SIDE_ON: (
-            "Semi-open action",
-            "Hips and shoulders align on a balanced diagonal between side-on and front-on.",
-        ),
-        BowlerActionClass.SEMI_FRONT_ON: (
-            "Semi-open action",
-            "Hips and shoulders align on a balanced diagonal between side-on and front-on.",
-        ),
-        BowlerActionClass.MIXED: (
-            "Mixed action",
-            "Shoulders twist back away from the batter after back-foot landing while the hips stay more open — a coaching alignment pattern, not an injury diagnosis.",
-        ),
+    labels = {
+        BowlerActionClass.SIDE_ON: "Side-on action",
+        BowlerActionClass.SEMI_OPEN: "Semi-open action",
+        BowlerActionClass.FRONT_ON: "Front-on action",
+        BowlerActionClass.MIXED: "Mixed action",
+        BowlerActionClass.UNKNOWN: "Action type: too uncertain to call",
     }
-    lbl, desc = mapping.get(action_class, ("Unclassified", ""))
-    if not desc:
-        return None
-    return ActionStyleSummary(code=action_class.value, label=lbl, plain_summary=desc)
+    return ActionStyleSummary(code=cls.value, label=labels.get(cls, "Action type: too uncertain to call"), plain_summary=f"{why} {ACTION_SCHEME_NOTE}")
+
+
+def _plain_meaning(m: MetricEstimate, v: MetricVerdict) -> str:
+    vt, rt = format_metric_display(m)
+    return f"Measured {vt} (likely {rt}). {v.reason}"
 
 
 def build_coaching_story(
@@ -1149,525 +1007,209 @@ def build_coaching_story(
     is_sample: bool = False,
     sample_kind: Optional[str] = None,
 ) -> CoachingStory:
-    """Deterministically compile a jargon-free `CoachingStory` strictly from interval-verified FactSheet data."""
+    """Plain-language story whose every status is a metric verdict."""
     metrics = fs.metrics
     ev = fs.events
     audit = fs.audit
     cal = fs.calibration
     is_right = fs.bowling_arm == BowlingArm.RIGHT
+    all_m = fs.all_metric_estimates()
 
-    # Resolve arm-aware SMPL-24 joint names for visual highlights and angle arcs
-    f_hip = "lhip" if is_right else "rhip"
-    f_kne = "lkne" if is_right else "rkne"
-    f_ank = "lank" if is_right else "rank"
-    f_toe = "ltoe" if is_right else "rtoe"
-    r_ank = "rank" if is_right else "lank"
-    r_toe = "rtoe" if is_right else "ltoe"
-    b_sho = "rsho" if is_right else "lsho"
-    b_elb = "relb" if is_right else "lelb"
+    f_hip, f_kne, f_ank, f_toe = ("lhip", "lkne", "lank", "ltoe") if is_right else ("rhip", "rkne", "rank", "rtoe")
+    r_ank, r_toe = ("rank", "rtoe") if is_right else ("lank", "ltoe")
+    b_sho, b_elb = ("rsho", "relb") if is_right else ("lsho", "lelb")
 
-    limiter_keys: Set[str] = {mk for c in fs.limiters for mk in c.evidence_metrics}
-    watch_keys: Set[str] = {mk for c in fs.inconclusive_observations for mk in c.evidence_metrics}
-    strength_keys: Set[str] = {mk for c in fs.strengths for mk in c.evidence_metrics}
-    cohort_by_key: Dict[str, CohortComparison] = {c.metric_key: c for c in fs.cohort_comparisons}
-
-    def _metric_status(mk: str) -> CheckpointStatus:
-        m = metrics.get(mk)
-        if (not ev.is_complete_delivery) or m is None or m.suppressed or m.value is None:
-            return "not_visible"
-        if mk in limiter_keys:
-            return "focus"
-        if mk in watch_keys:
-            return "watch"
-        if mk in strength_keys:
-            return "strong"
-        return "on_track"
-
-    def _checkpoint_status(primary_k: str, cue_keys: Set[str]) -> CheckpointStatus:
-        pm = metrics.get(primary_k)
-        if (not ev.is_complete_delivery) or pm is None or pm.suppressed or pm.value is None:
-            return "not_visible"
-        active_cues = {
-            k for k in cue_keys
-            if k in metrics and (not metrics[k].suppressed) and metrics[k].value is not None
-        }
-        if active_cues & limiter_keys:
-            return "focus"
-        if active_cues & watch_keys:
-            return "watch"
-        if active_cues & strength_keys:
-            return "strong"
-        return "on_track"
+    def _v(key: str) -> MetricVerdict:
+        if not ev.is_complete_delivery:
+            return MetricVerdict(status="not_visible", reason="No complete delivery on this clip.", reference=None)
+        return metric_status(all_m.get(key), fs)
 
     def _supporting_items(keys: List[str]) -> List[SupportingMetricItem]:
         items: List[SupportingMetricItem] = []
         for sk in keys:
-            sm = metrics.get(sk)
+            sm = all_m.get(sk)
             if sm is None:
                 continue
             vt, rt = format_metric_display(sm)
-            items.append(
-                SupportingMetricItem(
-                    metric_key=sk,
-                    label_plain=_PLAIN_METRIC_LABELS.get(sk, sm.label),
-                    value_text=vt,
-                    range_text=rt,
-                    suppressed=bool(sm.suppressed or sm.value is None or (not ev.is_complete_delivery)),
-                )
-            )
+            items.append(SupportingMetricItem(
+                metric_key=sk, label_plain=_label(sk, sm), value_text=vt, range_text=rt,
+                suppressed=bool(sm.suppressed or sm.value is None or (not ev.is_complete_delivery)),
+            ))
         return items
 
     bfc_idx = int(ev.bfc.frame_idx) if ev.is_complete_delivery else None
     ffc_idx = int(ev.ffc.frame_idx) if ev.is_complete_delivery else None
     br_idx = int(ev.br.frame_idx) if ev.is_complete_delivery else None
 
-    # Resolve Checkpoint 5 primary key fallback (`stride_length_pct_stature` -> `runup_speed_mps` if stride suppressed & speed measured)
-    stride_m = metrics.get("stride_length_pct_stature")
-    speed_m = metrics.get("runup_speed_mps")
-    if (
-        ev.is_complete_delivery
-        and (stride_m is None or stride_m.suppressed or stride_m.value is None)
-        and speed_m is not None
-        and (not speed_m.suppressed)
-        and speed_m.value is not None
-    ):
-        cp5_primary = "runup_speed_mps"
-        cp5_supporting = ["stride_length_pct_stature", "follow_through_drift_deg"]
+    stride_m = all_m.get("stride_length_pct_stature")
+    if ev.is_complete_delivery and not _measured(stride_m) and _measured(all_m.get("runup_speed_mps")):
+        cp5_primary, cp5_supporting = "runup_speed_mps", ["stride_length_pct_stature", "follow_through_drift_deg"]
     else:
-        cp5_primary = "stride_length_pct_stature"
-        cp5_supporting = ["runup_speed_mps", "follow_through_drift_deg"]
+        cp5_primary, cp5_supporting = "stride_length_pct_stature", ["runup_speed_mps", "follow_through_drift_deg"]
 
-    cp_specs: List[Tuple[CheckpointId, BodyZone, str, Optional[MomentId], str, Optional[int], str, Set[str], str, List[str], Optional[Tuple[str, str, str]], List[str], str]] = [
-        (
-            "front_leg_brace",
-            "knee",
-            "Front-Leg Brace",
-            "ball_release" if ev.is_complete_delivery else None,
-            "At ball release",
-            br_idx,
-            "front_knee_br_deg",
-            {"front_knee_br_deg", "front_knee_change_deg"},
-            "sagittal",
-            [f_hip, f_kne, f_ank],
-            (f_hip, f_kne, f_ank),
-            ["front_knee_ffc_deg", "front_knee_change_deg"],
-            "A firm front leg acts as a brake so run-up momentum whips up into your chest and bowling arm.",
-        ),
-        (
-            "trunk_whip",
-            "trunk",
-            "Trunk Whip",
-            "ball_release" if ev.is_complete_delivery else None,
-            "Front foot plants → ball release",
-            br_idx,
-            "trunk_flexion_delta_deg",
-            {"trunk_flexion_delta_deg", "delayed_arm_ffc_deg"},
-            "sagittal",
-            ["pelv", "spi2", "neck", b_sho, b_elb],
-            ("neck", "pelv", f_hip),
-            ["trunk_flexion_br_deg", "delayed_arm_ffc_deg"],
-            "Driving your chest forward over a planted front foot transfers momentum into release speed.",
-        ),
-        (
-            "side_bend",
-            "spine",
-            "Side-Bend Load",
-            "ball_release" if ev.is_complete_delivery else None,
-            "At ball release",
-            br_idx,
-            "thorax_lat_flex_br_deg",
-            {"thorax_lat_flex_br_deg", "pelvic_drop_ffc_deg"},
-            "coronal",
-            ["lhip", "rhip", "pelv", "spi2", "neck", "head"],
-            ("neck", "pelv", f_hip),
-            ["pelvic_drop_ffc_deg"],
-            "Fast bowlers naturally tilt sideways to get a high release, while excessive tilt with high weekly bowling volume increases trunk load.",
-        ),
-        (
-            "shoulder_alignment",
-            "shoulders",
-            "Shoulder Alignment",
-            "back_foot_land" if ev.is_complete_delivery else None,
-            "Back foot → front foot",
-            bfc_idx,
-            "shoulder_counter_rotation_deg",
-            {"shoulder_counter_rotation_deg"},
-            "transverse",
-            ["lsho", "rsho", "lhip", "rhip"],
-            None,
-            ["shoulder_alignment_bfc_deg", "pelvis_alignment_bfc_deg", "hip_shoulder_sep_bfc_deg", "max_hip_shoulder_sep_deg"],
-            "Keeping hips and shoulders moving in a matched plane avoids abrupt upper-body twist during the delivery stride.",
-        ),
-        (
-            "runup_stride",
-            "approach",
-            "Run-Up & Stride",
-            "front_foot_plant" if ev.is_complete_delivery else None,
-            "At front foot plant",
-            ffc_idx,
-            cp5_primary,
-            {"stride_length_pct_stature", "runup_speed_mps", "follow_through_drift_deg"},
-            "metric_scale",
-            [r_ank, f_ank, "pelv", r_toe, f_toe],
-            None,
-            cp5_supporting,
-            "Smooth approach speed paired with a balanced stride lets your front foot plant without sinking or over-reaching.",
-        ),
+    cp_specs: List[Tuple[CheckpointId, BodyZone, str, Optional[MomentId], str, Optional[int], str, str, List[str], Optional[Tuple[str, str, str]], List[str], str]] = [
+        ("front_leg_brace", "knee", "Front leg", "ball_release" if ev.is_complete_delivery else None, "At ball release", br_idx,
+         "front_knee_br_deg", "sagittal", [f_hip, f_kne, f_ank], (f_hip, f_kne, f_ank), ["front_knee_ffc_deg", "front_knee_change_deg"],
+         "In male elite cohorts a straighter front knee at release went with faster balls (Worthington 2013a); one female cohort showed the opposite."),
+        ("trunk_whip", "trunk", "Trunk lean", "ball_release" if ev.is_complete_delivery else None, "Front foot lands to ball release", br_idx,
+         "trunk_flexion_br_deg", "sagittal", ["pelv", "spi2", "neck", b_sho, b_elb], ("neck", "pelv", f_hip), ["trunk_flexion_ffc_deg", "trunk_flexion_delta_deg", "delayed_arm_ffc_deg"],
+         "How far the trunk leans forward over the front leg by release."),
+        ("side_bend", "spine", "Side bend", "ball_release" if ev.is_complete_delivery else None, "At ball release", br_idx,
+         "thorax_lat_flex_br_deg", "coronal", ["lhip", "rhip", "pelv", "spi2", "neck", "head"], ("neck", "pelv", f_hip), ["pelvic_drop_ffc_deg"],
+         "Fast bowlers naturally bend sideways at release. It is shown as a description, not a risk measure."),
+        ("shoulder_alignment", "shoulders", "Shoulder alignment", "back_foot_land" if ev.is_complete_delivery else None, "Back foot to front foot", bfc_idx,
+         "shoulder_counter_rotation_deg", "transverse", ["lsho", "rsho", "lhip", "rhip"], None,
+         ["shoulder_alignment_bfc_deg", "pelvis_alignment_bfc_deg", "hip_shoulder_sep_bfc_deg", "max_hip_shoulder_sep_deg"],
+         "How much the shoulders turn back towards side-on during the delivery stride. A description only: no prospective link to back injury has been found (Alway 2021)."),
+        ("runup_stride", "approach", "Run-up and stride", "front_foot_plant" if ev.is_complete_delivery else None, "At front-foot landing", ffc_idx,
+         cp5_primary, "metric_scale", [r_ank, f_ank, "pelv", r_toe, f_toe], None, cp5_supporting,
+         "Run-up speed is the best-supported speed factor; stride length is not related to speed in most studies."),
     ]
 
     checkpoints: List[BodyCheckpoint] = []
     cannot_see: List[CannotSeeItem] = []
     can_see: List[CheckpointId] = []
-
-    for cid, zone, title, mom_id, mom_lbl, f_idx, p_key, cue_set, plane_hint, hl_joints, ang_joints, sup_keys, why_txt in cp_specs:
-        pm = metrics.get(p_key)
-        st = _checkpoint_status(p_key, cue_set)
-        if st == "not_visible" or pm is None or pm.value is None or pm.ci_low is None or pm.ci_high is None:
+    for cid, zone, title, mom_id, mom_lbl, f_idx, p_key, plane_hint, hl_joints, ang_joints, sup_keys, why_txt in cp_specs:
+        pm = all_m.get(p_key)
+        v = _v(p_key)
+        if v.status == "not_visible" or not _measured(pm):
             ureason, uplain, how_txt = _classify_unlock_reason(pm, plane_hint, audit, ev)
-            s_lbl = _status_label_for("not_visible", ureason)
             cannot_see.append(CannotSeeItem(checkpoint_id=cid, reason=ureason, reason_plain=uplain))
-            checkpoints.append(
-                BodyCheckpoint(
-                    id=cid,
-                    body_zone=zone,
-                    title=title,
-                    moment_id=mom_id,
-                    moment_label=mom_lbl,
-                    frame_idx=f_idx,
-                    status="not_visible",
-                    status_label=s_lbl,
-                    unlock_reason=ureason,
-                    metric_key=p_key,
-                    value=None,
-                    ci_low=None,
-                    ci_high=None,
-                    unit=pm.unit if pm is not None else "deg",
-                    view_clarity=None,
-                    value_text=None,
-                    range_text=None,
-                    reference=None,
-                    plain_meaning=f"Withheld on this clip: {uplain}",
-                    why_it_matters=why_txt,
-                    how_to_unlock=how_txt,
-                    highlight_joints=hl_joints,
-                    angle_joints=ang_joints,
-                    supporting=_supporting_items(sup_keys),
-                )
-            )
+            checkpoints.append(BodyCheckpoint(
+                id=cid, body_zone=zone, title=title, moment_id=mom_id, moment_label=mom_lbl, frame_idx=f_idx,
+                status="not_visible", status_label=_status_label_for("not_visible", ureason), unlock_reason=ureason,
+                metric_key=p_key, unit=pm.unit if pm is not None else "deg", plain_meaning=f"Withheld on this clip: {uplain}",
+                why_it_matters=why_txt, how_to_unlock=how_txt, highlight_joints=hl_joints, angle_joints=ang_joints,
+                supporting=_supporting_items(sup_keys),
+            ))
             continue
-
+        assert pm is not None
         can_see.append(cid)
         vt, rt = format_metric_display(pm)
-        s_lbl = _status_label_for(st, None)
-        ref_obj = _format_cohort_reference(cohort_by_key.get(p_key))
-        plain_m = _build_checkpoint_plain_meaning(
-            cid, st, vt or "", rt or "", fps=float(audit.fps), timebase_unreliable=bool(audit.timebase_unreliable)
-        )
-        checkpoints.append(
-            BodyCheckpoint(
-                id=cid,
-                body_zone=zone,
-                title=title,
-                moment_id=mom_id,
-                moment_label=mom_lbl,
-                frame_idx=f_idx,
-                status=st,
-                status_label=s_lbl,
-                unlock_reason=None,
-                metric_key=p_key,
-                value=pm.value,
-                ci_low=pm.ci_low,
-                ci_high=pm.ci_high,
-                unit=pm.unit,
-                view_clarity=_view_clarity_for(pm.observability),
-                value_text=vt,
-                range_text=rt,
-                reference=ref_obj,
-                plain_meaning=plain_m,
-                why_it_matters=why_txt,
-                how_to_unlock=None,
-                highlight_joints=hl_joints,
-                angle_joints=ang_joints,
-                supporting=_supporting_items(sup_keys),
-            )
-        )
+        checkpoints.append(BodyCheckpoint(
+            id=cid, body_zone=zone, title=title, moment_id=mom_id, moment_label=mom_lbl, frame_idx=f_idx,
+            status=v.status, status_label=_status_label_for(v.status, None), metric_key=p_key,  # type: ignore[arg-type]
+            value=pm.value, ci_low=pm.ci_low, ci_high=pm.ci_high, unit=pm.unit, view_clarity=_view_clarity_for(pm.observability),
+            value_text=vt, range_text=rt, reference=_reference_for_story(v, pm.unit), plain_meaning=_plain_meaning(pm, v),
+            why_it_matters=why_txt, highlight_joints=hl_joints, angle_joints=ang_joints, supporting=_supporting_items(sup_keys),
+        ))
 
-    # Capture quality summary
-    measured_22 = sum(
-        1
-        for k in _CANONICAL_22_KEYS
-        if ev.is_complete_delivery and k in metrics and (not metrics[k].suppressed) and metrics[k].value is not None
-    )
+    measured_22 = sum(1 for k in _CANONICAL_22_KEYS if ev.is_complete_delivery and _measured(metrics.get(k)))
     view_kind, view_lbl = _map_capture_view(cal)
-    fps_lbl = _format_fps_label(audit.fps, audit.timebase_unreliable)
-    if not ev.is_complete_delivery:
+    fps_lbl = _format_fps_label(audit.fps, audit.timebase_unreliable, audit.fps_status)
+    unusable_reason = fs.unusable_reason if (not fs.usable and fs.unusable_reason) else None
+    if not ev.is_complete_delivery or not fs.usable:
         cap_grade: CaptureGrade = "unusable"
         cap_lbl = "Couldn't analyse"
-        cap_sum = "No complete overhead bowling release was visible, so body measurements were safely withheld."
+        cap_sum = unusable_reason or "No complete overhead bowling release was visible, so body measurements were withheld."
     elif audit.timebase_unreliable or measured_22 <= 5:
-        cap_grade = "limited"
-        cap_lbl = "Limited view"
-        cap_sum = (
-            f"{view_lbl} clip measured {measured_22} of 22 checks, while timing or framing limits hid the rest."
-        )
+        cap_grade, cap_lbl = "limited", "Limited view"
+        cap_sum = f"{view_lbl} clip measured {measured_22} of 22 checks; timing or framing limits hid the rest."
     elif measured_22 >= 14 and audit.fps >= 100.0:
-        cap_grade = "great"
-        cap_lbl = "Great view"
-        if cannot_see:
-            cap_sum = f"Crisp {fps_lbl} {view_lbl.lower()} view measured {measured_22} of 22 checks clearly."
-        else:
-            cap_sum = f"Crisp {fps_lbl} {view_lbl.lower()} view unlocked all 5 body checkpoints."
+        cap_grade, cap_lbl = "great", "Great view"
+        cap_sum = f"{fps_lbl} {view_lbl.lower()} view measured {measured_22} of 22 checks."
     else:
-        cap_grade = "partial"
-        cap_lbl = "Partial view"
-        seen_names = ", ".join(cp.title.lower() for cp in checkpoints if cp.status != "not_visible") or "limited checks"
-        cap_sum = f"{view_lbl} view captured {seen_names}, while out-of-plane checks need another camera angle."
-
-    next_tip: Optional[str] = None
-    if fs.capture_upgrades:
-        next_tip = _humanize_coaching_copy(fs.capture_upgrades[0].actionable_recommendation)
-
+        cap_grade, cap_lbl = "partial", "Partial view"
+        seen = ", ".join(cp.title.lower() for cp in checkpoints if cp.status != "not_visible") or "a few checks"
+        cap_sum = f"{view_lbl} view measured {seen}; other checks need another camera angle."
+    next_tip = _humanize_coaching_copy(fs.capture_upgrades[0].actionable_recommendation) if fs.capture_upgrades else None
     capture = CaptureQuality(
-        grade=cap_grade,
-        label=cap_lbl,
-        summary=cap_sum,
-        view=view_kind,
-        view_label=view_lbl,
+        grade=cap_grade, label=cap_lbl, summary=cap_sum, view=view_kind, view_label=view_lbl,
         camera_azimuth_deg=round(float(cal.azimuth_deg), 1) if ev.is_complete_delivery else None,
-        fps=round(float(audit.fps), 1),
-        fps_label=fps_lbl,
-        measured_count=measured_22,
-        total_count=22,
-        can_see=can_see,
-        cannot_see=cannot_see,
-        next_clip_tip=next_tip,
+        fps=round(float(audit.fps), 1), fps_label=fps_lbl, measured_count=measured_22, total_count=22,
+        can_see=can_see, cannot_see=cannot_see, next_clip_tip=next_tip,
     )
 
-    # Drills (mapped strictly 1:1 from interval-cleared `corrective_drills`)
-    drills: List[DrillCard] = []
     cp_by_id: Dict[CheckpointId, BodyCheckpoint] = {cp.id: cp for cp in checkpoints}
+    drills: List[DrillCard] = []
     for dr in fs.corrective_drills[:2]:
-        grp = _METRIC_GROUP_MAP.get(dr.target_limiter_metric, "other")
-        for_cp: Optional[CheckpointId] = grp if grp != "other" else None  # type: ignore[assignment]
+        grp = _METRIC_GROUP_MAP.get(dr.target_limiter_metric) or _V5_GROUP_FOR_KEY.get(dr.target_limiter_metric, ("other", ""))[0]
+        for_cp: Optional[CheckpointId] = grp if grp in cp_by_id else None  # type: ignore[assignment]
         cp_match = cp_by_id.get(for_cp) if for_cp else None
-        why_txt = cp_match.plain_meaning if cp_match else "Targeted drill for a confirmed movement limiter."
-        drills.append(
-            DrillCard(
-                id=dr.id,
-                title=_humanize_coaching_copy(dr.title),
-                for_checkpoint_id=for_cp,
-                why_plain=why_txt,
-                cue=_humanize_coaching_copy(dr.cue_focus),
-                steps=[_humanize_coaching_copy(s) for s in dr.setup_steps],
-                caution=_humanize_coaching_copy(dr.caution_note),
-                source=dr.literature_basis,
-                moment_id=cp_match.moment_id if cp_match else None,
-                frame_idx=cp_match.frame_idx if cp_match else None,
-            )
-        )
+        tm = all_m.get(dr.target_limiter_metric)
+        why = (tm.verdict.reason if tm is not None and tm.verdict is not None else "Suggested for a measured limiter.")
+        drills.append(DrillCard(
+            id=dr.id, title=dr.title, for_checkpoint_id=for_cp, why_plain=why, cue=dr.cue_focus, steps=list(dr.setup_steps),
+            caution=dr.caution_note, source=dr.literature_basis,
+            moment_id=cp_match.moment_id if cp_match else None, frame_idx=cp_match.frame_idx if cp_match else None,
+        ))
 
-    # Top Takeaway & Headline (strictly following locked priority: focus -> watch -> capture -> strong -> all_clear)
-    headline, takeaway = _build_headline_and_takeaway(checkpoints, drills, capture, ev)
+    headline, takeaway = _build_headline_and_takeaway(checkpoints, drills, capture, ev, unusable_reason)
 
-    # Key Moments (`[]` when incomplete delivery)
     key_moments: List[KeyMoment] = []
     if ev.is_complete_delivery:
         thumb_prefix = f"/api/deliveries/{delivery_id}/frame" if delivery_id else None
-        key_moments.append(
-            KeyMoment(
-                id="back_foot_land",
-                label="Back foot lands",
-                frame_idx=int(ev.bfc.frame_idx),
-                source_frame_idx=int(ev.bfc.source_frame_idx if ev.bfc.source_frame_idx is not None else ev.bfc.frame_idx),
-                time_s=round(float(ev.bfc.timestamp_s), 3),
-                timing_uncertainty_ms=round(float(ev.bfc.timing_uncertainty_ms), 1),
-                plain_tip="Back foot lands — do hips and shoulders stay in one matched plane?",
-                what_to_look_for="Tall posture over the back leg with hips and shoulders aligned smoothly.",
-                checkpoint_ids=["shoulder_alignment"],
-                thumbnail_url=f"{thumb_prefix}/{int(ev.bfc.frame_idx)}.jpg?w=480" if thumb_prefix else None,
+
+        def _km(mid: MomentId, label: str, e, tip: str, look: str, cps: List[CheckpointId]) -> KeyMoment:
+            return KeyMoment(
+                id=mid, label=label, frame_idx=int(e.frame_idx),
+                source_frame_idx=int(e.source_frame_idx if e.source_frame_idx is not None else e.frame_idx),
+                time_s=round(float(e.timestamp_s), 3), timing_uncertainty_ms=round(float(e.timing_uncertainty_ms), 1),
+                plain_tip=tip, what_to_look_for=look, checkpoint_ids=cps,
+                thumbnail_url=f"{thumb_prefix}/{int(e.frame_idx)}.jpg?w=480" if thumb_prefix else None,
             )
-        )
-        key_moments.append(
-            KeyMoment(
-                id="front_foot_plant",
-                label="Front foot plants",
-                frame_idx=int(ev.ffc.frame_idx),
-                source_frame_idx=int(ev.ffc.source_frame_idx if ev.ffc.source_frame_idx is not None else ev.ffc.frame_idx),
-                time_s=round(float(ev.ffc.timestamp_s), 3),
-                timing_uncertainty_ms=round(float(ev.ffc.timing_uncertainty_ms), 1),
-                plain_tip="Front foot plants — firm heel strike with bowling hand still delayed behind the hip.",
-                what_to_look_for="Balanced stride length, level hips, and firm lead-leg landing.",
-                checkpoint_ids=["runup_stride"],
-                thumbnail_url=f"{thumb_prefix}/{int(ev.ffc.frame_idx)}.jpg?w=480" if thumb_prefix else None,
-            )
-        )
+
+        key_moments.append(_km("back_foot_land", "Back foot lands", ev.bfc, "Back foot lands: watch how hips and shoulders line up.",
+                               "Posture over the back leg and where hips and shoulders point.", ["shoulder_alignment"]))
+        key_moments.append(_km("front_foot_plant", "Front foot lands", ev.ffc, "Front foot lands: the start of the braking phase.",
+                               "Stride length, front-foot landing spot and front knee.", ["runup_stride"]))
         if ev.uah is not None:
-            key_moments.append(
-                KeyMoment(
-                    id="arm_horizontal",
-                    label="Arm level",
-                    frame_idx=int(ev.uah.frame_idx),
-                    source_frame_idx=int(ev.uah.source_frame_idx if ev.uah.source_frame_idx is not None else ev.uah.frame_idx),
-                    time_s=round(float(ev.uah.timestamp_s), 3),
-                    timing_uncertainty_ms=round(float(ev.uah.timing_uncertainty_ms), 1),
-                    plain_tip="Arm reaches shoulder height — chest begins whipping forward over the front knee.",
-                    what_to_look_for="Front leg stays firm while the chest drives toward the batter.",
-                    checkpoint_ids=["trunk_whip"],
-                    thumbnail_url=f"{thumb_prefix}/{int(ev.uah.frame_idx)}.jpg?w=480" if thumb_prefix else None,
-                )
-            )
-        key_moments.append(
-            KeyMoment(
-                id="ball_release",
-                label="Ball release",
-                frame_idx=int(ev.br.frame_idx),
-                source_frame_idx=int(ev.br.source_frame_idx if ev.br.source_frame_idx is not None else ev.br.frame_idx),
-                time_s=round(float(ev.br.timestamp_s), 3),
-                timing_uncertainty_ms=round(float(ev.br.timing_uncertainty_ms), 1),
-                plain_tip="Ball release — tall release over a braced front leg with controlled side-bend.",
-                what_to_look_for="Straightened or firm front knee and controlled sideways trunk tilt.",
-                checkpoint_ids=["front_leg_brace", "trunk_whip", "side_bend"],
-                thumbnail_url=f"{thumb_prefix}/{int(ev.br.frame_idx)}.jpg?w=480" if thumb_prefix else None,
-            )
-        )
+            key_moments.append(_km("arm_horizontal", "Arm level", ev.uah, "Bowling arm passes shoulder height.",
+                                   "Trunk position over the front leg as the arm comes through.", ["trunk_whip"]))
+        key_moments.append(_km("ball_release", "Ball release", ev.br, "Ball release.",
+                               "Front knee, trunk lean and side bend at the moment the ball leaves the hand.", ["front_leg_brace", "trunk_whip", "side_bend"]))
 
-    # Headline stats (ball speed & release height ONLY when measured & non-suppressed)
     headline_stats: List[HeadlineStat] = []
-    for hk, hlbl in [
-        ("ball_release_speed_kph", "Release speed"),
-        ("release_height_m", "Release height"),
-    ]:
-        hm = metrics.get(hk)
-        if ev.is_complete_delivery and hm is not None and (not hm.suppressed) and hm.value is not None:
+    for hk, hlbl in [("ball_release_speed_kph", "Release speed"), ("release_height_m", "Bowling-hand height at release (wrist)")]:
+        hm = all_m.get(hk)
+        if ev.is_complete_delivery and _measured(hm):
             hvt, hrt = format_metric_display(hm)
-            hcl = _view_clarity_for(hm.observability) or "rough"
             if hvt and hrt:
-                headline_stats.append(
-                    HeadlineStat(
-                        metric_key=hk,
-                        label=hlbl,
-                        value_text=hvt,
-                        range_text=hrt,
-                        view_clarity=hcl,
-                    )
-                )
+                headline_stats.append(HeadlineStat(metric_key=hk, label=hlbl, value_text=hvt, range_text=hrt,
+                                                   view_clarity=_view_clarity_for(hm.observability) or "rough"))  # type: ignore[union-attr]
 
-    # All-22 Detail Rows (plus ball speed if present)
-    detail_keys = list(_CANONICAL_22_KEYS)
-    if "ball_release_speed_kph" in metrics:
-        detail_keys.append("ball_release_speed_kph")
-    detail_rows: List[StoryMetricRow] = []
-    for dk in detail_keys:
-        dm = metrics.get(dk)
-        if dm is None:
-            continue
-        grp_name = _METRIC_GROUP_MAP.get(dk, "other")
-        dst = _metric_status(dk)
-        if dst == "not_visible":
-            plane_h = "coronal" if grp_name == "side_bend" else ("transverse" if grp_name == "shoulder_alignment" else ("metric_scale" if grp_name == "runup_stride" else "sagittal"))
-            ur, u_plain, _ = _classify_unlock_reason(dm, plane_h, audit, ev)
-            dsl = _status_label_for("not_visible", ur)
-            detail_rows.append(
-                StoryMetricRow(
-                    metric_key=dk,
-                    group=grp_name,  # type: ignore[arg-type]
-                    label_plain=_PLAIN_METRIC_LABELS.get(dk, dm.label),
-                    value_text=None,
-                    range_text=None,
-                    view_clarity=None,
-                    status="not_visible",
-                    status_label=dsl,
-                    suppressed=True,
-                    suppression_plain=u_plain,
-                    plain_note=u_plain,
-                    definition_note=_humanize_coaching_copy(dm.definition_note),
-                    literature_source=dm.literature_source,
-                )
-            )
-        else:
-            dvt, drt = format_metric_display(dm)
-            dsl = _status_label_for(dst, None)
-            note_map = {
-                "strong": f"Measured at {dvt} (likely {drt}) — clear strength on this delivery.",
-                "on_track": f"Measured at {dvt} (likely {drt}) — within normal fast-bowling range.",
-                "watch": f"Measured at {dvt} (likely {drt}) — range crosses the coaching threshold, so treat as borderline.",
-                "focus": f"Measured at {dvt} (likely {drt}) — entire range clears the coaching threshold.",
-            }
-            detail_rows.append(
-                StoryMetricRow(
-                    metric_key=dk,
-                    group=grp_name,  # type: ignore[arg-type]
-                    label_plain=_PLAIN_METRIC_LABELS.get(dk, dm.label),
-                    value_text=dvt,
-                    range_text=drt,
-                    view_clarity=_view_clarity_for(dm.observability),
-                    status=dst,
-                    status_label=dsl,
-                    suppressed=False,
-                    suppression_plain=None,
-                    plain_note=note_map.get(dst, f"Measured at {dvt} (likely {drt})."),
-                    definition_note=_humanize_coaching_copy(dm.definition_note),
-                    literature_source=dm.literature_source,
-                )
-            )
+    detail_keys = list(_CANONICAL_22_KEYS) + (["ball_release_speed_kph"] if "ball_release_speed_kph" in metrics else [])
+    detail_rows = [_story_row(dk, metrics[dk], _METRIC_GROUP_MAP.get(dk, "other"), _plane_for_group(_METRIC_GROUP_MAP.get(dk, "other")), fs) for dk in detail_keys if dk in metrics]
 
-    # Permanent non-truncating notices + extra plain-English capture caveats
     extra_notices: List[StoryNotice] = []
     if audit.timebase_unreliable:
-        extra_notices.append(
-            StoryNotice(
-                id="timing_caveat",
-                title="Edited or repeated video frames detected",
-                body="This clip contains repeated or retimed frames, so speed-sensitive checks were safely withheld. Export original camera-roll slow-motion for full timing accuracy.",
-            )
-        )
+        extra_notices.append(StoryNotice(id="timing_caveat", title="Edited or repeated video frames detected",
+                                         body="This clip has repeated or retimed frames, so timing and speed checks were withheld. Share the original slow-motion file for full timing."))
     if cal.is_panning_camera and ev.is_complete_delivery:
-        extra_notices.append(
-            StoryNotice(
-                id="panning_caveat",
-                title="Handheld camera movement detected",
-                body="Because the camera panned during the run-up, ground-travel checks (approach speed, stride length, and follow-through line) were withheld rather than guessed.",
-            )
-        )
-
+        extra_notices.append(StoryNotice(id="panning_caveat", title="Camera movement detected",
+                                         body="The camera panned during the run-up, so ground distances and speeds (run-up speed, stride, follow-through) were withheld rather than guessed."))
     notices = StoryNotices(
         icc=StoryNotice(
             id="icc",
-            title="Elbow legality (ICC 15° rule) — never judged from video",
+            title="Elbow legality (ICC 15° rule): never judged from video",
             body=(
-                "This app permanently refuses to give a verdict on elbow straightening against the ICC 15° limit, "
-                "because accredited testing requires high-speed (>=250 Hz) 3D laboratory motion capture that phone "
-                "or multi-camera video cannot provide."
+                "This app permanently refuses to judge elbow straightening against the ICC 15° limit. Accredited "
+                "testing needs 3D laboratory motion capture at 250 Hz or more, which phone or multi-camera video "
+                "cannot provide."
             ),
         ),
         medical=StoryNotice(
             id="medical",
             title="Not medical advice",
             body=(
-                "These are movement measurements from a single delivery, not a clinical injury diagnosis. "
-                "Injury risk also depends strongly on weekly bowling workload, age and skeletal growth, "
-                "recovery, and physical conditioning. Speak to a qualified physiotherapist or doctor if pain is present."
+                "These are movement measurements from one delivery, not a medical assessment. Weekly bowling load, "
+                "age and growth, recovery and conditioning all matter. See a physiotherapist or doctor if you have pain."
             ),
         ),
-        extra=extra_notices,
+        extra=extra_notices + robustness_notices(fs),
     )
 
     arm_lbl = "Right-arm" if is_right else "Left-arm"
-    subhead = f"{arm_lbl} · {view_lbl} · {fps_lbl}"
-    s_kind: Optional[str] = sample_kind if sample_kind in ("real", "synthetic") else None
-
     v5_insights, v5_detail_rows = _build_v5_story_extensions(fs)
-    strobo_url = f"/api/deliveries/{delivery_id}/stroboscopic.jpg" if (delivery_id and ev.is_complete_delivery) else None
-
     return CoachingStory(
         schema_version="coaching_story/1",
         delivery_id=delivery_id,
         headline=headline[:120],
-        subhead=subhead,
+        subhead=f"{arm_lbl} · {view_lbl} · {fps_lbl}",
         is_complete_delivery=bool(ev.is_complete_delivery),
         is_sample=bool(is_sample),
-        sample_kind=s_kind,  # type: ignore[arg-type]
-        action_style=_build_action_style(fs.action_class),
+        sample_kind=sample_kind if sample_kind in ("real", "synthetic") else None,  # type: ignore[arg-type]
+        action_style=_build_action_style(fs),
         capture=capture,
         top_takeaway=takeaway,
         checkpoints=checkpoints,
@@ -1677,58 +1219,31 @@ def build_coaching_story(
         detail_rows=detail_rows,
         v5_insights=v5_insights,
         v5_detail_rows=v5_detail_rows,
-        stroboscopic_url=strobo_url,
+        stroboscopic_url=f"/api/deliveries/{delivery_id}/stroboscopic.jpg" if (delivery_id and ev.is_complete_delivery) else None,
         notices=notices,
     )
 
 
-def _build_checkpoint_plain_meaning(
-    cid: CheckpointId,
-    status: CheckpointStatus,
-    vt: str,
-    rt: str,
-    fps: float = 30.0,
-    timebase_unreliable: bool = False,
-) -> str:
-    already_slowmo = (fps >= 120.0) and (not timebase_unreliable)
-    if cid == "front_leg_brace":
-        if status == "strong":
-            return f"Your front knee stays firm at {vt} (likely {rt}) at ball release, giving a solid block to whip over."
-        if status == "focus":
-            return f"Your front knee bends to {vt} (likely {rt}) by ball release, softening the block as you let the ball go."
-        if status == "watch":
-            if already_slowmo:
-                return f"Your front knee measured {vt} (likely {rt}) — the uncertainty range crosses the yielding line, so confirm across 2–3 more deliveries (or add a second camera angle) before changing technique."
-            return f"Your front knee measured {vt} (likely {rt}) — the uncertainty range crosses the yielding line, so film in crisp slow-mo before changing technique."
-        return f"Your front knee measured {vt} (likely {rt}) at ball release — steady braking support."
-    if cid == "trunk_whip":
-        if status == "strong":
-            return f"Your chest whips forward by {vt} (likely {rt}) after front-foot plant, converting run-up momentum cleanly."
-        if status == "focus":
-            return f"Forward chest drive measured {vt} (likely {rt}) after front-foot plant, leaving extra whip on the table."
-        if status == "watch":
-            if already_slowmo:
-                return f"Forward chest drive measured {vt} (likely {rt}) — the range crosses the coaching threshold, so confirm across 2–3 more deliveries (or add a second camera angle) before changing technique."
-            return f"Forward chest drive measured {vt} (likely {rt}) — the range crosses the coaching threshold, so confirm on slow-mo video."
-        return f"Your chest drives forward by {vt} (likely {rt}) from front-foot plant to ball release."
-    if cid == "side_bend":
-        if status == "focus":
-            return f"Sideways trunk tilt reached {vt} (likely {rt}) at release — build lateral trunk strength and monitor weekly ball counts rather than forcing a rigid upright spine."
-        if status == "watch":
-            return f"Sideways trunk tilt measured {vt} (likely {rt}) — borderline against adolescent screening norms, so track alongside weekly workload."
-        return f"Sideways trunk tilt at release is {vt} (likely {rt}), within typical fast-bowling posture."
-    if cid == "shoulder_alignment":
-        if status == "focus":
-            return f"Your shoulders twist back by {vt} (likely {rt}) after back-foot landing — keeping hips and shoulders aligned reduces abrupt trunk recoil."
-        if status == "watch":
-            if already_slowmo:
-                return f"Shoulder twist measured {vt} (likely {rt}) — the range straddles the mixed-action line, so confirm across 2–3 more deliveries (or add a second camera angle) before adjusting your action."
-            return f"Shoulder twist measured {vt} (likely {rt}) — the range straddles the mixed-action line, so film at 120–240 fps to confirm before adjusting your action."
-        if status == "strong":
-            return f"Your shoulders twist back by only {vt} (likely {rt}), keeping hips and chest moving smoothly together."
-        return f"Backward shoulder twist after back-foot landing measured {vt} (likely {rt})."
-    # runup_stride
-    return f"Measured at {vt} (likely {rt}) entering front-foot plant."
+def _plane_for_group(grp: str) -> str:
+    return {"side_bend": "coronal", "shoulder_alignment": "transverse", "runup_stride": "metric_scale"}.get(grp, "sagittal")
+
+
+def _story_row(key: str, m: MetricEstimate, group: str, plane: str, fs: BiomechanicalFactSheet) -> StoryMetricRow:
+    v = metric_status(m, fs) if fs.events.is_complete_delivery else MetricVerdict(status="not_visible", reason="No complete delivery.", reference=None)
+    if v.status == "not_visible" or not _measured(m):
+        ur, u_plain, _ = _classify_unlock_reason(m, plane, fs.audit, fs.events)
+        return StoryMetricRow(
+            metric_key=key, group=group, label_plain=_label(key, m), status="not_visible",  # type: ignore[arg-type]
+            status_label=_status_label_for("not_visible", ur), suppressed=True, suppression_plain=u_plain, plain_note=u_plain,
+            definition_note=_humanize_coaching_copy(m.definition_note), literature_source=m.literature_source,
+        )
+    vt, rt = format_metric_display(m)
+    return StoryMetricRow(
+        metric_key=key, group=group, label_plain=_label(key, m), value_text=vt, range_text=rt,  # type: ignore[arg-type]
+        view_clarity=_view_clarity_for(m.observability), status=v.status, status_label=_status_label_for(v.status, None),  # type: ignore[arg-type]
+        suppressed=False, plain_note=_plain_meaning(m, v), definition_note=_humanize_coaching_copy(m.definition_note),
+        literature_source=m.literature_source,
+    )
 
 
 def _build_headline_and_takeaway(
@@ -1736,397 +1251,143 @@ def _build_headline_and_takeaway(
     drills: List[DrillCard],
     capture: CaptureQuality,
     events: DeliveryEvents,
+    unusable_reason: Optional[str] = None,
 ) -> Tuple[str, StoryTakeaway]:
+    if unusable_reason:
+        # Shown verbatim (a tracking refusal from the pose stage, or a cause-specific refusal: slow motion, repeated
+        # frames, camera moved, no release), each of which says what the user can do.
+        head = unusable_reason if len(unusable_reason) <= 120 else unusable_reason[:120].rsplit(". ", 1)[0].rstrip(".") + "."
+        return (head[:120], StoryTakeaway(
+            kind="capture", title="This clip could not be analysed", plain_explanation=unusable_reason,
+            what_to_try=unusable_reason,
+        ))
     if not events.is_complete_delivery:
-        return (
-            "We couldn't find a complete bowling action in this clip.",
-            StoryTakeaway(
-                kind="capture",
-                title="Film the full delivery through follow-through",
-                plain_explanation=(
-                    "This video ended, froze, or cut away before an overhead ball release could be confirmed, "
-                    "so body measurements were safely withheld."
-                ),
-                what_to_try="Record one unedited clip starting three steps before the crease through follow-through.",
-                checkpoint_id=None,
-                moment_id=None,
-                frame_idx=None,
-                linked_drill_id=None,
-            ),
-        )
-
-    focus_cps = [c for c in checkpoints if c.status == "focus"]
-    watch_cps = [c for c in checkpoints if c.status == "watch"]
-    strong_cps = [c for c in checkpoints if c.status == "strong"]
-    on_track_cps = [c for c in checkpoints if c.status == "on_track"]
+        return ("We couldn't find the release: film the whole action from the run-up to the follow-through.", StoryTakeaway(
+            kind="capture", title="Film the whole action, run-up to follow-through",
+            plain_explanation="No clear overhead release was found in this clip, so body measurements were withheld.",
+            what_to_try="Start recording three steps before the crease and stop two steps after the ball leaves the hand.",
+        ))
+    by = {s: [c for c in checkpoints if c.status == s] for s in ("focus", "watch", "uncertain", "strong", "on_track", "no_reference")}
     drill_by_cp = {d.for_checkpoint_id: d for d in drills if d.for_checkpoint_id is not None}
+    slowmo = capture.fps >= 120.0
 
-    if focus_cps:
-        fc = focus_cps[0]
-        dr = drill_by_cp.get(fc.id) or (drills[0] if drills else None)
-        if strong_cps:
-            hl = f"Strong {strong_cps[0].title.lower()}, with {fc.title.lower()} as your main focus."
-        else:
-            hl = f"{fc.title} is your clearest area to work on from this ball."
-        return (
-            hl,
-            StoryTakeaway(
-                kind="focus",
-                title=f"Focus on {fc.title.lower()}",
-                plain_explanation=fc.plain_meaning,
-                what_to_try=dr.cue if dr is not None else "Work gradually on controlled posture from a shorter run-up.",
-                checkpoint_id=fc.id,
-                moment_id=fc.moment_id,
-                frame_idx=fc.frame_idx,
-                linked_drill_id=dr.id if dr is not None else None,
-            ),
-        )
-
-    if watch_cps:
-        wc = watch_cps[0]
-        good = strong_cps[0] if strong_cps else (on_track_cps[0] if on_track_cps else None)
-        already_slowmo_cap = capture.fps >= 120.0
-        if good is not None:
-            hl = f"{good.title} is steady — {wc.title.lower()} is borderline on this clip."
-        elif already_slowmo_cap:
-            hl = f"{wc.title} sits near the coaching line — confirm across 2–3 deliveries before changing technique."
-        else:
-            hl = f"{wc.title} sits near the coaching line and needs a clearer clip."
-        fallback_watch_try = (
-            "Confirm across 2–3 more deliveries (or add a second camera angle) before changing technique."
-            if already_slowmo_cap
-            else "Film in 120–240 fps slow-motion from a steady tripod before changing your action."
-        )
-        return (
-            hl,
-            StoryTakeaway(
-                kind="watch",
-                title=f"{wc.title} is borderline",
-                plain_explanation=wc.plain_meaning,
-                what_to_try=capture.next_clip_tip or fallback_watch_try,
-                checkpoint_id=wc.id,
-                moment_id=wc.moment_id,
-                frame_idx=wc.frame_idx,
-                linked_drill_id=None,
-            ),
-        )
-
+    for kind in ("focus", "watch"):
+        if by[kind]:
+            c = by[kind][0]
+            dr = drill_by_cp.get(c.id) or (drills[0] if drills else None)
+            hl = (f"{c.title} sits outside the reference range on this ball." if kind == "watch"
+                  else f"{c.title} is your clearest area to work on from this ball.")
+            return (hl, StoryTakeaway(
+                kind=kind, title=f"{c.title}: {c.status_label.lower()}", plain_explanation=c.plain_meaning,  # type: ignore[arg-type]
+                what_to_try=dr.cue if dr is not None else "Check it again on two or three more balls from the same camera position before changing anything.",
+                checkpoint_id=c.id, moment_id=c.moment_id, frame_idx=c.frame_idx, linked_drill_id=dr.id if dr is not None else None,
+            ))
+    if by["uncertain"]:
+        c = by["uncertain"][0]
+        tip = ("Film two or three more balls, or add a second camera angle, to narrow the range."
+               if slowmo else "Film in 120 to 240 fps slow motion from a steady tripod to narrow the range.")
+        return (f"{c.title} is too uncertain to call on this clip.", StoryTakeaway(
+            kind="uncertain", title=f"{c.title}: too uncertain to call", plain_explanation=c.plain_meaning,
+            what_to_try=capture.next_clip_tip or tip, checkpoint_id=c.id, moment_id=c.moment_id, frame_idx=c.frame_idx,
+        ))
     angle_blocked = [item for item in capture.cannot_see if item.reason in ("angle", "frame_rate")]
-    if (capture.measured_count / max(capture.total_count, 1) < 0.4) or (angle_blocked and not strong_cps):
-        hl = (
-            f"{on_track_cps[0].title} looks steady — add another camera angle to see the full picture."
-            if on_track_cps
-            else "This camera setup only captured part of your bowling action."
-        )
-        return (
-            hl,
-            StoryTakeaway(
-                kind="capture",
-                title="Unlock your remaining body checkpoints",
-                plain_explanation=capture.summary,
-                what_to_try=capture.next_clip_tip or "Film from side-on or behind on a steady tripod in 120–240 fps slow-motion.",
-                checkpoint_id=angle_blocked[0].checkpoint_id if angle_blocked else None,
-                moment_id=None,
-                frame_idx=None,
-                linked_drill_id=None,
-            ),
-        )
+    if capture.measured_count / max(capture.total_count, 1) < 0.4 or (angle_blocked and not by["strong"]):
+        return ("This camera setup only captured part of your bowling action.", StoryTakeaway(
+            kind="capture", title="Unlock the remaining checks", plain_explanation=capture.summary,
+            what_to_try=capture.next_clip_tip or "Film from side-on or behind on a steady tripod in 120 to 240 fps slow motion.",
+            checkpoint_id=angle_blocked[0].checkpoint_id if angle_blocked else None,
+        ))
+    if by["strong"]:
+        c = by["strong"][0]
+        return (f"{c.title} sits beyond the typical range on the faster side.", StoryTakeaway(
+            kind="strength", title=f"{c.title}: strong", plain_explanation=c.plain_meaning,
+            what_to_try="Keep it consistent across a full spell and compare balls from the same camera position.",
+            checkpoint_id=c.id, moment_id=c.moment_id, frame_idx=c.frame_idx,
+        ))
+    if by["on_track"]:
+        c = by["on_track"][0]
+        return ("Measured checks with a reference sit within their typical ranges.", StoryTakeaway(
+            kind="all_clear", title="Nothing outside the reference ranges", plain_explanation=c.plain_meaning,
+            what_to_try="Compare another ball from the same session to check consistency.",
+            checkpoint_id=c.id, moment_id=c.moment_id, frame_idx=c.frame_idx,
+        ))
+    first = by["no_reference"][0] if by["no_reference"] else None
+    return ("Measured, with no validated reference to compare against.", StoryTakeaway(
+        kind="all_clear", title="Measured, nothing flagged",
+        plain_explanation="The visible checks were measured, but none has a published reference that applies to you, so no status is given.",
+        what_to_try="Use these numbers to compare your own balls over time.",
+        checkpoint_id=first.id if first else None, moment_id=first.moment_id if first else None, frame_idx=first.frame_idx if first else None,
+    ))
 
-    if strong_cps:
-        sc = strong_cps[0]
-        if len(strong_cps) >= 2:
-            hl = f"Strong {sc.title.lower()} and {strong_cps[1].title.lower()} through ball release."
-        else:
-            hl = f"Strong {sc.title.lower()} with clean mechanics across visible checks."
-        return (
-            hl,
-            StoryTakeaway(
-                kind="strength",
-                title=f"{sc.title} is a clear strength",
-                plain_explanation=sc.plain_meaning,
-                # BUGFIX (#53): NEVER place capture_upgrades inside a strength takeaway's action cue!
-                what_to_try="Keep this repeatable rhythm across a full multi-ball spell and check later deliveries for fatigue.",
-                checkpoint_id=sc.id,
-                moment_id=sc.moment_id,
-                frame_idx=sc.frame_idx,
-                linked_drill_id=None,
-            ),
-        )
 
-    return (
-        "All visible body checkpoints are on track in this delivery.",
-        StoryTakeaway(
-            kind="all_clear",
-            title="Steady posture across visible checks",
-            plain_explanation="None of the visible body checkpoints crossed a coaching limiter threshold.",
-            what_to_try="Compare another ball from your spell to check repeatability across deliveries.",
-            checkpoint_id=on_track_cps[0].id if on_track_cps else None,
-            moment_id=on_track_cps[0].moment_id if on_track_cps else None,
-            frame_idx=on_track_cps[0].frame_idx if on_track_cps else None,
-            linked_drill_id=None,
-        ),
+def _card(id_: str, title: str, primary: Optional[MetricEstimate], fs: BiomechanicalFactSheet, summary: str,
+          unlock: str, moment: Optional[MomentId], frame: Optional[int], status_override: Optional[Tuple[CheckpointStatus, str]] = None) -> V5InsightCard:
+    v = metric_status(primary, fs) if fs.events.is_complete_delivery else MetricVerdict(status="not_visible", reason="", reference=None)
+    status: CheckpointStatus = v.status  # type: ignore[assignment]
+    badge = _status_label_for(status, None) if status != "not_visible" else "Not visible"
+    if status_override is not None:
+        status, badge = status_override
+    vt, rt = format_metric_display(primary)
+    return V5InsightCard(
+        id=id_, title=title, badge_label=badge, status=status, headline_value_text=vt, headline_range_text=rt,  # type: ignore[arg-type]
+        plain_summary=_humanize_coaching_copy(summary), unlock_tip=unlock if status == "not_visible" else None,
+        moment_id=moment if fs.events.is_complete_delivery else None, frame_idx=frame,
     )
 
 
-_V5_GROUP_FOR_KEY: Dict[str, Tuple[str, str, str]] = {
-    "seq_pelvis_peak_dps": ("kinematic_sequence", "Peak hip rotational speed", "transverse"),
-    "seq_thorax_peak_dps": ("kinematic_sequence", "Peak chest rotational speed", "transverse"),
-    "seq_arm_peak_dps": ("kinematic_sequence", "Peak upper-arm whip speed", "sagittal"),
-    "seq_wrist_whip_peak_dps": ("kinematic_sequence", "Peak wrist & hand whip speed", "sagittal"),
-    "seq_pelvis_to_thorax_lag_ms": ("kinematic_sequence", "Hip-to-chest peak timing gap", "transverse"),
-    "seq_thorax_to_arm_lag_ms": ("kinematic_sequence", "Chest-to-arm peak timing gap", "sagittal"),
-    "seq_arm_to_wrist_lag_ms": ("kinematic_sequence", "Arm-to-wrist whip timing gap", "sagittal"),
-    "seq_whip_gain_arm_over_thorax": ("kinematic_sequence", "Arm-over-chest speed gain", "sagittal"),
-    "seq_pelvis_braking_decel_pct": ("kinematic_sequence", "Hip pre-release deceleration", "transverse"),
-    "com_ffc_speed_mps": ("com_braking", "Center-of-mass speed at front-foot plant", "metric_scale"),
-    "com_br_speed_mps": ("com_braking", "Center-of-mass speed at ball release", "metric_scale"),
-    "com_braking_delta_vx_mps": ("com_braking", "Horizontal braking speed converted", "metric_scale"),
-    "com_braking_efficiency_pct": ("com_braking", "Front-leg linear braking conversion", "sagittal"),
-    "com_vertical_sink_pct_stature": ("com_braking", "Center-of-mass vertical sink", "sagittal"),
-    "front_leg_plant_angle_ffc_deg": ("com_braking", "Front-leg plant angle at landing", "sagittal"),
-    "head_coronal_angle_br_deg": ("head_stability", "Sideways head-spine tilt at release", "coronal"),
-    "head_fall_away_ffc_to_br_deg": ("head_stability", "Head fall-away sweep after plant", "coronal"),
-    "head_lateral_offset_from_ankle_br_pct_stature": ("head_stability", "Head offset past front foot (% height)", "coronal"),
-    "head_lateral_offset_from_ankle_br_cm": ("head_stability", "Head offset past front foot (cm)", "coronal"),
-    "head_vertical_drop_ffc_to_br_pct_stature": ("head_stability", "Head vertical drop (plant to release)", "sagittal"),
-    "lead_arm_gather_peak_elev_deg": ("lead_arm", "Front-arm peak height in gather", "sagittal"),
-    "lead_arm_early_drop_pre_ffc_deg": ("lead_arm", "Front-arm drop before foot plant", "sagittal"),
-    "lead_arm_pulldown_peak_vel_dps": ("lead_arm", "Front-arm pull-down speed", "sagittal"),
-    "lead_elbow_ribcage_flare_br_pct_stature": ("lead_arm", "Front-elbow flare from ribs at release", "coronal"),
-    "foot_plant_corridor_offset_cm": ("crease_tunnel", "Back-to-front foot corridor width", "metric_scale"),
-    "stride_alignment_angle_deg": ("crease_tunnel", "Delivery stride corridor angle", "metric_scale"),
-    "front_heel_crease_margin_cm": ("crease_tunnel", "Front-heel popping-crease margin", "metric_scale"),
-    "release_height_pct_stature": ("crease_tunnel", "Release height (% of height)", "sagittal"),
-    "release_lateral_from_ankle_m": ("crease_tunnel", "Release width from front foot", "coronal"),
-    "release_lateral_from_stump_m": ("crease_tunnel", "Release distance from middle stump", "metric_scale"),
-    "release_extension_past_crease_m": ("crease_tunnel", "Release reach past popping crease", "metric_scale"),
-    "tempo_stride_duration_ms": ("tempo_rhythm", "Stride duration (back foot to front foot)", "sagittal"),
-    "tempo_braking_to_br_ms": ("tempo_rhythm", "Snap duration (front foot to release)", "sagittal"),
-    "tempo_uah_to_br_whip_ms": ("tempo_rhythm", "Final overhead whip (arm level to release)", "sagittal"),
-    "tempo_gather_to_whip_ratio": ("tempo_rhythm", "Gather-to-snap tempo ratio", "sagittal"),
-}
+def _first_measured(*ms: Optional[MetricEstimate]) -> Optional[MetricEstimate]:
+    for m in ms:
+        if _measured(m):
+            return m
+    return ms[0] if ms else None
 
 
 def _build_v5_story_extensions(fs: BiomechanicalFactSheet) -> Tuple[List[V5InsightCard], List[StoryMetricRow]]:
-    """Build deterministic jargon-free Studio v5 deep-biomechanics cards and detail rows."""
+    """v5 detail rows and the six insight cards; every status is a metric verdict."""
     ev = fs.events
-    audit = fs.audit
     v5m = fs.v5_metrics
     if not v5m:
         return [], []
-
     bfc_idx = int(ev.bfc.frame_idx) if ev.is_complete_delivery else None
     ffc_idx = int(ev.ffc.frame_idx) if ev.is_complete_delivery else None
     br_idx = int(ev.br.frame_idx) if ev.is_complete_delivery else None
 
-    v5_rows: List[StoryMetricRow] = []
-    for mk, (grp, lbl_plain, plane_h) in _V5_GROUP_FOR_KEY.items():
-        dm = v5m.get(mk)
-        if dm is None:
-            continue
-        if (not ev.is_complete_delivery) or dm.suppressed or dm.value is None:
-            ur, u_plain, _ = _classify_unlock_reason(dm, plane_h, audit, ev)
-            v5_rows.append(
-                StoryMetricRow(
-                    metric_key=mk,
-                    group=grp,  # type: ignore[arg-type]
-                    label_plain=lbl_plain,
-                    value_text=None,
-                    range_text=None,
-                    view_clarity=None,
-                    status="not_visible",
-                    status_label=_status_label_for("not_visible", ur),
-                    suppressed=True,
-                    suppression_plain=u_plain,
-                    plain_note=u_plain,
-                    definition_note=_humanize_coaching_copy(dm.definition_note),
-                    literature_source=dm.literature_source,
-                )
-            )
-        else:
-            vt, rt = format_metric_display(dm)
-            v5_rows.append(
-                StoryMetricRow(
-                    metric_key=mk,
-                    group=grp,  # type: ignore[arg-type]
-                    label_plain=lbl_plain,
-                    value_text=vt,
-                    range_text=rt,
-                    view_clarity=_view_clarity_for(dm.observability),
-                    status="on_track",
-                    status_label="On Track",
-                    suppressed=False,
-                    suppression_plain=None,
-                    plain_note=f"Measured at {vt} (likely {rt}).",
-                    definition_note=_humanize_coaching_copy(dm.definition_note),
-                    literature_source=dm.literature_source,
-                )
-            )
-
+    rows = [_story_row(k, v5m[k], grp, plane, fs) for k, (grp, plane) in _V5_GROUP_FOR_KEY.items() if k in v5m]
     cards: List[V5InsightCard] = []
 
-    # 1. Kinematic Sequence Card
     if fs.kinematic_sequence is not None:
-        ks = fs.kinematic_sequence
-        gain_vt, gain_rt = format_metric_display(ks.whip_gain_arm_over_thorax)
-        if ks.verdict == "unmeasurable":
-            st_ks: CheckpointStatus = "not_visible"
-            if audit.fps >= 120.0 and not audit.timebase_unreliable:
-                tip_ks = "Add a second camera angle (dual-phone side + rear or 45° open-side view) to unlock all 4 segments of the kinematic sequence."
-            else:
-                tip_ks = "Film in 120–240 fps slow-motion from a 45° open-side or dual-phone view to unlock 4-segment timing."
-        elif ks.verdict == "optimal_proximal_to_distal":
-            st_ks = "strong"
-            tip_ks = None
-        elif ks.verdict == "out_of_order":
-            st_ks = "focus"
-            tip_ks = None
-        else:
-            st_ks = "on_track"
-            tip_ks = None
-        cards.append(
-            V5InsightCard(
-                id="kinematic_sequence",
-                title="Kinematic Whip Sequence",
-                badge_label=ks.verdict_label_plain,
-                status=st_ks,
-                headline_value_text=gain_vt,
-                headline_range_text=gain_rt,
-                plain_summary=_humanize_coaching_copy(ks.summary_plain),
-                unlock_tip=tip_ks,
-                moment_id="ball_release" if ev.is_complete_delivery else None,
-                frame_idx=br_idx,
-            )
+        sv, slabel, sst = (
+            sequence_from_peaks(v5m, fs.kinematic_sequence.segments) if ev.is_complete_delivery
+            else ("unmeasurable", "Sequence not measured", "not_visible")
         )
-
-    # 2. COM & Braking Card
+        lag = v5m.get("seq_pelvis_to_thorax_lag_ms")
+        badge = slabel if sst != "not_visible" else "Not visible"
+        cards.append(_card(
+            "kinematic_sequence", "Hips, chest, arm order", lag, fs, _sequence_summary(sv, v5m),
+            "Film in 120 to 240 fps slow motion from an angled or dual-phone view to time all three segments.",
+            "ball_release", br_idx, status_override=(sst, badge),
+        ))
     if fs.com_braking is not None:
-        cb = fs.com_braking
-        primary_cb = cb.com_braking_delta_vx_mps if not cb.com_braking_delta_vx_mps.suppressed else cb.front_leg_plant_angle_ffc_deg
-        vt_cb, rt_cb = format_metric_display(primary_cb)
-        st_cb: CheckpointStatus = "not_visible" if vt_cb is None else ("strong" if (not cb.com_braking_efficiency_pct.suppressed and (cb.com_braking_efficiency_pct.ci_low or 0) >= 26.0) else "on_track")
-        cards.append(
-            V5InsightCard(
-                id="com_braking",
-                title="Center-of-Mass Braking",
-                badge_label="Braced Momentum Check" if st_cb == "strong" else ("Measured" if st_cb != "not_visible" else "Needs Side-On View"),
-                status=st_cb,
-                headline_value_text=vt_cb,
-                headline_range_text=rt_cb,
-                plain_summary=_humanize_coaching_copy(cb.summary_plain),
-                unlock_tip="Use a steady side-on tripod framing visible creases to measure full braking deceleration." if st_cb == "not_visible" else None,
-                moment_id="front_foot_plant" if ev.is_complete_delivery else None,
-                frame_idx=ffc_idx,
-            )
-        )
-
-    # 3. Head Stability Card
+        prim = _first_measured(v5m.get("front_leg_plant_angle_ffc_deg"), v5m.get("com_ffc_speed_mps"), v5m.get("com_braking_delta_vx_mps"))
+        cards.append(_card("com_braking", "Body speed and front-leg plant", prim, fs, fs.com_braking.summary_plain,
+                           "Use a steady side-on tripod with the creases in view.", "front_foot_plant", ffc_idx))
     if fs.head_stability is not None:
-        hs = fs.head_stability
-        p_hs = hs.head_lateral_offset_from_ankle_br_pct_stature if not hs.head_lateral_offset_from_ankle_br_pct_stature.suppressed else hs.head_coronal_angle_br_deg
-        vt_hs, rt_hs = format_metric_display(p_hs)
-        if vt_hs is None:
-            st_hs: CheckpointStatus = "not_visible"
-            b_hs = "Needs Rear / Front View"
-        elif (not hs.head_lateral_offset_from_ankle_br_pct_stature.suppressed) and (hs.head_lateral_offset_from_ankle_br_pct_stature.ci_low or 0.0) > 16.0:
-            st_hs = "focus"
-            b_hs = "Falling Off-Line"
-        else:
-            st_hs = "on_track"
-            b_hs = "Stacked Balance"
-        cards.append(
-            V5InsightCard(
-                id="head_stability",
-                title="Head Balance & Fall-Away",
-                badge_label=b_hs,
-                status=st_hs,
-                headline_value_text=vt_hs,
-                headline_range_text=rt_hs,
-                plain_summary=_humanize_coaching_copy(hs.summary_plain),
-                unlock_tip="Film from behind or in front of the stumps to track sideways head balance." if st_hs == "not_visible" else None,
-                moment_id="ball_release" if ev.is_complete_delivery else None,
-                frame_idx=br_idx,
-            )
-        )
-
-    # 4. Lead Arm Card
+        prim = _first_measured(v5m.get("head_lateral_offset_from_ankle_br_pct_stature"), v5m.get("head_coronal_angle_br_deg"))
+        cards.append(_card("head_stability", "Head position", prim, fs, fs.head_stability.summary_plain,
+                           "Film from behind or in front of the stumps to track sideways head position.", "ball_release", br_idx))
     if fs.lead_arm is not None:
-        la = fs.lead_arm
-        p_la = la.lead_arm_early_drop_pre_ffc_deg if not la.lead_arm_early_drop_pre_ffc_deg.suppressed else la.lead_elbow_ribcage_flare_br_pct_stature
-        vt_la, rt_la = format_metric_display(p_la)
-        if vt_la is None:
-            st_la: CheckpointStatus = "not_visible"
-            b_la = "Not Visible"
-        elif (not la.lead_arm_early_drop_pre_ffc_deg.suppressed) and (la.lead_arm_early_drop_pre_ffc_deg.ci_low or 0.0) >= 38.0:
-            st_la = "focus"
-            b_la = "Early Front-Arm Drop"
-        else:
-            st_la = "on_track"
-            b_la = "Controlled Front Arm"
-        cards.append(
-            V5InsightCard(
-                id="lead_arm",
-                title="Front-Arm Gather & Tuck",
-                badge_label=b_la,
-                status=st_la,
-                headline_value_text=vt_la,
-                headline_range_text=rt_la,
-                plain_summary=_humanize_coaching_copy(la.summary_plain),
-                unlock_tip=None,
-                moment_id="front_foot_plant" if ev.is_complete_delivery else None,
-                frame_idx=ffc_idx,
-            )
-        )
-
-    # 5. Crease & Release Tunnel Card
+        prim = _first_measured(v5m.get("lead_arm_early_drop_pre_ffc_deg"), v5m.get("lead_elbow_ribcage_flare_br_pct_stature"))
+        cards.append(_card("lead_arm", "Front arm", prim, fs, fs.lead_arm.summary_plain,
+                           "Film side-on so the front arm stays visible.", "front_foot_plant", ffc_idx))
     if fs.crease_tunnel is not None:
-        ct = fs.crease_tunnel
-        p_ct = ct.foot_plant_corridor_offset_cm if not ct.foot_plant_corridor_offset_cm.suppressed else ct.release_height_pct_stature
-        vt_ct, rt_ct = format_metric_display(p_ct)
-        if ct.corridor_verdict == "crossed_over":
-            st_ct: CheckpointStatus = "focus"
-        elif ct.corridor_verdict == "train_tracks_open":
-            st_ct = "strong"
-        elif vt_ct is not None:
-            st_ct = "on_track"
-        else:
-            st_ct = "not_visible"
-        cards.append(
-            V5InsightCard(
-                id="crease_tunnel",
-                title="Foot Corridor & Release Slot",
-                badge_label=ct.corridor_label_plain if ct.corridor_verdict != "unmeasurable" else ("Release Slot Measured" if vt_ct else "Needs Crease Calibration"),
-                status=st_ct,
-                headline_value_text=vt_ct,
-                headline_range_text=rt_ct,
-                plain_summary=_humanize_coaching_copy(ct.summary_plain),
-                unlock_tip="Click 4 crease corners on a static tripod clip to measure foot corridor and popping-crease margin." if ct.corridor_verdict == "unmeasurable" else None,
-                moment_id="front_foot_plant" if ev.is_complete_delivery else None,
-                frame_idx=ffc_idx,
-            )
-        )
-
-    # 6. Tempo & Rhythm Card
+        prim = _first_measured(v5m.get("foot_plant_corridor_offset_cm"), v5m.get("front_heel_crease_margin_cm"), v5m.get("release_height_pct_stature"))
+        cards.append(_card("crease_tunnel", "Feet and release point", prim, fs, fs.crease_tunnel.summary_plain,
+                           "Calibrate the pitch (creases or stumps in view) on a static tripod.", "front_foot_plant", ffc_idx))
     if fs.tempo_rhythm is not None:
-        tr = fs.tempo_rhythm
-        vt_tr, rt_tr = format_metric_display(tr.tempo_gather_to_whip_ratio)
-        st_tr: CheckpointStatus = "on_track" if vt_tr is not None else "not_visible"
-        cards.append(
-            V5InsightCard(
-                id="tempo_rhythm",
-                title="Delivery Tempo & Rhythm",
-                badge_label="Gather-to-Snap Tempo" if vt_tr else "Timing Withheld",
-                status=st_tr,
-                headline_value_text=vt_tr,
-                headline_range_text=rt_tr,
-                plain_summary=_humanize_coaching_copy(tr.summary_plain),
-                unlock_tip="Upload original unedited camera-roll slow-motion for millisecond phase timing." if vt_tr is None else None,
-                moment_id="back_foot_land" if ev.is_complete_delivery else None,
-                frame_idx=bfc_idx,
-            )
-        )
-
-    return cards, v5_rows
+        prim = _first_measured(fs.v6_metrics.get("ffc_to_br_ms"), v5m.get("tempo_braking_to_br_ms"), v5m.get("tempo_stride_duration_ms"))
+        cards.append(_card("tempo_rhythm", "Phase timing", prim, fs, fs.tempo_rhythm.summary_plain,
+                           "Upload the original camera-roll slow-motion file for millisecond timing.", "back_foot_land", bfc_idx))
+    return cards, rows
 
 
 def hydrate_coaching_story(
@@ -2135,13 +1396,47 @@ def hydrate_coaching_story(
     is_sample: bool = False,
     sample_kind: Optional[str] = None,
 ) -> CoachingStory:
-    """Ensure `CoachingStory` carries runtime `delivery_id`, `thumbnail_url`s, and sample flags."""
-    return build_coaching_story(
-        fs,
-        delivery_id=delivery_id,
-        is_sample=is_sample,
-        sample_kind=sample_kind,
-    )
+    """Story with runtime delivery id, thumbnails and sample flags."""
+    return build_coaching_story(fs, delivery_id=delivery_id, is_sample=is_sample, sample_kind=sample_kind)
+
+
+# ---------------------------------------------------------------------------------------------
+# Compare story (real-change rule, spec section 9)
+# ---------------------------------------------------------------------------------------------
+
+
+_CHANGE_KIND = {"changed_up": "clearly_higher", "changed_down": "clearly_lower", "no_change": "within_noise"}
+
+
+def change_between(ma: MetricEstimate, mb: MetricEstimate, same_setup: bool) -> Tuple[float, float, str]:
+    """(delta = b - a, half-width, kind) with the section 9 rule via Stage 4 `change_interval`.
+
+    Same session and same camera view: the shared literature floor cancels, so only the clip-specific
+    sigma_random is used. Otherwise the full sigma_total is used.
+    """
+    ci = change_interval(mb, ma, same_setup)
+    if ci["verdict"] == "insufficient":
+        return 0.0, float("inf"), "not_comparable"
+    delta = float(ci["delta"])  # type: ignore[arg-type]
+    return delta, delta - float(ci["ci_low"]), _CHANGE_KIND[str(ci["verdict"])]  # type: ignore[arg-type]
+
+
+def _same_setup(card_a: DeliveryCardSummary, fs_a: BiomechanicalFactSheet, card_b: DeliveryCardSummary, fs_b: BiomechanicalFactSheet) -> bool:
+    return card_a.session_id == card_b.session_id and fs_a.calibration.view_class == fs_b.calibration.view_class
+
+
+def _delta_text(delta: float, unit: str) -> str:
+    if unit == "deg":
+        return f"{int(round(delta)):+d}°"
+    if unit == "m":
+        return f"{delta:+.2f} m"
+    if unit in ("cm", "ms"):
+        return f"{int(round(delta)):+d} {unit}"
+    if unit == "% stature":
+        return f"{int(round(delta)):+d}%"
+    if unit == "deg/s":
+        return f"{int(round(delta, -1)):+d} °/s"
+    return f"{delta:+.2f} {unit}"
 
 
 def build_compare_story(
@@ -2152,197 +1447,115 @@ def build_compare_story(
     fs_b: BiomechanicalFactSheet,
     story_b: CoachingStory,
 ) -> CompareStory:
-    """Compare two deliveries checkpoint-by-checkpoint using strict non-overlapping uncertainty intervals."""
+    """Compare two balls checkpoint by checkpoint with the real-change rule."""
     sync_a = int(fs_a.events.ffc.frame_idx) if fs_a.events.is_complete_delivery else None
     sync_b = int(fs_b.events.ffc.frame_idx) if fs_b.events.is_complete_delivery else None
-
     cp_map_a = {c.id: c for c in story_a.checkpoints}
     cp_map_b = {c.id: c for c in story_b.checkpoints}
+    all_a = fs_a.all_metric_estimates()
+    all_b = fs_b.all_metric_estimates()
     rows: List[CompareCheckpointRow] = []
     comparable_count = 0
+    same_setup = _same_setup(card_a, fs_a, card_b, fs_b)
     clear_changes: List[str] = []
 
     for cid in ("front_leg_brace", "trunk_whip", "side_bend", "shoulder_alignment", "runup_stride"):
-        ca = cp_map_a[cid]
-        cb = cp_map_b[cid]
-        cell_a = CompareSideCell(status=ca.status, status_label=ca.status_label, value_text=ca.value_text, range_text=ca.range_text)
-        cell_b = CompareSideCell(status=cb.status, status_label=cb.status_label, value_text=cb.value_text, range_text=cb.range_text)
-
-        if (
-            ca.status == "not_visible"
-            or cb.status == "not_visible"
-            or ca.ci_low is None
-            or ca.ci_high is None
-            or cb.ci_low is None
-            or cb.ci_high is None
-            or ca.metric_key != cb.metric_key
-        ):
-            rows.append(
-                CompareCheckpointRow(
-                    checkpoint_id=cid,  # type: ignore[arg-type]
-                    title=ca.title,
-                    a=cell_a,
-                    b=cell_b,
-                    difference="not_comparable",
-                    difference_plain="Can't compare (not visible in both clips)",
-                )
-            )
+        ca, cb = cp_map_a.get(cid), cp_map_b.get(cid)
+        if ca is None or cb is None:
             continue
-
+        cell_a = CompareSideCell(status=ca.status, status_label=ca.status_label, value_text=ca.value_text, range_text=ca.range_text,
+                                 value=ca.value, ci_low=ca.ci_low, ci_high=ca.ci_high)
+        cell_b = CompareSideCell(status=cb.status, status_label=cb.status_label, value_text=cb.value_text, range_text=cb.range_text,
+                                 value=cb.value, ci_low=cb.ci_low, ci_high=cb.ci_high)
+        ma, mb = all_a.get(ca.metric_key), all_b.get(cb.metric_key)
+        if ca.status == "not_visible" or cb.status == "not_visible" or ca.metric_key != cb.metric_key or not _measured(ma) or not _measured(mb):
+            rows.append(CompareCheckpointRow(checkpoint_id=cid, title=ca.title, a=cell_a, b=cell_b, difference="not_comparable",  # type: ignore[arg-type]
+                                             difference_plain="Can't compare (not measured in both clips)"))
+            continue
         comparable_count += 1
-        if cb.ci_low > ca.ci_high:
-            diff_kind = "clearly_higher"
-            diff_txt = f"Clearly higher in second ball ({ca.value_text} → {cb.value_text})"
-            clear_changes.append(f"{ca.title.lower()} increased ({ca.value_text} → {cb.value_text})")
-        elif cb.ci_high < ca.ci_low:
-            diff_kind = "clearly_lower"
-            diff_txt = f"Clearly lower in second ball ({ca.value_text} → {cb.value_text})"
-            clear_changes.append(f"{ca.title.lower()} decreased ({ca.value_text} → {cb.value_text})")
+        _, _, kind = change_between(ma, mb, same_setup)  # type: ignore[arg-type]
+        if kind == "not_comparable":
+            comparable_count -= 1
+            rows.append(CompareCheckpointRow(checkpoint_id=cid, title=ca.title, a=cell_a, b=cell_b, difference="not_comparable",  # type: ignore[arg-type]
+                                             difference_plain="Can't compare (no uncertainty recorded for one clip)"))
+            continue
+        if kind == "clearly_higher":
+            txt = f"Higher in the second ball ({ca.value_text} to {cb.value_text})"
+            clear_changes.append(f"{ca.title.lower()} up ({ca.value_text} to {cb.value_text})")
+        elif kind == "clearly_lower":
+            txt = f"Lower in the second ball ({ca.value_text} to {cb.value_text})"
+            clear_changes.append(f"{ca.title.lower()} down ({ca.value_text} to {cb.value_text})")
         else:
-            diff_kind = "within_noise"
-            diff_txt = "Within measurement noise (ranges overlap)"
-
-        rows.append(
-            CompareCheckpointRow(
-                checkpoint_id=cid,  # type: ignore[arg-type]
-                title=ca.title,
-                a=cell_a,
-                b=cell_b,
-                difference=diff_kind,  # type: ignore[arg-type]
-                difference_plain=diff_txt,
-            )
-        )
+            txt = "No detectable change"
+        rows.append(CompareCheckpointRow(checkpoint_id=cid, title=ca.title, a=cell_a, b=cell_b, difference=kind, difference_plain=txt))  # type: ignore[arg-type]
 
     caveats: List[str] = []
     if not fs_a.events.is_complete_delivery or not fs_b.events.is_complete_delivery:
         caveats.append("At least one clip did not contain a complete overhead release.")
     elif story_a.capture.view != story_b.capture.view:
-        caveats.append(
-            f"First clip was {story_a.capture.view_label.lower()} while second clip was {story_b.capture.view_label.lower()}, "
-            f"so {comparable_count} of 5 checkpoints could be compared directly."
-        )
+        caveats.append(f"The first clip was {story_a.capture.view_label.lower()} and the second {story_b.capture.view_label.lower()}, so {comparable_count} of 5 checkpoints could be compared.")
     elif abs(story_a.capture.fps - story_b.capture.fps) >= 45.0:
-        caveats.append(
-            f"Frame rates differ ({story_a.capture.fps_label} vs {story_b.capture.fps_label}), widening uncertainty on the slower clip."
-        )
+        caveats.append(f"Frame rates differ ({story_a.capture.fps_label} and {story_b.capture.fps_label}), which widens the range on the slower clip.")
 
     if comparable_count == 0:
-        summary = "These two clips do not share any visible body checkpoints from matching camera angles."
+        summary = "These two clips do not share any measured checkpoints from matching camera angles."
     elif clear_changes:
-        summary = "Clear shift beyond measurement ranges: " + "; ".join(clear_changes) + "."
+        summary = "Real change beyond measurement noise: " + "; ".join(clear_changes) + "."
     else:
-        summary = f"Across {comparable_count} comparable checkpoints, differences stay within measurement ranges."
+        summary = f"Across {comparable_count} comparable checkpoints, no detectable change."
 
-    # Build noise-gated extended metric delta matrix (`|delta| > 1.96 * sqrt(sigma_a^2 + sigma_b^2)`)
     ext_specs = [
-        ("release_height_m", "crease_tunnel", "Ball release height"),
-        ("peak_arm_angular_vel_dps", "kinematic_sequence", "Peak upper-arm whip speed"),
-        ("seq_pelvis_to_thorax_lag_ms", "kinematic_sequence", "Hip-to-chest peak timing gap"),
-        ("seq_thorax_to_arm_lag_ms", "kinematic_sequence", "Chest-to-arm peak timing gap"),
-        ("front_leg_plant_angle_ffc_deg", "com_braking", "Front-leg plant angle"),
-        ("com_braking_delta_vx_mps", "com_braking", "COM horizontal braking loss"),
-        ("com_vertical_sink_pct_stature", "com_braking", "COM vertical sink"),
-        ("head_coronal_angle_br_deg", "head_stability", "Sideways head-spine tilt"),
-        ("head_lateral_offset_from_ankle_br_pct_stature", "head_stability", "Head offset past front foot"),
-        ("lead_arm_early_drop_pre_ffc_deg", "lead_arm", "Front-arm drop before plant"),
-        ("lead_elbow_ribcage_flare_br_pct_stature", "lead_arm", "Front-elbow flare at release"),
-        ("foot_plant_corridor_offset_cm", "crease_tunnel", "Foot-plant corridor width"),
-        ("tempo_stride_duration_ms", "tempo_rhythm", "Delivery stride duration"),
-        ("tempo_braking_to_br_ms", "tempo_rhythm", "Braking-to-release snap"),
-        ("tempo_gather_to_whip_ratio", "tempo_rhythm", "Gather-to-snap tempo ratio"),
+        ("release_height_m", "crease_tunnel"), ("peak_arm_angular_vel_dps", "kinematic_sequence"),
+        ("seq_pelvis_to_thorax_lag_ms", "kinematic_sequence"), ("seq_thorax_to_arm_lag_ms", "kinematic_sequence"),
+        ("front_leg_plant_angle_ffc_deg", "com_braking"), ("com_braking_delta_vx_mps", "com_braking"),
+        ("com_vertical_sink_pct_stature", "com_braking"), ("head_coronal_angle_br_deg", "head_stability"),
+        ("head_lateral_offset_from_ankle_br_pct_stature", "head_stability"), ("lead_arm_early_drop_pre_ffc_deg", "lead_arm"),
+        ("lead_elbow_ribcage_flare_br_pct_stature", "lead_arm"), ("foot_plant_corridor_offset_cm", "crease_tunnel"),
+        ("tempo_stride_duration_ms", "tempo_rhythm"), ("tempo_braking_to_br_ms", "tempo_rhythm"),
+        ("arm_angle_release_deg", "crease_tunnel"), ("release_side_m", "crease_tunnel"), ("release_extension_m", "crease_tunnel"),
+        ("bfc_to_ffc_ms", "tempo_rhythm"), ("ffc_to_br_ms", "tempo_rhythm"),
     ]
-    all_a = fs_a.all_metric_estimates()
-    all_b = fs_b.all_metric_estimates()
     ext_rows: List[CompareExtendedRow] = []
-    for mk, grp, m_title in ext_specs:
-        ma = all_a.get(mk)
-        mb = all_b.get(mk)
-        va_t, ra_t = format_metric_display(ma)
-        vb_t, rb_t = format_metric_display(mb)
-        ok_a = bool(fs_a.events.is_complete_delivery and ma is not None and not ma.suppressed and ma.value is not None)
-        ok_b = bool(fs_b.events.is_complete_delivery and mb is not None and not mb.suppressed and mb.value is not None)
-        cell_ma = CompareSideCell(
-            status="on_track" if ok_a else "not_visible",
-            status_label="On Track" if ok_a else "Not Visible",
-            value_text=va_t if ok_a else None,
-            range_text=ra_t if ok_a else None,
-            value=ma.value if (ok_a and ma) else None,
-            ci_low=ma.ci_low if (ok_a and ma) else None,
-            ci_high=ma.ci_high if (ok_a and ma) else None,
-        )
-        cell_mb = CompareSideCell(
-            status="on_track" if ok_b else "not_visible",
-            status_label="On Track" if ok_b else "Not Visible",
-            value_text=vb_t if ok_b else None,
-            range_text=rb_t if ok_b else None,
-            value=mb.value if (ok_b and mb) else None,
-            ci_low=mb.ci_low if (ok_b and mb) else None,
-            ci_high=mb.ci_high if (ok_b and mb) else None,
-        )
-        if not (ok_a and ok_b and ma is not None and mb is not None and ma.value is not None and mb.value is not None):
-            ext_rows.append(
-                CompareExtendedRow(
-                    metric_key=mk,
-                    group=grp,
-                    title=m_title,
-                    a=cell_ma,
-                    b=cell_mb,
-                    unit=ma.unit if ma else (mb.unit if mb else ""),
-                    difference="not_comparable",
-                    difference_plain="Not measurable in both clips",
-                )
-            )
+    for mk, grp in ext_specs:
+        ma, mb = all_a.get(mk), all_b.get(mk)
+        if ma is None and mb is None:
             continue
+        ok_a = bool(fs_a.events.is_complete_delivery and _measured(ma))
+        ok_b = bool(fs_b.events.is_complete_delivery and _measured(mb))
 
-        delta_v = float(mb.value) - float(ma.value)
-        sig_comb = math.hypot(float(ma.sigma_total or 0.0), float(mb.sigma_total or 0.0))
-        ci_half = 1.96 * sig_comb
-        if ma.unit == "deg":
-            d_txt = f"{int(round(delta_v)):+d}°"
-        elif ma.unit == "m":
-            d_txt = f"{delta_v:+.2f} m"
-        elif ma.unit in ("cm", "ms"):
-            d_txt = f"{int(round(delta_v)):+d} {ma.unit}"
-        elif ma.unit == "% stature":
-            d_txt = f"{int(round(delta_v)):+d}%"
-        elif ma.unit == "deg/s":
-            d_txt = f"{int(round(delta_v, -1)):+d} °/s"
-        else:
-            d_txt = f"{delta_v:+.2f} {ma.unit}"
-        if delta_v > ci_half:
-            d_kind = "clearly_higher"
-            d_plain = f"Higher in second ball ({va_t} → {vb_t})"
-        elif delta_v < -ci_half:
-            d_kind = "clearly_lower"
-            d_plain = f"Lower in second ball ({va_t} → {vb_t})"
-        else:
-            d_kind = "within_noise"
-            d_plain = "Within measurement noise"
+        def _cell(m: Optional[MetricEstimate], ok: bool, fs: BiomechanicalFactSheet) -> CompareSideCell:
+            v = metric_status(m, fs) if ok else MetricVerdict(status="not_visible", reason="", reference=None)
+            vt, rt = format_metric_display(m) if ok else (None, None)
+            return CompareSideCell(status=v.status, status_label=_status_label_for(v.status, None) if ok else "Not Visible",  # type: ignore[arg-type]
+                                   value_text=vt, range_text=rt, value=m.value if (ok and m) else None,
+                                   ci_low=m.ci_low if (ok and m) else None, ci_high=m.ci_high if (ok and m) else None)
 
-        ext_rows.append(
-            CompareExtendedRow(
-                metric_key=mk,
-                group=grp,
-                title=m_title,
-                a=cell_ma,
-                b=cell_mb,
-                delta_value=round(delta_v, 2),
-                delta_ci_half=round(ci_half, 2),
-                delta_text=d_txt,
-                unit=ma.unit,
-                difference=d_kind,  # type: ignore[arg-type]
-                difference_plain=d_plain,
-            )
-        )
+        cell_ma, cell_mb = _cell(ma, ok_a, fs_a), _cell(mb, ok_b, fs_b)
+        title = _label(mk, ma or mb)
+        unit = (ma or mb).unit  # type: ignore[union-attr]
+        delta, half, kind = change_between(ma, mb, same_setup) if (ok_a and ok_b) else (0.0, 0.0, "not_comparable")  # type: ignore[arg-type]
+        if kind == "not_comparable":
+            ext_rows.append(CompareExtendedRow(metric_key=mk, group=grp, title=title, a=cell_ma, b=cell_mb, unit=unit,
+                                               difference="not_comparable", difference_plain="Not measured in both clips"))
+            continue
+        plain = {"clearly_higher": f"Higher in the second ball ({cell_ma.value_text} to {cell_mb.value_text})",
+                 "clearly_lower": f"Lower in the second ball ({cell_ma.value_text} to {cell_mb.value_text})",
+                 "within_noise": "No detectable change"}[kind]
+        ext_rows.append(CompareExtendedRow(
+            metric_key=mk, group=grp, title=title, a=cell_ma, b=cell_mb, delta_value=round(delta, 2), delta_ci_half=round(half, 2),
+            delta_text=_delta_text(delta, unit), unit=unit, difference=kind, difference_plain=plain,  # type: ignore[arg-type]
+        ))
 
     return CompareStory(
-        a=card_a,
-        b=card_b,
-        sync_moment="front_foot_plant",
-        sync_frames={"a": sync_a, "b": sync_b},
-        comparable=comparable_count > 0,
-        summary=summary,
-        caveat_plain=" ".join(caveats) if caveats else None,
-        rows=rows,
-        extended_rows=ext_rows,
+        a=card_a, b=card_b, sync_moment="front_foot_plant", sync_frames={"a": sync_a, "b": sync_b},
+        comparable=comparable_count > 0, summary=summary, caveat_plain=" ".join(caveats) if caveats else None,
+        rows=rows, extended_rows=ext_rows,
     )
+
+
+__all__: Sequence[str] = (
+    "VerdictRule", "VerdictContext", "verdict", "rule_for", "evaluate_metric", "apply_verdicts", "metric_status",
+    "build_cohort_comparisons", "classify_action_type", "sequence_from_peaks", "build_workload_guidance",
+    "build_corrective_drills", "evaluate_repeatability", "build_fact_sheet", "build_coaching_story",
+    "hydrate_coaching_story", "build_compare_story", "change_between", "format_metric_display",
+)

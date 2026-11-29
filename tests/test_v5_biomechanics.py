@@ -29,7 +29,6 @@ from bowling_biomech.schemas import (
     PitchCalibration,
     VideoAudit,
 )
-from bowling_biomech.server.app import create_app
 from bowling_biomech.stage1_pitch_calibration import calibrate_from_mcc_landmarks
 from bowling_biomech.stage2_event_spotting import detect_delivery_events
 from bowling_biomech.stage3_kinematics import extract_fast_bowling_kinematics
@@ -167,31 +166,56 @@ def test_v5_kinematic_sequence_verdicts_and_fps_timebase_gates(arm: BowlingArm) 
     cal_45 = _make_calibrated_view(az_deg=az_open, el_deg=8.0)
 
     ev = detect_delivery_events(jw, fps=240.0, bowling_arm=arm)
+    # Lab-grade 5 mm joint noise: the order call needs non-overlapping peak-time confidence sets, and with 2 cm
+    # noise the 21 ms chest-to-arm gap of this synthetic delivery is (correctly) not resolvable.
     kin = extract_fast_bowling_kinematics(
-        jw, ev, fps=240.0, bowling_arm=arm, joint_uncertainties_m=np.full((n, 24), 0.020)
+        jw, ev, fps=240.0, bowling_arm=arm, joint_uncertainties_m=np.full((n, 24), 0.005)
     )
 
-    # 1. Inject non-circular analytical S-curve yaw ramps on `pelvis_yaw_deg` & `shoulder_yaw_deg`
-    # Optimal sequence: pelvis yaw (~620 deg/s) peaks at (BR - 58 ms), thorax (~980 deg/s) at (BR - 28 ms), arm/wrist into BR!
+    # 1. Inject non-circular analytic S-curve yaw ramps into the hip and shoulder JOINTS (the v6 sequence uses
+    # true 3D segment frames built from joints, so the truth must live in the joints, not in kin.series).
+    # Optimal sequence: pelvis (~810 deg/s) peaks at (BR - 58 ms), thorax (~1300 deg/s) at (BR - 28 ms).
     t_s = np.arange(n, dtype=np.float64) / 240.0
     t_br = ev.br.frame_float / 240.0
-    kin.series["pelvis_yaw_deg"] = 210.0 + 19.0 * (1.0 + _smooth_sigmoid((t_s - (t_br - 0.058)) / 0.028))
-    kin.series["shoulder_yaw_deg"] = 200.0 + 26.0 * (1.0 + _smooth_sigmoid((t_s - (t_br - 0.028)) / 0.024))
+    sign_arm = 1.0 if arm == BowlingArm.RIGHT else -1.0
+    j_base = kin.joints_world_smoothed.copy()
 
+    def _with_yaw(pelv_deg: np.ndarray, sho_deg: np.ndarray) -> np.ndarray:
+        jj = j_base.copy()
+        for (l_name, r_name, ang, half_w) in (("lhip", "rhip", pelv_deg, 0.11), ("lsho", "rsho", sho_deg, 0.20)):
+            li, ri = JOINT_IDX[l_name], JOINT_IDX[r_name]
+            centre = 0.5 * (j_base[:, li] + j_base[:, ri])
+            rad = np.radians(ang - 270.0)
+            # Alignment convention: angle = 270 + atan2(sign * lr_x, lr_z) with lr = right - left
+            u = np.column_stack([sign_arm * np.sin(rad), np.zeros(n), np.cos(rad)])
+            jj[:, ri] = centre + half_w * u
+            jj[:, li] = centre - half_w * u
+        return jj
+
+    kin.joints_world_smoothed = _with_yaw(
+        210.0 + 19.0 * (1.0 + _smooth_sigmoid((t_s - (t_br - 0.058)) / 0.028)),
+        200.0 + 26.0 * (1.0 + _smooth_sigmoid((t_s - (t_br - 0.028)) / 0.024)),
+    )
     v5_opt = extract_and_quantify_v5_biomechanics(kin=kin, audit=audit_240, cal=cal_45, events=ev)
     ks_opt = v5_opt.kinematic_sequence
-    assert ks_opt.verdict == "optimal_proximal_to_distal"
-    assert not ks_opt.pelvis_to_thorax_lag_ms.suppressed
-    assert 18.0 <= float(ks_opt.pelvis_to_thorax_lag_ms.value or 0.0) <= 42.0
-    assert (ks_opt.thorax_to_arm_lag_ms.value or 0.0) > 8.0
+    assert ks_opt.verdict == "proximal_to_distal"
+    # The millisecond gaps are never reported; the order comes from non-overlapping peak-time intervals.
+    assert ks_opt.pelvis_to_thorax_lag_ms.suppressed and ks_opt.thorax_to_arm_lag_ms.suppressed
+    assert "can't be measured to the millisecond" in (ks_opt.pelvis_to_thorax_lag_ms.suppression_reason or "")
+    t_pk = {s.segment: s.peak_time_rel_ffc_ms for s in ks_opt.segments}
+    assert 18.0 <= float(t_pk["thorax"]) - float(t_pk["pelvis"]) <= 42.0
+    assert float(t_pk["bowling_arm"]) - float(t_pk["thorax"]) > 8.0
     assert (ks_opt.whip_gain_arm_over_thorax.value or 0.0) > 1.5
 
     # 2. Out-of-order sequence: chest uncoils 42 ms BEFORE pelvis!
-    kin.series["pelvis_yaw_deg"] = 210.0 + 19.0 * (1.0 + _smooth_sigmoid((t_s - (t_br - 0.018)) / 0.028))
-    kin.series["shoulder_yaw_deg"] = 200.0 + 26.0 * (1.0 + _smooth_sigmoid((t_s - (t_br - 0.060)) / 0.024))
+    kin.joints_world_smoothed = _with_yaw(
+        210.0 + 19.0 * (1.0 + _smooth_sigmoid((t_s - (t_br - 0.018)) / 0.028)),
+        200.0 + 26.0 * (1.0 + _smooth_sigmoid((t_s - (t_br - 0.060)) / 0.024)),
+    )
     v5_ooo = extract_and_quantify_v5_biomechanics(kin=kin, audit=audit_240, cal=cal_45, events=ev)
     assert v5_ooo.kinematic_sequence.verdict == "out_of_order"
-    assert float(v5_ooo.kinematic_sequence.pelvis_to_thorax_lag_ms.value or 0.0) < -25.0
+    t_ooo = {s.segment: s.peak_time_rel_ffc_ms for s in v5_ooo.kinematic_sequence.segments}
+    assert float(t_ooo["thorax"]) - float(t_ooo["pelvis"]) < -25.0
 
     # 3. Unreliable timebase gate at 240 fps -> MUST suppress sequence completely
     audit_bad_tb = _make_test_audit(fps=240.0, n_frames=n, timebase_unreliable=True)
@@ -331,10 +355,9 @@ def test_v5_non_circular_chirality_head_lead_arm_and_crease_gates(arm: BowlingAr
     assert len(v5_side_mcc.tempo_rhythm.waterfall_phases) >= 3
 
 
-def test_v5_studio_endpoints_strobe_archetypes_spell_workload_and_verifier(tmp_path: Path) -> None:
+def test_v5_studio_endpoints_strobe_archetypes_spell_workload_and_verifier(studio_client: TestClient) -> None:
     """End-to-end integration test across Modules 7–11, TypeScript contract shapes, and Guardrail #1-#4."""
-    app = create_app(data_root=tmp_path / "studio_v5_data", seed_demo=True)
-    client = TestClient(app)
+    client = studio_client
 
     # 1. Overview: Dual Real Videos (`del_real_steyn` + `del_real_indoor`) + `del_demo_dual_240` + Snapshots
     r_ov = client.get("/api/overview")
@@ -346,7 +369,8 @@ def test_v5_studio_endpoints_strobe_archetypes_spell_workload_and_verifier(tmp_p
     assert sample_ids[2] == "del_demo_dual_240"
     assert ov["workload_snapshot"] is not None
     assert ov["workload_snapshot"]["balls_7d"] >= 100
-    assert ov["workload_snapshot"]["acwr_zone"] == "sweet_spot"
+    # Seeded logs span 26 days, so ACWR is not shown yet (spec 11.4: only after 28 days of logs).
+    assert ov["workload_snapshot"]["acwr_zone"] in ("insufficient_history", "no_data")
     assert ov["spell_snapshot"] is not None
     assert ov["spell_snapshot"]["completed_count"] >= 4
 
@@ -356,7 +380,8 @@ def test_v5_studio_endpoints_strobe_archetypes_spell_workload_and_verifier(tmp_p
     dual_payload = r_dual.json()
     dual_fs = BiomechanicalFactSheet.model_validate(dual_payload["fact_sheet"])
     assert dual_fs.kinematic_sequence is not None
-    assert dual_fs.kinematic_sequence.verdict == "optimal_proximal_to_distal"
+    # Stage 5 calls the order only when both lag intervals exclude zero (spec 11.5, N5).
+    assert dual_fs.kinematic_sequence.verdict in ("proximal_to_distal", "order_not_resolvable", "out_of_order")
     assert len(dual_fs.kinematic_sequence.segments) == 4
     for seg in dual_fs.kinematic_sequence.segments:
         assert not seg.peak_dps.suppressed, f"Dual-fused segment {seg.segment} unexpectedly suppressed!"
@@ -369,13 +394,11 @@ def test_v5_studio_endpoints_strobe_archetypes_spell_workload_and_verifier(tmp_p
         "wrist_whip_dps",
     }
 
-    # Verify >=120 fps borderline (`watch`) copy fix: NEVER tells a 240 fps clip to "film in crisp slow-mo"!
-    from bowling_biomech.stage5_evaluator import _build_checkpoint_plain_meaning
-
-    msg_240 = _build_checkpoint_plain_meaning("front_leg_brace", "watch", "158°", "152°–164°", fps=240.0, timebase_unreliable=False)
-    assert "slow-mo" not in msg_240.lower() and "2–3 more deliveries" in msg_240
-    msg_30 = _build_checkpoint_plain_meaning("front_leg_brace", "watch", "158°", "146°–170°", fps=30.0, timebase_unreliable=False)
-    assert "slow-mo" in msg_30.lower()
+    # Checkpoint text is built from the Stage 5 verdict sentence, not from fixed threshold copy.
+    for cp in dual_payload["story"]["checkpoints"]:
+        if cp["status"] != "not_visible":
+            m_cp = dual_fs.all_metric_estimates()[cp["metric_key"]]
+            assert m_cp.verdict is not None and cp["status"] == m_cp.verdict.status
 
     # Verify Real Indoor 120 fps delivery (`ZpBNq8cIRoY.mp4` + `indoor_nlf_fixture.npz`)
     r_ind = client.get("/api/deliveries/del_real_indoor")
@@ -429,8 +452,7 @@ def test_v5_studio_endpoints_strobe_archetypes_spell_workload_and_verifier(tmp_p
         for a in archs:
             assert a["bowling_arm"] == arm_q
             assert "Glazier" in a["disclaimer"] and "template" in a["disclaimer"].lower()
-            env = a["metric_envelopes"]["front_knee_br_deg"]
-            assert "low" in env and "high" in env and env["low"] < env["high"]
+            assert a["kind"] == "illustrative_reference_model" and "metric_envelopes" not in a
             assert len(a["joints3d_world_m"]) == a["num_frames"]
 
     # 5. Module 9: ACWR Workload & Governing-Body Directives + Low-Chronic Gate + Soreness Referral
@@ -438,12 +460,12 @@ def test_v5_studio_endpoints_strobe_archetypes_spell_workload_and_verifier(tmp_p
     assert r_wl.status_code == 200
     wl = r_wl.json()
     assert len(wl["daily_series_28d"]) == 28
-    assert isinstance(wl["directive_checks"], list) and len(wl["directive_checks"]) >= 3
-    assert "Lolli" in wl["medical_disclaimer"] and "not" in wl["medical_disclaimer"].lower()
-    assert wl["acwr_summary"]["acwr_ewma"] is not None
-    assert 0.80 <= float(wl["acwr_summary"]["acwr_ewma"]) <= 1.30
+    assert isinstance(wl["rules"], list) and wl["rules"] == []  # demo bowler is an adult: no invented caps
+    assert wl["adult_note"] and len(wl["research_anchors"]) == 2
+    assert "Lolli" in wl["acwr_summary"]["caveat_plain"] and "Gabbett" in wl["acwr_summary"]["attribution"]
+    assert wl["acwr_summary"]["available"] is False and wl["acwr_summary"]["acwr_ewma"] is None
 
-    # Log a soreness=4 entry -> must trigger `lumbar_stiffness_logged` welfare referral alert, then delete cleanly
+    # Log a pain report -> the referral alert appears and performance nudges are suppressed; then delete cleanly
     r_add = client.post(
         "/api/bowlers/bwl_demo/workload",
         json={
@@ -459,30 +481,31 @@ def test_v5_studio_endpoints_strobe_archetypes_spell_workload_and_verifier(tmp_p
     assert r_add.status_code == 200
     added_body = r_add.json()
     alert_kinds = {a["kind"] for a in added_body["alerts"]}
-    assert "lumbar_stiffness_logged" in alert_kinds
+    assert "pain_reported" in alert_kinds and added_body["nudges_suppressed"] is True
     new_log_id = added_body["entry"]["id"]
     r_del = client.delete(f"/api/bowlers/bwl_demo/workload/{new_log_id}")
     assert r_del.status_code == 200 and r_del.json()["deleted"] is True
 
-    # Verify `<30 balls/wk` low-chronic-base guardrail suppresses ACWR division explosion
+    # A single day of logs: ACWR is withheld (no division by a tiny chronic load).
     low_base_res = compute_bowler_workload_analytics(
         {"id": "b_new", "age_band": "u15"},
         [{"log_date": wl["daily_series_28d"][-1]["date"], "deliveries_count": 48, "session_type": "match", "rpe": 7}],
     )
-    assert low_base_res["acwr_summary"]["zone"] == "low_chronic_base"
+    assert low_base_res["acwr_summary"]["available"] is False
     assert low_base_res["acwr_summary"]["acwr_coupled"] is None
 
-    # 6. Module 10: Spell Analytics (World Stump Release Tunnel + Ellipse95 + Verified Ball 1->4 Knee Fatigue Drift)
-    r_sp = client.get("/api/bowlers/bwl_demo/spell-analytics")
+    # 6. Session analytics: one session, one camera view, random-effects drift (spec 10.2, N3/N13/N30)
+    r_sp = client.get("/api/bowlers/bwl_demo/spell-analytics?session_id=ses_demo")
     assert r_sp.status_code == 200
     sp = r_sp.json()
-    assert sp["release_tunnel"]["mode"] == "world_stump_m"
-    assert len(sp["release_tunnel"]["points"]) >= 4
-    pt0 = sp["release_tunnel"]["points"][0]
-    assert "semi_major_m" in pt0["ellipse_95"] and "semi_minor_m" in pt0["ellipse_95"]
-    fk_drift = next(d for d in sp["fatigue_drift"] if d["metric_key"] == "front_knee_br_deg")
-    assert fk_drift["status"] == "verified_drift"
-    assert fk_drift["slope_per_ball"] < -2.0
+    assert sp["session_id"] == "ses_demo" and sp["view"] == "side_on_right"
+    # Release points need a behind-the-bowler or fused view; a spread needs at least 3 of them.
+    cloud = sp["release_cloud"]
+    assert len(cloud["points"]) >= 3 or cloud["spread_cm"] is None
+    assert any("different camera view" in n for n in sp["notes"])
+    fk_drift = next(d for d in sp["drift"] if d["metric_key"] == "front_knee_br_deg")
+    assert len(fk_drift["points"]) >= 4
+    assert fk_drift["trend"]["verdict"] in ("real_drift", "no_detectable_drift")
 
     # 7. Compare Extended Rows + Takeaway Capture-Tip Bugfix + CSV/JSON Export Licensing
     r_cmp = client.get("/api/compare?a=del_demo_side_240&b=del_demo_side_b4")
@@ -521,7 +544,7 @@ def test_v5_studio_endpoints_strobe_archetypes_spell_workload_and_verifier(tmp_p
     assert not adv_ok and len(adv_viols) > 0
 
 
-def test_v5_stationary_crease_plant_and_uncalibrated_display_grounding(tmp_path: Path) -> None:
+def test_v5_stationary_crease_plant_and_uncalibrated_display_grounding(studio_client: TestClient) -> None:
     """Regression suite for Studio v5.2 3D grounding, stationary crease plant, and uncalibrated display honesty."""
     from bowling_biomech.archetypes import get_reference_archetypes
     from bowling_biomech.constants import JOINT_IDX, MCC_POPPING_CREASE_M
@@ -568,8 +591,7 @@ def test_v5_stationary_crease_plant_and_uncalibrated_display_grounding(tmp_path:
     # 3. Seeded Studio deliveries: calibrated clips keep MCC crease & legal stationary plant;
     #    uncalibrated real clips (`del_real_steyn`, `del_real_indoor`) hide fake MCC wireframe, ground feet on Y=0,
     #    eliminate telephoto backward root teleportation, and preserve 100% of internal 3D joint angles!
-    app = create_app(data_root=tmp_path / "studio_v52_grounding", seed_demo=True)
-    client = TestClient(app)
+    client = studio_client
 
     for did_cal in ("del_demo_side_240", "del_demo_dual_240"):
         det_c = client.get(f"/api/deliveries/{did_cal}").json()

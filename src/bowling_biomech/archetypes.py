@@ -1,13 +1,11 @@
-"""Studio v5 (Module 8): Peer-Reviewed Pro Archetype 3D Reference Library (`GET /api/archetypes`).
+"""Illustrative reference models: four synthetic 3D bowling actions (`GET /api/archetypes`).
 
-Synthesizes 4 literature-grounded 3D fast-bowling reference trajectories via `generate_synthetic_delivery`
-parameterized strictly by published cohort envelopes (Portus et al., 2004; Worthington et al., 2013;
-Felton et al., 2018/2019; King et al., 2016).
-
-Scientific Guardrails (AGENTS.md §1.2 & Glazier, 2010 Dynamical Systems Theory):
-  - Never impersonates or claims optical motion capture of a named real player.
-  - Never computes a 0-100 Euclidean "similarity score" against a single "ideal" template.
-  - Supports both `right` and `left` bowling arms via exact chirality generation.
+These are hand-set inputs to the synthetic generator, chosen to illustrate the action types
+described in the literature (side-on, semi-open, front-on, and a tall high release). They are not
+measured from any bowler, no paper reports per-action-type ranges for these quantities, and no
+metric is ever read back from them as evidence (ScienceAudit N18). They exist so a coach can look at
+a clean example of an action shape next to a real ball. Optimal technique is individual
+(Glazier & Wheat 2014; Felton et al. 2023 simulations), so these are never targets or scores.
 """
 
 from __future__ import annotations
@@ -18,22 +16,19 @@ from typing import Any, Dict, List, Tuple
 import numpy as np
 
 from .constants import JOINT_IDX, SMPL24_JOINTS
-from .schemas import BowlerActionClass, BowlingArm, PitchCalibration, VideoAudit
-from .stage1_pitch_calibration import calibrate_from_mcc_landmarks
+from .schemas import BowlerActionClass, BowlingArm
 from .stage2_event_spotting import detect_delivery_events
 from .stage3_kinematics import extract_fast_bowling_kinematics
-from .stage3_v5_metrics import compute_3d_com_trajectory, extract_and_quantify_v5_biomechanics
-from .synthetic_ground_truth import (
-    SyntheticDeliveryParams,
-    generate_synthetic_delivery,
-    make_virtual_camera,
-    project_mcc_landmarks,
-)
+from .stage3_v5_metrics import compute_3d_com_trajectory
+from .synthetic_ground_truth import SyntheticDeliveryParams, generate_synthetic_delivery
 
 ARCHETYPE_DISCLAIMER = (
-    "Synthetic archetype: literature-parameterized 3D reference model illustrating published biomechanical "
-    "principles — NOT optical motion capture of a real player and NEVER a mandatory one-size-fits-all template "
-    "(Glazier, 2010: elite fast bowlers self-organize around individual anthropometry and strength)."
+    "Illustrative reference model: a synthetic 3D action built from hand-set generator inputs to show an action "
+    "shape. It is not motion capture of a real player, not a published norm, and not a template to copy: good "
+    "technique differs between bowlers (Glazier & Wheat 2014)."
+)
+MODEL_INPUTS_NOTE = (
+    "Generator inputs chosen by hand to illustrate the shape. They are not measurements and not literature ranges."
 )
 
 
@@ -43,170 +38,65 @@ class ArchetypeSpec:
     title: str
     subtitle: str
     action_class: BowlerActionClass
-    literature_source: str
-    coaching_notes: str
+    illustrates: str
     params_kwargs: Dict[str, Any]
-    metric_envelopes: Dict[str, Dict[str, Any]]
 
 
 _ARCHETYPE_SPECS: Tuple[ArchetypeSpec, ...] = (
     ArchetypeSpec(
         id="side_on_express",
-        title="Side-On Braced Express",
-        subtitle="Braced front-knee extender · delayed arm · rapid chest whip",
+        title="Side-on action (illustrative)",
+        subtitle="Shoulders side-on at back-foot landing, little counter-rotation, straight front leg",
         action_class=BowlerActionClass.SIDE_ON,
-        literature_source="Portus et al. (2004), Sports Biomechanics; Worthington, King, & Ranson (2013), JAB",
-        coaching_notes=(
-            "Enters back-foot landing aligned <200° side-on with minimal counter-rotation, plants onto a firm "
-            "extending front leg (162° -> 173°), and delays arm circumduction behind the hip at FFC."
-        ),
+        illustrates="The side-on action type in the Portus et al. (2004) scheme (shoulder alignment below 210 deg at back-foot landing).",
         params_kwargs={
-            "fps": 120.0,
-            "duration_s": 1.05,
-            "runup_speed_mps": 6.10,
-            "bfc_time_s": 0.38,
-            "ffc_time_s": 0.572,
-            "br_time_s": 0.676,
-            "stride_length_m": 1.52,
-            "front_knee_ffc_deg": 162.0,
-            "front_knee_br_deg": 173.0,
-            "trunk_flexion_ffc_deg": 11.0,
-            "trunk_flexion_br_deg": 46.0,
-            "thorax_lat_flex_ffc_deg": 17.0,
-            "thorax_lat_flex_br_deg": 36.0,
-            "pelvis_yaw_bfc_deg": 192.0,
-            "shoulder_yaw_bfc_deg": 188.0,
-            "shoulder_counter_rot_deg": 10.0,
-            "delayed_arm_ffc_deg": 152.0,
-            "br_phi_deg": 6.0,
-            "stature_m": 1.86,
-        },
-        metric_envelopes={
-            "front_knee_br_deg": {"mean": 173.0, "range": [164.0, 179.0], "unit": "deg"},
-            "trunk_flexion_delta_deg": {"mean": 35.0, "range": [28.0, 42.0], "unit": "deg"},
-            "delayed_arm_ffc_deg": {"mean": 152.0, "range": [136.0, 165.0], "unit": "deg"},
-            "shoulder_alignment_bfc_deg": {"mean": 188.0, "range": [175.0, 208.0], "unit": "deg"},
-            "shoulder_counter_rotation_deg": {"mean": 10.0, "range": [4.0, 22.0], "unit": "deg"},
-            "thorax_lat_flex_br_deg": {"mean": 36.0, "range": [28.0, 44.0], "unit": "deg"},
+            "fps": 120.0, "duration_s": 1.05, "runup_speed_mps": 6.10, "bfc_time_s": 0.38, "ffc_time_s": 0.572,
+            "br_time_s": 0.676, "stride_length_m": 1.52, "front_knee_ffc_deg": 162.0, "front_knee_br_deg": 173.0,
+            "trunk_flexion_ffc_deg": 11.0, "trunk_flexion_br_deg": 46.0, "thorax_lat_flex_ffc_deg": 17.0,
+            "thorax_lat_flex_br_deg": 36.0, "pelvis_yaw_bfc_deg": 192.0, "shoulder_yaw_bfc_deg": 188.0,
+            "shoulder_counter_rot_deg": 10.0, "delayed_arm_ffc_deg": 152.0, "br_phi_deg": 6.0, "stature_m": 1.86,
         },
     ),
     ArchetypeSpec(
         id="semi_open_all_round",
-        title="Semi-Open Balanced Rhythm",
-        subtitle="AIS 210°–240° diagonal alignment · smooth 1.8:1 gather-to-snap tempo",
+        title="Semi-open action (illustrative)",
+        subtitle="Hips and shoulders on a diagonal at back-foot landing",
         action_class=BowlerActionClass.SEMI_OPEN,
-        literature_source="Portus et al. (2001/2004); Felton, Lister, Worthington, & King (2019), Sports Biomechanics",
-        coaching_notes=(
-            "Aligns pelvis and shoulders coherently in the 210°–240° semi-open corridor at back-foot landing, "
-            "pairing a ~192 ms delivery stride with a ~106 ms front-foot-to-release snap."
-        ),
+        illustrates="The semi-open action type in the Portus et al. (2004) scheme (210 to 240 deg at back-foot landing).",
         params_kwargs={
-            "fps": 120.0,
-            "duration_s": 1.05,
-            "runup_speed_mps": 5.83,
-            "bfc_time_s": 0.38,
-            "ffc_time_s": 0.572,
-            "br_time_s": 0.678,
-            "stride_length_m": 1.46,
-            "front_knee_ffc_deg": 160.0,
-            "front_knee_br_deg": 168.0,
-            "trunk_flexion_ffc_deg": 12.0,
-            "trunk_flexion_br_deg": 44.0,
-            "thorax_lat_flex_ffc_deg": 18.0,
-            "thorax_lat_flex_br_deg": 35.0,
-            "pelvis_yaw_bfc_deg": 224.0,
-            "shoulder_yaw_bfc_deg": 220.0,
-            "shoulder_counter_rot_deg": 14.0,
-            "delayed_arm_ffc_deg": 145.0,
-            "br_phi_deg": 7.0,
-            "stature_m": 1.85,
-        },
-        metric_envelopes={
-            "front_knee_br_deg": {"mean": 168.0, "range": [158.0, 176.0], "unit": "deg"},
-            "trunk_flexion_delta_deg": {"mean": 32.0, "range": [25.0, 39.0], "unit": "deg"},
-            "delayed_arm_ffc_deg": {"mean": 145.0, "range": [128.0, 158.0], "unit": "deg"},
-            "shoulder_alignment_bfc_deg": {"mean": 220.0, "range": [210.0, 238.0], "unit": "deg"},
-            "shoulder_counter_rotation_deg": {"mean": 14.0, "range": [6.0, 25.0], "unit": "deg"},
-            "thorax_lat_flex_br_deg": {"mean": 35.0, "range": [28.0, 43.0], "unit": "deg"},
+            "fps": 120.0, "duration_s": 1.05, "runup_speed_mps": 5.83, "bfc_time_s": 0.38, "ffc_time_s": 0.572,
+            "br_time_s": 0.678, "stride_length_m": 1.46, "front_knee_ffc_deg": 160.0, "front_knee_br_deg": 168.0,
+            "trunk_flexion_ffc_deg": 12.0, "trunk_flexion_br_deg": 44.0, "thorax_lat_flex_ffc_deg": 18.0,
+            "thorax_lat_flex_br_deg": 35.0, "pelvis_yaw_bfc_deg": 224.0, "shoulder_yaw_bfc_deg": 220.0,
+            "shoulder_counter_rot_deg": 14.0, "delayed_arm_ffc_deg": 145.0, "br_phi_deg": 7.0, "stature_m": 1.85,
         },
     ),
     ArchetypeSpec(
         id="front_on_power",
-        title="Front-On Rotational Power",
-        subtitle="Open chest (>240° BFC) · axial hip-to-thorax torque · low counter-rotation",
+        title="Front-on action (illustrative)",
+        subtitle="Chest open towards the batter at back-foot landing, little counter-rotation",
         action_class=BowlerActionClass.FRONT_ON,
-        literature_source="Portus et al. (2004); Felton, Lister, Worthington, & King (2018), J. Sports Sciences",
-        coaching_notes=(
-            "Enters the crease chest-open (>240° alignment) without twisting the shoulders back away from the batter, "
-            "generating speed via coordinated axial torso uncoiling and flexor-extender lead-leg support."
-        ),
+        illustrates="The front-on action type in the Portus et al. (2004) scheme (above 240 deg at back-foot landing).",
         params_kwargs={
-            "fps": 120.0,
-            "duration_s": 1.05,
-            "runup_speed_mps": 5.70,
-            "bfc_time_s": 0.38,
-            "ffc_time_s": 0.566,
-            "br_time_s": 0.678,
-            "stride_length_m": 1.42,
-            "front_knee_ffc_deg": 156.0,
-            "front_knee_br_deg": 164.0,
-            "trunk_flexion_ffc_deg": 13.0,
-            "trunk_flexion_br_deg": 43.0,
-            "thorax_lat_flex_ffc_deg": 16.0,
-            "thorax_lat_flex_br_deg": 34.0,
-            "pelvis_yaw_bfc_deg": 256.0,
-            "shoulder_yaw_bfc_deg": 252.0,
-            "shoulder_counter_rot_deg": 12.0,
-            "delayed_arm_ffc_deg": 138.0,
-            "br_phi_deg": 8.0,
-            "stature_m": 1.84,
-        },
-        metric_envelopes={
-            "front_knee_br_deg": {"mean": 164.0, "range": [153.0, 174.0], "unit": "deg"},
-            "trunk_flexion_delta_deg": {"mean": 30.0, "range": [23.0, 38.0], "unit": "deg"},
-            "delayed_arm_ffc_deg": {"mean": 138.0, "range": [120.0, 152.0], "unit": "deg"},
-            "shoulder_alignment_bfc_deg": {"mean": 252.0, "range": [242.0, 272.0], "unit": "deg"},
-            "shoulder_counter_rotation_deg": {"mean": 12.0, "range": [4.0, 24.0], "unit": "deg"},
-            "thorax_lat_flex_br_deg": {"mean": 34.0, "range": [26.0, 42.0], "unit": "deg"},
+            "fps": 120.0, "duration_s": 1.05, "runup_speed_mps": 5.70, "bfc_time_s": 0.38, "ffc_time_s": 0.566,
+            "br_time_s": 0.678, "stride_length_m": 1.42, "front_knee_ffc_deg": 156.0, "front_knee_br_deg": 164.0,
+            "trunk_flexion_ffc_deg": 13.0, "trunk_flexion_br_deg": 43.0, "thorax_lat_flex_ffc_deg": 16.0,
+            "thorax_lat_flex_br_deg": 34.0, "pelvis_yaw_bfc_deg": 256.0, "shoulder_yaw_bfc_deg": 252.0,
+            "shoulder_counter_rot_deg": 12.0, "delayed_arm_ffc_deg": 138.0, "br_phi_deg": 8.0, "stature_m": 1.84,
         },
     ),
     ArchetypeSpec(
         id="high_arm_bounce",
-        title="Tall High-Release Bounce",
-        subtitle="Controlled compact stride · upright front block · ~113% stature release height",
+        title="Tall, high release (illustrative)",
+        subtitle="Upright trunk at release and a compact stride",
         action_class=BowlerActionClass.SEMI_OPEN,
-        literature_source="Worthington et al. (2013); King, Worthington, & Ranson (2016), J. Sports Sciences",
-        coaching_notes=(
-            "Maximizes vertical release height (~113% of stature) and steep bounce via a compact ~74% stature stride, "
-            "minimal vertical COM sink, stacked head over the front ankle, and tall ear-skimming release."
-        ),
+        illustrates="A tall bowler releasing from high over the top; shown for shape only.",
         params_kwargs={
-            "fps": 120.0,
-            "duration_s": 1.05,
-            "runup_speed_mps": 5.55,
-            "bfc_time_s": 0.38,
-            "ffc_time_s": 0.568,
-            "br_time_s": 0.672,
-            "stride_length_m": 1.44,
-            "front_knee_ffc_deg": 165.0,
-            "front_knee_br_deg": 174.0,
-            "trunk_flexion_ffc_deg": 8.0,
-            "trunk_flexion_br_deg": 36.0,
-            "thorax_lat_flex_ffc_deg": 15.0,
-            "thorax_lat_flex_br_deg": 31.0,
-            "pelvis_yaw_bfc_deg": 216.0,
-            "shoulder_yaw_bfc_deg": 212.0,
-            "shoulder_counter_rot_deg": 9.0,
-            "delayed_arm_ffc_deg": 142.0,
-            "br_phi_deg": 3.0,
-            "stature_m": 1.95,
-        },
-        metric_envelopes={
-            "front_knee_br_deg": {"mean": 174.0, "range": [165.0, 180.0], "unit": "deg"},
-            "trunk_flexion_delta_deg": {"mean": 28.0, "range": [21.0, 35.0], "unit": "deg"},
-            "release_height_pct_stature": {"mean": 113.0, "range": [107.0, 118.0], "unit": "% stature"},
-            "shoulder_counter_rotation_deg": {"mean": 9.0, "range": [3.0, 20.0], "unit": "deg"},
-            "thorax_lat_flex_br_deg": {"mean": 31.0, "range": [24.0, 38.0], "unit": "deg"},
+            "fps": 120.0, "duration_s": 1.05, "runup_speed_mps": 5.55, "bfc_time_s": 0.38, "ffc_time_s": 0.568,
+            "br_time_s": 0.672, "stride_length_m": 1.44, "front_knee_ffc_deg": 165.0, "front_knee_br_deg": 174.0,
+            "trunk_flexion_ffc_deg": 8.0, "trunk_flexion_br_deg": 36.0, "thorax_lat_flex_ffc_deg": 15.0,
+            "thorax_lat_flex_br_deg": 31.0, "pelvis_yaw_bfc_deg": 216.0, "shoulder_yaw_bfc_deg": 212.0,
+            "shoulder_counter_rot_deg": 9.0, "delayed_arm_ffc_deg": 142.0, "br_phi_deg": 3.0, "stature_m": 1.95,
         },
     ),
 )
@@ -215,17 +105,10 @@ _ARCHETYPE_CACHE: Dict[str, List[Dict[str, Any]]] = {}
 
 
 def get_reference_archetypes(arm: BowlingArm = BowlingArm.RIGHT) -> List[Dict[str, Any]]:
-    """Build (and memoize per bowling arm) the 4 peer-reviewed 3D reference archetypes."""
+    """Build (and memoise per bowling arm) the four illustrative reference models for display."""
     cache_key = arm.value
     if cache_key in _ARCHETYPE_CACHE:
         return _ARCHETYPE_CACHE[cache_key]
-
-    lm_keys = [
-        "bowling_crease_off", "bowling_crease_leg", "popping_crease_off",
-        "popping_crease_leg", "stump_middle_base", "stump_middle_top",
-    ]
-    K, R, t, _ = make_virtual_camera(azimuth_deg=55.0, elevation_deg=6.0, distance_m=10.5, fov_deg=48.0)
-    cal: PitchCalibration = calibrate_from_mcc_landmarks(project_mcc_landmarks(K, R, t, lm_keys), 1280, 720, K=K)
 
     built: List[Dict[str, Any]] = []
     for spec in _ARCHETYPE_SPECS:
@@ -235,22 +118,6 @@ def get_reference_archetypes(arm: BowlingArm = BowlingArm.RIGHT) -> List[Dict[st
         fps = float(params.fps)
         ev = detect_delivery_events(jw, fps=fps, bowling_arm=arm)
         kin = extract_fast_bowling_kinematics(jw, ev, fps=fps, bowling_arm=arm, debias_near_straight=False)
-        audit = VideoAudit(
-            video_path=f"archetype:{spec.id}:{arm.value}",
-            width=1280,
-            height=720,
-            fps=fps,
-            container_fps=fps,
-            num_frames=n,
-            raw_num_frames=n,
-            duration_s=round(n / fps, 3),
-            median_laplacian_var=320.0,
-            blur_grade="crisp",
-            fps_grade="slow_mo_120",
-            est_arm_deg_per_frame=round(2300.0 / fps, 2),
-            est_ball_m_per_frame=round(38.89 / fps, 3),
-        )
-        v5_bundle = extract_and_quantify_v5_biomechanics(kin, audit, cal, ev)
 
         foot_idxs = [JOINT_IDX["lank"], JOINT_IDX["rank"], JOINT_IDX["ltoe"], JOINT_IDX["rtoe"]]
         i_bfc = int(np.clip(ev.bfc.frame_idx, 0, max(n - 1, 0)))
@@ -266,18 +133,6 @@ def get_reference_archetypes(arm: BowlingArm = BowlingArm.RIGHT) -> List[Dict[st
         com_render = compute_3d_com_trajectory(jw_render)
         t_rel_ffc_ms = [round((i - ev.ffc.frame_float) * 1000.0 / fps, 2) for i in range(n)]
 
-        envelopes_ts = {
-            mk: {
-                "low": float(ev_d["range"][0]),
-                "high": float(ev_d["range"][1]),
-                "mean": float(ev_d["mean"]),
-                "range": list(ev_d["range"]),
-                "unit": str(ev_d["unit"]),
-                "source": spec.literature_source,
-            }
-            for mk, ev_d in spec.metric_envelopes.items()
-        }
-
         built.append(
             {
                 "id": spec.id,
@@ -286,10 +141,12 @@ def get_reference_archetypes(arm: BowlingArm = BowlingArm.RIGHT) -> List[Dict[st
                 "bowling_arm": arm.value,
                 "action_class": spec.action_class.value,
                 "is_synthetic_archetype": True,
-                "provenance_badge": "Synthetic archetype: not a real player",
+                "kind": "illustrative_reference_model",
+                "provenance_badge": "Illustrative model, not a real player",
                 "disclaimer": ARCHETYPE_DISCLAIMER,
-                "literature_source": spec.literature_source,
-                "coaching_notes": spec.coaching_notes,
+                "illustrates": spec.illustrates,
+                "model_inputs": dict(spec.params_kwargs),
+                "model_inputs_note": MODEL_INPUTS_NOTE,
                 "stature_m": params.stature_m,
                 "fps": fps,
                 "num_frames": n,
@@ -306,11 +163,7 @@ def get_reference_archetypes(arm: BowlingArm = BowlingArm.RIGHT) -> List[Dict[st
                 "joints3d_world_m": np.round(jw_render, 4).tolist(),
                 "com_world_m": np.round(com_render, 4).tolist(),
                 "kin_series": {k: np.round(np.asarray(v, dtype=np.float64), 2).tolist() for k, v in kin.series.items()},
-                "sequence_series": {
-                    k: np.round(np.asarray(v, dtype=np.float64), 2).tolist()
-                    for k, v in v5_bundle.sequence_series.items()
-                },
-                "metric_envelopes": envelopes_ts,
+                "curves_note": "Angle curves of the model, for drawing next to a real ball. They are not evidence about any bowler.",
             }
         )
 

@@ -56,6 +56,14 @@ def _ar1_correlated_noise(
     return out
 
 
+def stated_joint_uncertainty_m(sigma_xy: float, sigma_z: float) -> float:
+    """Per-joint uncertainty handed to the pipeline: RMS 3D error, the meaning `joint_world_cov` gives it.
+
+    For per-axis camera-frame noise (sigma_xy, sigma_xy, sigma_z) that is sqrt(2 sigma_xy^2 + sigma_z^2).
+    """
+    return float(np.sqrt(2.0 * sigma_xy * sigma_xy + sigma_z * sigma_z))
+
+
 def _oracle_events_from_params(p: SyntheticDeliveryParams, n_frames: int) -> DeliveryEvents:
     def _ev(t_s: float) -> EventTimestamp:
         ff = t_s * p.fps
@@ -161,7 +169,7 @@ def run_benchmark(
                     axis=-1,
                 )
                 j_cam_noisy = j_cam_clean + noise
-                j_unc = np.full(j_cam_clean.shape[:2], float(np.hypot(sigma_xy, sigma_z * 0.55)))
+                j_unc = np.full(j_cam_clean.shape[:2], stated_joint_uncertainty_m(sigma_xy, sigma_z))
 
                 lm_px = project_mcc_landmarks(K, R, t, lm_keys, noise_px=1.0, rng=rng)
                 cal = calibrate_from_mcc_landmarks(lm_px, 1280, 720, K=K)
@@ -185,7 +193,6 @@ def run_benchmark(
                     bowling_arm=arm,
                     joint_uncertainties_m=j_unc,
                     camera_R_w2c=np.asarray(cal.rotation_matrix_R),
-                    unc_scale_factor=1.0,
                 )
                 audit = VideoAudit(
                     video_path="synthetic.mp4",
@@ -200,7 +207,7 @@ def run_benchmark(
                     est_arm_deg_per_frame=2300.0 / fps,
                     est_ball_m_per_frame=38.89 / fps,
                 )
-                metrics = quantify_and_gate_metrics(kin, audit, cal, events=events, unc_scale_factor=1.0)
+                metrics = quantify_and_gate_metrics(kin, audit, cal, events=events)
 
                 for k in all_keys:
                     m = metrics[k]
@@ -289,7 +296,7 @@ def run_benchmark(
                 ],
                 axis=-1,
             )
-            j_unc = np.full(jc.shape[:2], float(np.hypot(0.015, 0.036 * 0.55)))
+            j_unc = np.full(jc.shape[:2], stated_joint_uncertainty_m(0.015, 0.036))
             cal_sc = calibrate_from_3d_motion_and_gravity(
                 jc_noisy[:, JOINT_IDX["pelv"]],
                 jc_noisy[:, JOINT_IDX["neck"]] - jc_noisy[:, JOINT_IDX["pelv"]],
@@ -352,7 +359,7 @@ def run_benchmark(
                 ],
                 axis=-1,
             )
-            j_unc_fixed = np.full(jc.shape[:2], float(np.hypot(0.015, 0.036 * 0.55)))
+            j_unc_fixed = np.full(jc.shape[:2], stated_joint_uncertainty_m(0.015, 0.036))
             cal = calibrate_from_mcc_landmarks(project_mcc_landmarks(K_o, R_o, t_o, lm_keys, noise_px=1.0, rng=rng), 1280, 720, K=K_o)
             jw_e = transform_cam_to_pitch_world(jc_n, cal)
             ev = detect_delivery_events(jw_e, 120.0, bowling_arm=arm)
