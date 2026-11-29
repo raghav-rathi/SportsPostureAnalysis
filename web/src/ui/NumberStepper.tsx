@@ -55,7 +55,7 @@ export function NumberStepper({
   };
   const bump = (dir: 1 | -1) => onChange(clampTo((value ?? (dir > 0 ? min - step : min)) + dir * step, min, max));
   const btn =
-    "inline-flex h-10 w-10 min-h-target min-w-target items-center justify-center text-ink-2 hover:bg-surface-4 hover:text-ink-1 disabled:opacity-40";
+    "inline-flex h-10 w-10 min-h-target min-w-target shrink-0 items-center justify-center text-ink-2 hover:bg-surface-4 hover:text-ink-1 disabled:opacity-40";
 
   return (
     <div className={cx("flex flex-col gap-1.5", className)}>
@@ -64,7 +64,7 @@ export function NumberStepper({
       </label>
       <div
         className={cx(
-          "inline-flex w-fit items-center overflow-hidden rounded-control border bg-surface-3",
+          "inline-flex w-fit max-w-full items-center overflow-hidden rounded-control border bg-surface-3",
           error ? "border-negative" : "border-line-2"
         )}
       >
@@ -87,12 +87,12 @@ export function NumberStepper({
           onKeyDown={(e) => {
             if (e.key === "Enter") commit((e.target as HTMLInputElement).value);
           }}
-          className="h-10 w-16 border-x border-line-2 bg-transparent text-center text-base tabular text-ink-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
+          className="h-10 w-16 min-w-0 shrink border-x border-line-2 bg-transparent text-center text-base tabular text-ink-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus"
         />
         <button type="button" className={btn} aria-label="Increase" disabled={disabled || (value !== null && value >= max)} onClick={() => bump(1)}>
           <Plus size={16} strokeWidth={1.75} />
         </button>
-        {unit ? <span className="pr-3 text-sm text-ink-3">{unit}</span> : null}
+        {unit ? <span className="shrink-0 pr-3 text-sm text-ink-3">{unit}</span> : null}
       </div>
       {error ? (
         <p id={`${id}-error`} className="text-sm text-negative">

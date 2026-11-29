@@ -136,9 +136,9 @@ export const WorkloadLogger = forwardRef<HTMLDivElement, { bowlerId: string; ref
             { value: "training", label: "Training" },
           ]}
         />
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <NumberStepper label="Spells" value={f.spells} allowEmpty min={0} max={20} onChange={(v) => set("spells", v)} hint="Optional" />
-          <NumberStepper label="Longest spell" unit="balls" value={f.longestSpell} allowEmpty min={0} max={300} onChange={(v) => set("longestSpell", v)} hint="Optional" />
+          <NumberStepper label="Longest spell (balls)" value={f.longestSpell} allowEmpty min={0} max={300} onChange={(v) => set("longestSpell", v)} hint="Optional" />
         </div>
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium text-ink-2">Intensity (optional)</span>
@@ -156,7 +156,7 @@ export const WorkloadLogger = forwardRef<HTMLDivElement, { bowlerId: string; ref
             ]}
           />
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <NumberStepper label="Effort" value={f.rpe} allowEmpty min={1} max={10} onChange={(v) => set("rpe", v)} hint="Optional. 1 easy, 10 flat out." />
           <NumberStepper label="Low-back soreness" value={f.soreness} allowEmpty min={0} max={10} onChange={(v) => set("soreness", v)} hint="Optional. 0 none, 10 worst." />
         </div>
