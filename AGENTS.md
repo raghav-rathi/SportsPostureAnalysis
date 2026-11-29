@@ -63,7 +63,7 @@ Current flagship module: **Cricket Fast-Bowling Analysis Studio v7 "Paper"** (`s
 
 EXP-015 changed the interface, the teaching content and the server's read endpoints. The analysis pipeline (Stages 0 to 4) is unchanged since EXP-014, so the benchmark and real-clip numbers below are from that cycle and were not re-run.
 
-- **Backend tests (`pytest -q`):** 313 passed in 130 s.
+- **Backend tests (`pytest -q`):** 313 passed in 136 s.
   - Covers the non-circular right- and left-arm kinematics tests, the v5 modules, and every `tests/test_v6_*.py` file: uncertainty, geometry, evaluator, server, API, ball, samples, tracking, robustness, calibration fixes, front- and back-foot landing timing, server review.
   - `tests/test_v7_learn.py` (18 tests) covers the action guide, the guided ball review, self-checks, the next step, the plan focus source, and wording: every guide and review sentence passes the copilot verifier, reasons fit the clip's own view, and the ICC elbow verdict can never be a checkpoint or a focus (self-checks are keyed by checkpoint, so it cannot be one of those either).
   - Samples are seeded once per test session.
@@ -78,6 +78,7 @@ EXP-015 changed the interface, the teaching content and the server's read endpoi
   - A computed-style audit of every visible element outside the video stage: no font weight over 500, no corner over 6 px on a rectangle, no drop shadow, no font other than Geist, no colour outside the neutral scale and the one green.
   - One filled button per screen on every route except the component gallery.
   - A scripted first-run flow: Home, one click to a sample review, six steps with N, a "Needs work" mark, "Make this my focus", then Home and the plan showing that focus. 0 errors.
+  - A real upload through the v7 pages, on a scratch data folder with the GPU engine: add a bowler from the sample notice, upload a real 25 fps clip filmed from behind, analysis done in 14 s with the six-line log, open the review, six steps, then Home with the next step for that bowler. 0 errors.
   - Figures: `docs/figures/studio_v7_{review,home,learn,lesson,plan,3d,compare,mobile}.png`.
 - **Studio v7 in one paragraph:** one "Paper" theme; four places (Home, Balls, Improve, Progress) plus "Analyse a ball"; a guided review of every ball in six steps; Improve with six lessons, 25 drills, one focus and a retest; "Your eye" self-checks stored apart from measurements; every v6 tool still reachable and every v6 URL still resolving.
 - **Honest intervals:**
@@ -488,11 +489,13 @@ EXP-015 changed the interface, the teaching content and the server's read endpoi
     - **Help, Settings, Squad, report, share:** restyled. The fixed ICC sentence is followed by a plain explanation of why video cannot rule on the elbow.
   - **Process:** one spec, then three waves of agents. Wave 1: the design system and shell, and the backend. Wave 2: six agents, one per screen group. Wave 3: a code review (0 P0, 5 P1, 27 P2), two first-time-user tests (desktop at 1440 px, phone at 390 px; no P0), three fix rounds, and the integrator's own browser sweeps and flow test.
 - **Results:**
-  - `pytest -q`: 313 passed in 130 s (was 295). The 18 new tests are in `tests/test_v7_learn.py`.
+  - `pytest -q`: 313 passed in 136 s (was 295). The 18 new tests are in `tests/test_v7_learn.py`.
   - `npm run build`: 0 TypeScript errors. Initial JS 93.0 kB gzip (was 94.9), CSS 13.1 kB gzip, ball page 45.5 kB gzip, 3D chunk 242.5 kB gzip (lazy, unchanged).
   - Browser QA on the production build, 53 routes at 1440x900 and 390x844: 0 console errors, no error screens, no horizontal overflow.
   - Computed-style audit of every visible element outside the video stage, on all 53 routes at both sizes: no font weight over 500, no corner over 6 px on a rectangle, no drop shadow, no font other than Geist, no colour outside the neutral scale and the green. One filled button per screen everywhere except the component gallery.
   - First-run flow, scripted: Home, one click to a sample review, six steps, a "Needs work" mark, "Make this my focus", then Home and the plan showing that focus. 0 errors.
+  - Real upload through the v7 pages (scratch data folder, GPU engine connected): added a bowler from the sample notice, uploaded a real 25 fps clip filmed from behind, analysis done in 14 s, review opened and stepped through, Home showed film and review ticked with "Pick one thing to work on" next. 0 console errors. Progress, Bowling load ("Guidance for: Adult (20 and over)", with a Change link), Squad, Compare and the lessons were opened for that bowler with no errors.
+  - That run found two wording faults, both fixed: the next step said "Nothing on this ball clearly needs work" for a clip that had settled no check at all (it now says the clip could not settle any check, and says "look fine" only when at least one check was settled), and the upload card said trimming needs an MP4 for an MP4 whose timing table could not be read.
   - 23 legacy v5 and v6 URLs resolve to their v7 pages.
   - Ball page controls before any group is opened: 25 tab stops on the page plus 10 in the top bar (v6 showed about 40 controls on the page).
   - The user's studio on port 8000 runs the new build with the GPU engine connected.
@@ -515,7 +518,9 @@ EXP-015 changed the interface, the teaching content and the server's read endpoi
   - backend, action guide and review endpoints: `1a4066d`;
   - backend, review and user-test fixes: `cdbc2ab`;
   - frontend: `9a0a2d4`;
-  - plus the ledger commit.
+  - docs, figures and ledger: `5eb4800`;
+  - wording fixes from the real upload: `281a31b`;
+  - plus the ledger update that records them.
 
 ---
 
