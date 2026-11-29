@@ -205,6 +205,46 @@ function subscribe(cb: () => void) {
   };
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Leave guard
+// ─────────────────────────────────────────────────────────────────────────────
+
+type LeaveGuard = () => string | null;
+let leaveGuard: LeaveGuard | null = null;
+let committedHash = "";
+
+/** While set and returning a message, a hash change (Back, Forward, a link, a typed URL) asks before leaving. */
+export function setLeaveGuard(guard: LeaveGuard | null): void {
+  leaveGuard = guard;
+}
+
+/**
+ * Install before anything else listens to `hashchange`, so a refused change never reaches React or the redirects.
+ * Hash changes cannot be cancelled, so a refusal puts the previous hash back on the current history entry.
+ */
+export function installLeaveGuard(): void {
+  committedHash = window.location.hash;
+  window.addEventListener("hashchange", (e) => {
+    const next = window.location.hash;
+    const message = next === committedHash ? null : (leaveGuard?.() ?? null);
+    if (!message) {
+      committedHash = next;
+      return;
+    }
+    e.stopImmediatePropagation();
+    if (window.confirm(message)) {
+      leaveGuard = null;
+      committedHash = next;
+      window.dispatchEvent(new HashChangeEvent("hashchange", { oldURL: e.oldURL, newURL: e.newURL }));
+    } else {
+      window.history.replaceState(window.history.state, "", committedHash);
+    }
+  });
+  window.addEventListener(LOCATION_EVENT, () => {
+    committedHash = window.location.hash;
+  });
+}
+
 const getHash = () => window.location.hash;
 
 /** Apply v5 redirects once at startup and on every hash change. */

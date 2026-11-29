@@ -8,7 +8,7 @@ import { FilmGuide } from "./guide/FilmGuide";
 import { UploadClips } from "./upload/UploadClips";
 import { NetSession } from "./net/NetSession";
 import { TwoPhones } from "./dual/TwoPhones";
-import { captureLeaveMessage } from "./shared/leaveGuard";
+import { captureLeaveMessage, releaseCaptureLeaveGuard } from "./shared/leaveGuard";
 
 // Camera modes are split out so the camera code (and MediaPipe, which LiveCamera imports on demand) stays out of the other modes.
 const LiveCamera = lazy(() => import("./live/LiveCamera"));
@@ -114,7 +114,10 @@ export default function CapturePage() {
               onClick={() => {
                 const m = pending?.mode;
                 setPending(null);
-                if (m) go(m);
+                if (m) {
+                  releaseCaptureLeaveGuard();
+                  go(m);
+                }
               }}
             >
               Discard and leave
