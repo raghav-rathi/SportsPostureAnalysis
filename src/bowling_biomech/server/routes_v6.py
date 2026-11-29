@@ -1,6 +1,6 @@
 """Studio v6 API (spec 10.3): library, sessions, baseline, event edits, ball marking, thumbnails, dictionary and
 drills, training plan, bowler profile, squad, share links, exports, voice-over media, soft delete and restore,
-radar field log.
+radar field log. Studio v7 (spec 6) adds the action guide, the guided ball review, self-checks and the next step.
 
 Everything reads shared state from `request.app.state` (db, data roots, story resolver, detail assembly and
 recompute) so this router has no import-time coupling to `app.py`. Errors are `api_error(...)` so every 4xx is
@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.background import BackgroundTask
 
 from .. import __version__ as ENGINE_VERSION
+from .. import action_guide as guide
 from ..drills_library import get_drill, list_drills
 from ..metrics_dictionary import metric_dictionary
 from ..schemas import SCHEMA_VERSION, BiomechanicalFactSheet, MetricEstimate
@@ -42,11 +43,11 @@ from ..stage2_ball_flight import (
     suggest_ball_track,
 )
 from ..stage4_uncertainty import accuracy_floor, change_interval
-from ..workload_acwr import check_local_date, resolve_today, week_status
+from ..workload_acwr import PAIN_REFERRAL_TEXT, check_local_date, resolve_today, week_status
 from . import store_v6 as store
 from .errors import api_error, parse_form, sanitize_label
 from .security import VOICEOVER_LIMIT_BYTES
-from .thumbnails import bowler_thumbnail_jpeg
+from .thumbnails import bowler_crop_box, bowler_thumbnail_jpeg
 from .uploads import receive_multipart_upload
 
 API_VERSION = "3.0.0"
@@ -97,6 +98,13 @@ def _shown_focus(db: Any, bowler_id: str) -> Optional[Dict[str, Any]]:
     """The stored focus, hidden when it is a refused key (one saved before the plan route refused them)."""
     focus = store.get_focus(db, bowler_id)
     return None if focus and _refused_focus_key(focus["metric_key"]) else focus
+
+
+_FOCUS_FIELDS = ("metric_key", "delivery_id", "frame", "set_at", "retest_due", "source", "checkpoint_id")
+
+
+def _focus_out(focus: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return {k: focus[k] for k in _FOCUS_FIELDS} if focus else None
 
 
 def same_setup(rec_a: Dict[str, Any], fs_a: BiomechanicalFactSheet, rec_b: Dict[str, Any], fs_b: BiomechanicalFactSheet) -> bool:
@@ -264,7 +272,11 @@ class BallMarkIn(_Strict):
 
 
 class FocusIn(_Strict):
-    metric_key: str = Field(..., min_length=1, max_length=120)
+    """A focus names a metric, a guide checkpoint, or both (the metric then defaults to the checkpoint's first)."""
+
+    metric_key: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    checkpoint_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    source: Optional[Literal["measured", "self", "coach"]] = None
     delivery_id: Optional[str] = Field(default=None, max_length=64)
     frame: Optional[int] = Field(default=None, ge=0)
     retest_due: Optional[date] = None
@@ -302,6 +314,10 @@ class ShareIn(_Strict):
 class RadarIn(_Strict):
     radar_kmh: Optional[float] = Field(..., ge=20.0, le=200.0)
     device: str = Field(default="", max_length=80)
+
+
+class SelfCheckIn(_Strict):
+    answer: Literal["looks_right", "needs_work", "unsure"]
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -963,10 +979,7 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                     same_setup(r_rec, fs_r, f_rec, fs_f),
                 )
             retest = {"delivery_id": focus["retest_delivery_id"], "change": change}
-        focus_out = (
-            {k: focus[k] for k in ("metric_key", "delivery_id", "frame", "set_at", "retest_due")} if focus else None
-        )
-        return {"focus": focus_out, "drills": store.list_plan_drills(db, bowler_id), "logs": store.list_plan_logs(db, bowler_id), "retest": retest}
+        return {"focus": _focus_out(focus), "drills": store.list_plan_drills(db, bowler_id), "logs": store.list_plan_logs(db, bowler_id), "retest": retest}
 
     def _bowler_delivery(request: Request, bowler_id: str, delivery_id: str) -> Dict[str, Any]:
         rec = _live(request, delivery_id)
@@ -989,7 +1002,13 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                 store.clear_focus(db, bowler_id)
             else:
                 f = req.focus
-                if _refused_focus_key(f.metric_key):
+                cp = guide.get_checkpoint(f.checkpoint_id) if f.checkpoint_id is not None else None
+                if f.checkpoint_id is not None and cp is None:
+                    raise api_error(422, "unknown_checkpoint", f"'{f.checkpoint_id}' is not a checkpoint in the action guide.", "Pick a checkpoint from GET /api/learn/guide.")
+                metric_key = f.metric_key or (cp["metric_keys"][0] if cp else None)
+                if metric_key is None:
+                    raise api_error(422, "invalid_input", "A focus needs a metric or a checkpoint.", "Send metric_key, checkpoint_id or both.")
+                if _refused_focus_key(metric_key):
                     raise api_error(
                         422,
                         "refused_metric",
@@ -997,24 +1016,33 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                         "Pick a measured body or ball metric instead.",
                     )
                 known = {e["key"] for e in metric_dictionary()}
-                if f.metric_key not in known:
-                    raise api_error(422, "unknown_metric", f"'{f.metric_key}' is not a metric this app measures.", "Pick a metric from the dictionary (GET /api/metrics/dictionary).")
+                if metric_key not in known:
+                    raise api_error(422, "unknown_metric", f"'{metric_key}' is not a metric this app measures.", "Pick a metric from the dictionary (GET /api/metrics/dictionary).")
+                if cp is not None and metric_key not in cp["metric_keys"]:
+                    raise api_error(422, "checkpoint_mismatch", f"'{metric_key}' is not one of the measurements of '{cp['id']}'.", "Leave metric_key out to use the checkpoint's main measurement.")
+                source = f.source or ("measured" if f.delivery_id else "coach")
                 sent = f.model_fields_set
                 current = store.get_focus(db, bowler_id)
-                if current and current["metric_key"] == f.metric_key and not ({"delivery_id", "frame"} & sent):
-                    # Same focus with only the retest date sent: keep the focus ball, frame, set time and recorded retest.
+                if current and current["metric_key"] == metric_key and not ({"delivery_id", "frame"} & sent):
+                    # Same focus with only the retest date or origin sent: keep the focus ball, frame, set time and recorded retest.
                     if "retest_due" in sent:
                         store.set_focus_retest_due(db, bowler_id, f.retest_due.isoformat() if f.retest_due else None)
+                    if {"source", "checkpoint_id"} & sent:
+                        store.set_focus_origin(
+                            db, bowler_id, f.source or current["source"], f.checkpoint_id if "checkpoint_id" in sent else current["checkpoint_id"]
+                        )
                 else:
                     frame = f.frame
                     if f.delivery_id:
                         rec = _bowler_delivery(request, bowler_id, f.delivery_id)
-                        m = all_metrics(_fs(rec)).get(f.metric_key)
-                        if not _measured(m):
+                        m = all_metrics(_fs(rec)).get(metric_key)
+                        if source == "measured" and not _measured(m):
                             raise api_error(422, "metric_not_measured", "That metric was not measured on this ball, so it cannot be the focus.", "Pick a ball where the metric has a value and range.")
-                        if frame is None:
-                            frame = m.moment_frame  # type: ignore[union-attr]
-                    store.set_focus(db, bowler_id, f.metric_key, f.delivery_id, frame, f.retest_due.isoformat() if f.retest_due else None)
+                        if frame is None and m is not None:
+                            frame = m.moment_frame
+                    store.set_focus(
+                        db, bowler_id, metric_key, f.delivery_id, frame, f.retest_due.isoformat() if f.retest_due else None, source, f.checkpoint_id
+                    )
         if "drill_ids" in fields and req.drill_ids is not None:
             for d in req.drill_ids:
                 if get_drill(d) is None:
@@ -1090,7 +1118,7 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                     "bowler": prof,
                     "last_session": {"id": last["id"], "date": _date_of(last["created_at"]), "created_at": last["created_at"], "balls": int(last["delivery_count"])} if last else None,
                     "week": week_status(prof, logs, ref_date=today),
-                    "focus": {k: focus[k] for k in ("metric_key", "delivery_id", "frame", "set_at", "retest_due")} if focus else None,
+                    "focus": _focus_out(focus),
                     "trends": trends,
                     "pain_flag": pain,
                 }
@@ -1256,8 +1284,9 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                     f"Bowler: {prof['name']} ({prof['bowling_arm']}-arm, {prof['age_band']})\nExported: {store.utc_now()}\n"
                     f"Engine {ENGINE_VERSION}, fact sheet schema {SCHEMA_VERSION}, API {API_VERSION}.\n\n"
                     "metrics/<key>.csv: one row per ball with the value, its 95% interval, how the interval was formed and, "
-                    "when a value is withheld, the reason.\nballs/<id>/: the full fact sheet, notes, drawings, event edits and "
-                    "ball marks for each ball.\nNo elbow legality verdict, injury diagnosis or composite score is made or stored.\n",
+                    "when a value is withheld, the reason.\nballs/<id>/: the full fact sheet, notes, drawings, event edits, "
+                    "ball marks, your self-checks (Your eye: your own observations, never measurements) and the date you "
+                    "reviewed each ball.\nNo elbow legality verdict, injury diagnosis or composite score is made or stored.\n",
                 )
                 zf.writestr("bowler.json", json.dumps(prof, indent=2))
                 zf.writestr("sessions.json", json.dumps([s for s in db.list_sessions() if s["bowler_id"] == bowler_id], indent=2))
@@ -1271,7 +1300,11 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                     extras = delivery_extras(db, did)
                     zf.writestr(
                         f"{folder}/ball.json",
-                        json.dumps({"id": did, "label": rec["label"], "session_id": rec["session_id"], "created_at": rec.get("created_at"), **{k: extras[k] for k in ("tags", "radar", "event_edits")}}, indent=2),
+                        json.dumps({
+                            "id": did, "label": rec["label"], "session_id": rec["session_id"], "created_at": rec.get("created_at"),
+                            **{k: extras[k] for k in ("tags", "radar", "event_edits")},
+                            "self_checks": store.get_self_checks(db, did), "reviewed_at": store.get_reviewed_at(db, did),
+                        }, indent=2),
                     )
                     if rec.get("fact_sheet_json"):
                         zf.writestr(f"{folder}/fact_sheet.json", rec["fact_sheet_json"])
@@ -1370,5 +1403,373 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
         if not p.is_file():
             raise api_error(404, "not_found", "The recording file is missing.", None)
         return FileResponse(p, media_type=m["mime"], headers={"Cache-Control": "private, max-age=3600"})
+
+    # ---- v7: action guide, ball review, self-checks and next step (spec 6) ------------------------------------
+    ball_cp_cache: Dict[Tuple[str, str], Dict[str, Dict[str, Any]]] = {}
+
+    def _analysed_balls(request: Request, bowler_id: Optional[str]) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+        """(rec, card) for every analysed live ball, newest first (all bowlers when `bowler_id` is None)."""
+        out: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        for rec in _st(request).db.list_all_deliveries(bowler_id=bowler_id, newest_first=True):
+            card = _card_core(request, rec)
+            if card is not None:
+                out.append((rec, card))
+        return out
+
+    def _own_balls(request: Request, bowler_id: str) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+        """The bowler's own analysed balls, newest first. Samples never count as the bowler's own."""
+        return [(r, c) for r, c in _analysed_balls(request, bowler_id) if not c["is_sample"]]
+
+    def _ball_checkpoints(rec: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+        """Every guide checkpoint on one ball, cached per ball version (self-checks are not part of it)."""
+        key = (str(rec["id"]), str(rec.get("updated_at", "")))
+        hit = ball_cp_cache.get(key)
+        if hit is not None:
+            return hit
+        fs = BiomechanicalFactSheet.model_validate_json(rec["fact_sheet_json"])
+        out: Dict[str, Dict[str, Any]] = {}
+        for cp in guide.CHECKPOINTS:
+            res = guide.checkpoint_on_ball(cp, fs)
+            m = res["metric"]
+            out[cp["id"]] = {
+                "state": res["state"],
+                "status": res["status"],
+                "metric": m.model_dump(mode="json") if (m is not None and res["state"] == "measured") else None,
+                "sentence": res["sentence"],
+                "unlock": res["unlock"],
+                "frame_idx": guide.event_frame(fs, cp["event"]),
+            }
+        if len(ball_cp_cache) > 4000:
+            ball_cp_cache.clear()
+        ball_cp_cache[key] = out
+        return out
+
+    def _frame_url_fn(rec: Dict[str, Any], fs: BiomechanicalFactSheet) -> Any:
+        has_video = Path(rec.get("proxy_path") or rec.get("video_path") or "").is_file()
+        n = int(fs.audit.num_frames)
+
+        def url(f: int) -> Optional[str]:
+            return f"/api/deliveries/{rec['id']}/frame/{int(f)}.jpg" if has_video and 0 <= f < n else None
+
+        return url
+
+    def _box_fn(rec: Dict[str, Any], fs: BiomechanicalFactSheet) -> Any:
+        """The bowler's padded box at a frame as [x0, y0, x1, y1] fractions of the frame, or None."""
+        track, _ = load_pose_track(rec["data_dir"])
+        w, h = int(fs.audit.width), int(fs.audit.height)
+
+        def box(f: int) -> Optional[List[float]]:
+            if track is None or w <= 0 or h <= 0 or not 0 <= f < track.n:
+                return None
+            inf = track.joint_in_frame[f] if track.joint_in_frame is not None else None
+            b = bowler_crop_box(track.joints2d_px[f], inf, w, h)
+            if b is None:
+                return None
+            return [round(b[0] / w, 4), round(b[1] / h, 4), round(b[2] / w, 4), round(b[3] / h, 4)]
+
+        return box
+
+    def _checkpoint_for_metric(key: str) -> Optional[Dict[str, Any]]:
+        return next((c for c in guide.CHECKPOINTS if key in c["metric_keys"]), None)
+
+    def _focus_checkpoint(focus: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        cp = guide.get_checkpoint(focus["checkpoint_id"]) if focus.get("checkpoint_id") else None
+        return cp or _checkpoint_for_metric(focus["metric_key"])
+
+    def _focus_name(focus: Dict[str, Any], cp: Optional[Dict[str, Any]]) -> str:
+        if cp is not None:
+            return cp["title"]
+        e = next((x for x in metric_dictionary() if x["key"] == focus["metric_key"]), None)
+        return e["plain_label"] if e else focus["metric_key"]
+
+    def _focus_drill(bowler_id: str, focus: Dict[str, Any], cp: Optional[Dict[str, Any]], db: Any) -> Optional[Dict[str, Any]]:
+        """This week's drill: the first assigned drill, else the checkpoint's first, else one aimed at the metric."""
+        for d in store.list_plan_drills(db, bowler_id):
+            dr = get_drill(d["drill_id"])
+            if dr is not None:
+                return dr
+        for did in (cp["drill_ids"] if cp else []):
+            dr = get_drill(did)
+            if dr is not None:
+                return dr
+        return next((d for d in list_drills() if focus["metric_key"] in d["focus_metric_keys"]), None)
+
+    def _focus_rec(request: Request, focus: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not focus.get("delivery_id"):
+            return None
+        r = _st(request).db.get_delivery_with_bowler(focus["delivery_id"])
+        if not r or r.get("deleted_at") or r.get("session_deleted_at") or not r.get("fact_sheet_json"):
+            return None
+        return r
+
+    def _filmed_after(rec: Dict[str, Any], focus: Dict[str, Any]) -> bool:
+        created, set_at = store.parse_ts(rec.get("created_at")), store.parse_ts(focus.get("set_at"))
+        return created is not None and set_at is not None and created > set_at
+
+    def _newer_comparable(
+        request: Request, focus: Dict[str, Any], balls: List[Tuple[Dict[str, Any], Dict[str, Any]]]
+    ) -> Optional[Dict[str, Any]]:
+        """Newest usable ball filmed after the focus was set, from the focus ball's view (any view without one)."""
+        f_rec = _focus_rec(request, focus)
+        view = _view_of(request, f_rec) if f_rec else None
+        for rec, card in balls:
+            if not card["usable"] or (f_rec is not None and rec["id"] == f_rec["id"]) or not _filmed_after(rec, focus):
+                continue
+            if view is None or card["view"] == view:
+                return rec
+        return None
+
+    def _review_next(request: Request, rec: Dict[str, Any], steps: List[Dict[str, Any]]) -> Dict[str, Any]:
+        db = _st(request).db
+        focus = _shown_focus(db, rec["bowler_id"])
+        if focus:
+            cp = _focus_checkpoint(focus)
+            cid = cp["id"] if cp else None
+            name = _focus_name(focus, cp)
+            f_rec = _focus_rec(request, focus)
+            if f_rec is not None and f_rec["id"] != rec["id"] and _filmed_after(rec, focus) and _view_of(request, f_rec) == _view_of(request, rec):
+                return {
+                    "kind": "retest", "title": "Compare with your focus ball",
+                    "body": f'This ball was filmed from the same view after you chose "{name}" as your focus. Compare the two to see what changed.',
+                    "checkpoint_id": cid, "drill_id": None,
+                }
+            dr = _focus_drill(rec["bowler_id"], focus, cp, db)
+            body = (
+                f'Your focus is "{name}". This week\'s drill is "{dr["title"]}". Film a retest from the same spot when it feels natural.'
+                if dr else f'Your focus is "{name}". Practise it, then film a retest from the same spot.'
+            )
+            return {"kind": "practise", "title": "Practise your focus", "body": body, "checkpoint_id": cid, "drill_id": dr["id"] if dr else None}
+        cand = guide.candidate_focus(steps)
+        if cand is not None:
+            cid, why = cand
+            cp = guide.get_checkpoint(cid) or {}
+            body = (
+                "You marked this as needs work. Set it as your focus to get a drill for this week."
+                if why == "self_needs_work"
+                else "This is the clearest thing to work on from this ball. Set it as your focus to get a drill for this week."
+            )
+            drills = cp.get("drill_ids") or []
+            return {"kind": "set_focus", "title": cp.get("title", ""), "body": body, "checkpoint_id": cid, "drill_id": drills[0] if drills else None}
+        return {
+            "kind": "set_focus", "title": "Pick one thing to work on",
+            "body": "Nothing on this ball clearly needs work. Choose one part of the action to practise from Learn the action.",
+            "checkpoint_id": None, "drill_id": None,
+        }
+
+    def _review(request: Request, rec: Dict[str, Any]) -> Dict[str, Any]:
+        st = _st(request)
+        fs, story, _ = st.resolve_delivery(rec)
+        card = _card_core(request, rec) or {}
+        cap = story.capture
+        capture_line = (
+            f"{cap.view_label} at {int(round(float(fs.audit.fps)))} fps. "
+            f"The camera could measure {cap.measured_count} of {cap.total_count} checks."
+        )
+        base = {"delivery_id": rec["id"], "reviewed_at": store.get_reviewed_at(st.db, rec["id"])}
+        if not card.get("usable"):
+            refusal = card.get("refusal") or {
+                "code": "unusable",
+                "message": fs.unusable_reason or cap.summary,
+                "hint": cap.next_clip_tip or "Film the whole action, from three steps before the crease to two steps after release.",
+            }
+            counts = {s: 0 for s in guide.STATUS_ORDER}
+            return {
+                **base, "usable": False, "refusal": refusal,
+                "summary": {"headline": story.headline, "capture_line": capture_line, "counts": counts, "counts_line": guide.counts_line(counts)},
+                "steps": [],
+                "next": {"kind": "refilm", "title": "Film this ball again", "body": refusal.get("hint") or refusal.get("message") or "",
+                         "checkpoint_id": None, "drill_id": None},
+            }
+        steps = guide.review_steps(
+            fs, fs.bowling_arm.value == "right", _frame_url_fn(rec, fs), _box_fn(rec, fs), store.get_self_checks(st.db, rec["id"])
+        )
+        counts = guide.summary_counts(steps)
+        return {
+            **base, "usable": True, "refusal": None,
+            "summary": {"headline": story.headline, "capture_line": capture_line, "counts": counts, "counts_line": guide.counts_line(counts)},
+            "steps": steps,
+            "next": _review_next(request, rec, steps),
+        }
+
+    def _guide_latest(request: Request, bowler_id: str) -> Dict[str, Dict[str, Any]]:
+        """Per checkpoint, the newest usable ball that measured it: the bowler's own balls, or the samples when the
+        bowler has none. A checkpoint no ball measured shows the newest ball with how to unlock it."""
+        db = _st(request).db
+        own = [(r, c) for r, c in _own_balls(request, bowler_id) if c["usable"]]
+        pool = own or [(r, c) for r, c in _analysed_balls(request, None) if c["is_sample"] and c["usable"]]
+        checks = store.self_checks_for(db, [r["id"] for r, _ in pool])
+        chosen: Dict[str, Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = {}
+        remaining = set(guide.checkpoint_ids())
+        for rec, card in pool:
+            if not remaining:
+                break
+            cps = _ball_checkpoints(rec)
+            for cid in [c for c in remaining if cps[c]["state"] == "measured"]:
+                chosen[cid] = (rec, card, cps[cid])
+                remaining.discard(cid)
+        helpers: Dict[str, Tuple[Any, Any]] = {}
+        latest: Dict[str, Dict[str, Any]] = {}
+        for cp in guide.CHECKPOINTS:
+            cid = cp["id"]
+            sc = next(({**checks[r["id"]][cid], "delivery_id": r["id"]} for r, _ in pool if cid in checks.get(r["id"], {})), None)
+            if cid in chosen:
+                rec, card, res = chosen[cid]
+            elif pool:
+                rec, card = pool[0]
+                res = _ball_checkpoints(rec)[cid]
+            else:
+                latest[cid] = {
+                    "state": "no_balls", "delivery_id": None, "delivery_label": None, "created_at": None, "is_sample": False,
+                    "frame_idx": None, "frame_url": None, "focus_box": None, "metric": None, "status": None,
+                    "sentence": None, "unlock": guide.no_balls_unlock(cp), "self_check": None,
+                }
+                continue
+            if rec["id"] not in helpers:
+                fs = BiomechanicalFactSheet.model_validate_json(rec["fact_sheet_json"])
+                helpers[rec["id"]] = (_frame_url_fn(rec, fs), _box_fn(rec, fs))
+            url_fn, box_fn = helpers[rec["id"]]
+            f = res["frame_idx"]
+            latest[cid] = {
+                "state": res["state"], "delivery_id": rec["id"], "delivery_label": rec["label"], "created_at": rec.get("created_at"),
+                "is_sample": bool(card["is_sample"]), "frame_idx": f,
+                "frame_url": url_fn(f) if f is not None else None, "focus_box": box_fn(f) if f is not None else None,
+                "metric": res["metric"], "status": res["status"], "sentence": res["sentence"], "unlock": res["unlock"],
+                "self_check": sc,
+            }
+        return latest
+
+    @router.get("/api/learn/guide")
+    def api_learn_guide(
+        request: Request, bowler_id: Optional[str] = None, arm: Optional[Literal["right", "left"]] = None
+    ) -> Dict[str, Any]:
+        prof = _bowler(request, bowler_id) if bowler_id else None
+        use_arm = arm or (prof["bowling_arm"] if prof else "right")
+        out = guide.guide_content(use_arm)
+        out["latest"] = _guide_latest(request, bowler_id) if bowler_id else {}
+        return out
+
+    @router.get("/api/deliveries/{delivery_id}/review")
+    def api_review(request: Request, delivery_id: str) -> Dict[str, Any]:
+        rec = _live(request, delivery_id)
+        _fs(rec)
+        return _review(request, rec)
+
+    @router.post("/api/deliveries/{delivery_id}/review/done")
+    def api_review_done(request: Request, delivery_id: str) -> Dict[str, Any]:
+        rec = _live(request, delivery_id)
+        _fs(rec)
+        return {"delivery_id": delivery_id, "reviewed_at": store.mark_reviewed(_st(request).db, delivery_id)}
+
+    def _checkpoint_or_404(checkpoint_id: str) -> Dict[str, Any]:
+        cp = guide.get_checkpoint(checkpoint_id)
+        if cp is None:
+            raise api_error(404, "unknown_checkpoint", f"'{checkpoint_id}' is not a checkpoint in the action guide.", "Pick a checkpoint from GET /api/learn/guide.")
+        return cp
+
+    @router.put("/api/deliveries/{delivery_id}/checks/{checkpoint_id}")
+    def api_put_check(request: Request, delivery_id: str, checkpoint_id: str, req: SelfCheckIn) -> Dict[str, Any]:
+        """Your eye: the user's own observation. Stored apart from measurements and never used for a verdict."""
+        _live(request, delivery_id)
+        _checkpoint_or_404(checkpoint_id)
+        sc = store.set_self_check(_st(request).db, delivery_id, checkpoint_id, req.answer)
+        return {"delivery_id": delivery_id, "checkpoint_id": checkpoint_id, "self_check": sc}
+
+    @router.delete("/api/deliveries/{delivery_id}/checks/{checkpoint_id}")
+    def api_delete_check(request: Request, delivery_id: str, checkpoint_id: str) -> Dict[str, Any]:
+        _live(request, delivery_id)
+        _checkpoint_or_404(checkpoint_id)
+        return {"delivery_id": delivery_id, "checkpoint_id": checkpoint_id, "cleared": store.clear_self_check(_st(request).db, delivery_id, checkpoint_id)}
+
+    _STAGES = (("film", "Film"), ("review", "Review"), ("practise", "Practise"), ("retest", "Retest"))
+
+    def _sample_ball(request: Request) -> Optional[Dict[str, Any]]:
+        samples = [(r, c) for r, c in _analysed_balls(request, None) if c["is_sample"] and c["usable"]]
+        return next((r for r, c in samples if c["view"] == "side_on"), samples[0][0] if samples else None)
+
+    @router.get("/api/bowlers/{bowler_id}/next-step")
+    def api_next_step(request: Request, bowler_id: str) -> Dict[str, Any]:
+        """The one next step (spec 6.4). Rules in order, first match wins, on the bowler's own balls only:
+        pain reported, no balls, latest ball not reviewed, no focus, focus with no newer comparable ball, newer ball."""
+        db = _st(request).db
+        _bowler(request, bowler_id)
+        own = _own_balls(request, bowler_id)
+        focus = _shown_focus(db, bowler_id)
+        latest = own[0][0] if own else None
+        checkpoint_id: Optional[str] = None
+        drill_id: Optional[str] = None
+        secondary: Optional[Dict[str, Any]] = None
+        if latest is None:
+            stage, kind = "film", "film_first"
+            title, body = "Film your first ball", "Film one ball side-on on your phone. The studio finds the key moments and shows you what it can measure."
+            cta: Dict[str, Any] = {"label": "Analyse a ball", "route": "capture", "params": {}}
+            sample = _sample_ball(request)
+            if sample is not None:
+                secondary = {"label": "Watch a sample review", "route": "ball", "params": {"id": sample["id"]}}
+        elif store.get_reviewed_at(db, latest["id"]) is None:
+            stage, kind = "review", "review_latest"
+            title, body = "Review your latest ball", f'Step through "{latest["label"]}" one moment at a time and see what the camera measured.'
+            cta = {"label": "Open the review", "route": "ball", "params": {"id": latest["id"]}}
+            secondary = {"label": "Film another ball", "route": "capture", "params": {}}
+        elif focus is None:
+            stage, kind = "practise", "pick_focus"
+            cps = _ball_checkpoints(latest)
+            checks = store.get_self_checks(db, latest["id"])
+            cand = guide.candidate_focus(
+                [{"status": cps[c["id"]]["status"], "checkpoint": {"id": c["id"]}, "self_check": checks.get(c["id"])} for c in guide.CHECKPOINTS]
+            )
+            title = "Pick one thing to work on"
+            if cand is not None:
+                checkpoint_id, why = cand
+                cp = guide.get_checkpoint(checkpoint_id) or {}
+                drill_id = (cp.get("drill_ids") or [None])[0]
+                body = (
+                    f'You marked "{cp.get("title")}" as needs work on your latest ball. Set it as your focus to get a drill for this week.'
+                    if why == "self_needs_work"
+                    else f'Your latest ball points to "{cp.get("title")}". Set it as your focus to get a drill for this week.'
+                )
+            else:
+                body = "Nothing on your latest ball clearly needs work. Choose one part of the action to practise from Learn the action."
+            cta = {"label": "Pick your focus", "route": "improve", "params": {}}
+            secondary = {"label": "Learn the action", "route": "learn", "params": {}}
+        else:
+            cp = _focus_checkpoint(focus)
+            checkpoint_id = cp["id"] if cp else None
+            name = _focus_name(focus, cp)
+            newer = _newer_comparable(request, focus, own)
+            if newer is None:
+                stage, kind = "practise", "practise"
+                dr = _focus_drill(bowler_id, focus, cp, db)
+                drill_id = dr["id"] if dr else None
+                title = "Practise your focus"
+                body = (
+                    f'Your focus is "{name}". This week\'s drill is "{dr["title"]}". Film a retest from the same spot when it feels natural.'
+                    if dr else f'Your focus is "{name}". Practise it, then film a retest from the same spot.'
+                )
+                cta = {"label": "Open the plan", "route": "improve", "params": {}}
+                secondary = {"label": "Film a retest", "route": "capture", "params": {}}
+            else:
+                stage, kind = "retest", "see_change"
+                title = "See what changed"
+                f_rec = _focus_rec(request, focus)
+                if f_rec is not None:
+                    body = f'You filmed a new ball from the same view since you chose "{name}". Compare the two to see what changed.'
+                    cta = {"label": "Compare the balls", "route": "compare", "params": {"a": f_rec["id"], "b": newer["id"]}}
+                else:
+                    body = f'You filmed a new ball since you chose "{name}". Open its review to see where you are.'
+                    cta = {"label": "Open the review", "route": "ball", "params": {"id": newer["id"]}}
+                secondary = {"label": "Open the plan", "route": "improve", "params": {}}
+        logs = db.list_workload_logs(bowler_id)
+        if logs and logs[0].get("pain_when_bowling"):
+            # Rule 1 wins over everything: no drill and no filming prompt while pain is reported.
+            kind, title, body = "rest", "Rest and get checked", PAIN_REFERRAL_TEXT
+            cta = {"label": "Open bowling load", "route": "workload", "params": {}}
+            secondary, checkpoint_id, drill_id = None, None, None
+        idx = [s for s, _ in _STAGES].index(stage)
+        return {
+            "stage": stage,
+            "stages": [{"id": s, "label": lbl, "done": i < idx} for i, (s, lbl) in enumerate(_STAGES)],
+            "kind": kind, "title": title, "body": body, "cta": cta, "secondary": secondary,
+            "checkpoint_id": checkpoint_id, "drill_id": drill_id,
+        }
 
     return router

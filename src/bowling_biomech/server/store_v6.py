@@ -1,5 +1,6 @@
 """Studio v6 storage: tags, radar readings, event edit log, share tokens, bowler profile fields, training plans,
-voice-over media and soft-delete bookkeeping. Same SQLite file and connection helper as `StudioDatabase`.
+voice-over media and soft-delete bookkeeping. Studio v7 adds self-checks ("Your eye") and the reviewed stamp. Same
+SQLite file and connection helper as `StudioDatabase`.
 
 `migrate(con)` is called at the end of `StudioDatabase._init_schema`, so these tables always exist next to the
 core ones. Soft-delete columns (`deleted_at` on deliveries and sessions) are created by the core migration.
@@ -100,10 +101,24 @@ CREATE TABLE IF NOT EXISTS v6_note_media (
     duration_s REAL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS v7_self_checks (
+    delivery_id TEXT NOT NULL,
+    checkpoint_id TEXT NOT NULL,
+    answer TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (delivery_id, checkpoint_id)
+);
+CREATE TABLE IF NOT EXISTS v7_reviews (
+    delivery_id TEXT PRIMARY KEY,
+    reviewed_at TEXT NOT NULL
+);
 """
 
-_DELIVERY_SCOPED = ("v6_delivery_tags", "v6_radar_readings", "v6_event_edits", "v6_shares", "v6_note_media")
+_DELIVERY_SCOPED = (
+    "v6_delivery_tags", "v6_radar_readings", "v6_event_edits", "v6_shares", "v6_note_media", "v7_self_checks", "v7_reviews",
+)
 _BOWLER_SCOPED = ("v6_bowler_profiles", "v6_plan_focus", "v6_plan_drills", "v6_plan_logs")
+FOCUS_SOURCES = ("measured", "self", "coach")
 
 
 def utc_now() -> str:
@@ -124,8 +139,17 @@ def parse_ts(s: Optional[str]) -> Optional[datetime]:
 
 
 def migrate(con: sqlite3.Connection) -> None:
-    """Create the v6 tables (idempotent)."""
+    """Create the v6 and v7 tables (idempotent) and add the v7 focus columns to an existing plan table.
+
+    A focus saved before v7 gets `source` "measured" when it was set on a ball and "coach" otherwise.
+    """
     con.executescript(_SCHEMA)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(v6_plan_focus)")}
+    if "source" not in cols:
+        con.execute("ALTER TABLE v6_plan_focus ADD COLUMN source TEXT NOT NULL DEFAULT 'measured'")
+        con.execute("UPDATE v6_plan_focus SET source = 'coach' WHERE delivery_id IS NULL")
+    if "checkpoint_id" not in cols:
+        con.execute("ALTER TABLE v6_plan_focus ADD COLUMN checkpoint_id TEXT")
 
 
 # ---- tags ---------------------------------------------------------------------------------------------------
@@ -374,6 +398,8 @@ def get_focus(db: "StudioDatabase", bowler_id: str) -> Optional[Dict[str, Any]]:
         "set_at": r["set_at"],
         "retest_due": r["retest_due"],
         "retest_delivery_id": r["retest_delivery_id"],
+        "source": r["source"],
+        "checkpoint_id": r["checkpoint_id"],
     }
 
 
@@ -384,17 +410,26 @@ def set_focus(
     delivery_id: Optional[str],
     frame: Optional[int],
     retest_due: Optional[str],
+    source: str = "measured",
+    checkpoint_id: Optional[str] = None,
 ) -> None:
     now = datetime.now(timezone.utc)
     due = retest_due or (now.date() + timedelta(days=14)).isoformat()
     with db._conn() as con:
         con.execute(
-            """INSERT INTO v6_plan_focus (bowler_id, metric_key, delivery_id, frame, set_at, retest_due, retest_delivery_id)
-               VALUES (?, ?, ?, ?, ?, ?, NULL)
+            """INSERT INTO v6_plan_focus (bowler_id, metric_key, delivery_id, frame, set_at, retest_due, retest_delivery_id, source, checkpoint_id)
+               VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
                ON CONFLICT(bowler_id) DO UPDATE SET metric_key = excluded.metric_key, delivery_id = excluded.delivery_id,
-               frame = excluded.frame, set_at = excluded.set_at, retest_due = excluded.retest_due, retest_delivery_id = NULL""",
-            (bowler_id, metric_key, delivery_id, frame, now.isoformat(timespec="seconds"), due),
+               frame = excluded.frame, set_at = excluded.set_at, retest_due = excluded.retest_due, retest_delivery_id = NULL,
+               source = excluded.source, checkpoint_id = excluded.checkpoint_id""",
+            (bowler_id, metric_key, delivery_id, frame, now.isoformat(timespec="seconds"), due, source, checkpoint_id),
         )
+
+
+def set_focus_origin(db: "StudioDatabase", bowler_id: str, source: str, checkpoint_id: Optional[str]) -> None:
+    """Change only where the focus came from; the ball, frame, set time and retest stay."""
+    with db._conn() as con:
+        con.execute("UPDATE v6_plan_focus SET source = ?, checkpoint_id = ? WHERE bowler_id = ?", (source, checkpoint_id, bowler_id))
 
 
 def clear_focus(db: "StudioDatabase", bowler_id: str) -> None:
@@ -456,6 +491,68 @@ def list_plan_logs(db: "StudioDatabase", bowler_id: str) -> List[Dict[str, Any]]
             (bowler_id,),
         ).fetchall()
     return [{"id": r["id"], "date": r["log_date"], "drill_id": r["drill_id"], "reps": r["reps"], "good_reps": r["good_reps"]} for r in rows]
+
+
+# ---- self-checks ("Your eye") and the reviewed stamp ----------------------------------------------------------
+# A self-check is the user's own observation. It is stored apart from measurements and never feeds a verdict.
+
+
+def get_self_checks(db: "StudioDatabase", delivery_id: str) -> Dict[str, Dict[str, Any]]:
+    """`{checkpoint_id: {answer, updated_at}}` for one ball."""
+    with db._conn() as con:
+        rows = con.execute(
+            "SELECT checkpoint_id, answer, updated_at FROM v7_self_checks WHERE delivery_id = ?", (delivery_id,)
+        ).fetchall()
+    return {r["checkpoint_id"]: {"answer": r["answer"], "updated_at": r["updated_at"]} for r in rows}
+
+
+def self_checks_for(db: "StudioDatabase", delivery_ids: List[str]) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    """`{delivery_id: {checkpoint_id: {answer, updated_at}}}` for many balls in one query."""
+    out: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    if not delivery_ids:
+        return out
+    marks = ",".join("?" for _ in delivery_ids)
+    with db._conn() as con:
+        rows = con.execute(
+            f"SELECT delivery_id, checkpoint_id, answer, updated_at FROM v7_self_checks WHERE delivery_id IN ({marks})",
+            list(delivery_ids),
+        ).fetchall()
+    for r in rows:
+        out.setdefault(r["delivery_id"], {})[r["checkpoint_id"]] = {"answer": r["answer"], "updated_at": r["updated_at"]}
+    return out
+
+
+def set_self_check(db: "StudioDatabase", delivery_id: str, checkpoint_id: str, answer: str) -> Dict[str, Any]:
+    now = utc_now()
+    with db._conn() as con:
+        con.execute(
+            """INSERT INTO v7_self_checks (delivery_id, checkpoint_id, answer, updated_at) VALUES (?, ?, ?, ?)
+               ON CONFLICT(delivery_id, checkpoint_id) DO UPDATE SET answer = excluded.answer, updated_at = excluded.updated_at""",
+            (delivery_id, checkpoint_id, answer, now),
+        )
+    return {"answer": answer, "updated_at": now}
+
+
+def clear_self_check(db: "StudioDatabase", delivery_id: str, checkpoint_id: str) -> bool:
+    with db._conn() as con:
+        cur = con.execute("DELETE FROM v7_self_checks WHERE delivery_id = ? AND checkpoint_id = ?", (delivery_id, checkpoint_id))
+        return cur.rowcount > 0
+
+
+def get_reviewed_at(db: "StudioDatabase", delivery_id: str) -> Optional[str]:
+    with db._conn() as con:
+        r = con.execute("SELECT reviewed_at FROM v7_reviews WHERE delivery_id = ?", (delivery_id,)).fetchone()
+    return r["reviewed_at"] if r else None
+
+
+def mark_reviewed(db: "StudioDatabase", delivery_id: str) -> str:
+    now = utc_now()
+    with db._conn() as con:
+        con.execute(
+            "INSERT INTO v7_reviews (delivery_id, reviewed_at) VALUES (?, ?) ON CONFLICT(delivery_id) DO UPDATE SET reviewed_at = excluded.reviewed_at",
+            (delivery_id, now),
+        )
+    return now
 
 
 # ---- note media ---------------------------------------------------------------------------------------------

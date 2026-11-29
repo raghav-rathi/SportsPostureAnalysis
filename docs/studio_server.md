@@ -104,6 +104,38 @@ motion. What frame rate was it filmed at?") and `refusal` (`{code, message, hint
 `bowler_too_small`, `slow_motion_unconfirmed`, `repeated_frames`, `camera_moved`, `no_release`) when they apply; both
 are also in `fact_sheet.metadata`. A refused ball has every metric withheld with that message.
 
+## Learn, review and next step (Studio v7)
+
+The teaching content lives in `src/bowling_biomech/action_guide.py`: six phases, fourteen checkpoints, each with
+what to look for, common faults, a Your eye question, why it matters and its evidence. Every metric key and drill id
+in it exists (tests enforce this), and none is an ICC elbow key. Status words in every payload below are the stored
+Stage 5 verdicts; nothing here decides a status.
+
+- `GET /api/learn/guide?bowler_id=&arm=`: `{schema_version: "action_guide/1", arm, phases, checkpoints, latest,
+  notices}`. Each phase has a 2D line `figure` (`joints2d` in a 0..1 box with y down, `bones`, `ground_y`) drawn from
+  the side-on reference model and mirrored for left-arm bowlers; `highlight_joints` index the same joints for that
+  arm. `arm` defaults to the bowler's arm, else right. With `bowler_id`, `latest` holds per checkpoint the newest
+  usable ball that measured it (`state: measured`), else the newest ball with how to unlock it (`not_visible`), else
+  `no_balls`. The bowler's own balls are used; samples only when the bowler has none (`is_sample` says so).
+- `GET /api/deliveries/{id}/review`: the guide joined to one ball. `summary` (`headline`, `capture_line`, `counts`
+  by verdict status and `counts_line`), `steps` in time order (checkpoint, phase, `moment` with the analysis frame,
+  `state`, `status`, `metric`, `supporting`, a short `sentence`, the long `detail` with cohort and source, `unlock`,
+  `frame_url`, `focus_box` as frame fractions or null, `drills`, `self_check`) and `next` (`set_focus`, `practise`,
+  `retest` or `refilm`). An unusable ball returns `usable: false`, the `refusal` and no steps.
+- `POST /api/deliveries/{id}/review/done` stamps `reviewed_at`.
+- `PUT /api/deliveries/{id}/checks/{checkpoint_id}` with `{answer: "looks_right" | "needs_work" | "unsure"}` and
+  `DELETE` the same path record and clear Your eye. A self-check is the user's observation: it is stored apart from
+  measurements, never used for a verdict, included in the review, the guide's `latest` and the bowler export, and
+  removed when the ball or bowler is deleted for good.
+- `GET /api/bowlers/{id}/next-step`: `{stage, stages, kind, title, body, cta, secondary, checkpoint_id, drill_id}`.
+  Rules, first match wins, on the bowler's own balls (samples never count): pain in the latest workload log (`rest`,
+  the referral text, no drill), no balls (`film_first`), latest ball not reviewed (`review_latest`), no focus
+  (`pick_focus`, naming a checkpoint with a Focus or Watch verdict or a "Needs work" self-check), a focus with no
+  newer ball from the same view (`practise`), a newer comparable ball (`see_change`).
+- The plan focus gains `source` (`measured`, `self` or `coach`) and `checkpoint_id`. A focus may name only a
+  checkpoint; its first metric is then used. Refused keys are still rejected. Rows saved before v7 read `measured`
+  when they were set on a ball and `coach` otherwise.
+
 ## Data safety
 
 - Updates to deliveries never replace rows, so notes and drawings survive recompute, re-tracking and sample upgrades.
