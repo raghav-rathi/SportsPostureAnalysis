@@ -136,7 +136,7 @@ export function Kinogram({ columns = 4 }: { columns?: 2 | 4 }) {
       ctx.fillStyle = tokens.bg1;
       ctx.fillRect(0, 0, W, H);
       ctx.fillStyle = tokens.ink1;
-      ctx.font = `600 28px ${CANVAS_FONT}`;
+      ctx.font = `500 28px ${CANVAS_FONT}`;
       ctx.fillText(detail.delivery.label || "Kinogram", gap + 4, 46);
       const imgs = await Promise.all(cells.map((cell) => loadImage(frameImageUrl(id, cell.frame))));
       cells.forEach((cell, i) => {
@@ -146,7 +146,7 @@ export function Kinogram({ columns = 4 }: { columns?: 2 | 4 }) {
         ctx.fillRect(x, y, cw, ch);
         drawCropped(ctx, imgs[i], boxes[i] ?? null, src, x, y, cw, ch);
         ctx.fillStyle = cell.keys.length ? tokens.ink1 : tokens.ink2;
-        ctx.font = `${cell.keys.length ? 600 : 500} 22px ${CANVAS_FONT}`;
+        ctx.font = `${cell.keys.length ? 500 : 400} 22px ${CANVAS_FONT}`;
         ctx.fillText(cell.label, x + 2, y + ch + 30, cw - 4);
         ctx.fillStyle = tokens.ink3;
         ctx.font = `500 18px ${CANVAS_FONT}`;
@@ -183,7 +183,7 @@ export function Kinogram({ columns = 4 }: { columns?: 2 | 4 }) {
               </button>
               <div className="flex items-center gap-0.5 px-1 py-1">
                 <IconButton size="sm" aria-label={`Previous frame for cell ${i + 1}`} icon={<ChevronLeft size={14} strokeWidth={1.75} />} onClick={() => setNudges((n) => ({ ...n, [i]: Math.max(-1, (n[i] ?? 0) - 1) }))} disabled={cell.frame - cell.base <= -1} />
-                <span className={cx("min-w-0 flex-1 truncate text-center text-caption", cell.keys.length ? "font-semibold text-ink-1" : "text-ink-3")} title={cell.label}>
+                <span className={cx("min-w-0 flex-1 truncate text-center text-caption", cell.keys.length ? "font-medium text-ink-1" : "text-ink-3")} title={cell.label}>
                   {cell.label}
                 </span>
                 <IconButton size="sm" aria-label={`Next frame for cell ${i + 1}`} icon={<ChevronRight size={14} strokeWidth={1.75} />} onClick={() => setNudges((n) => ({ ...n, [i]: Math.min(1, (n[i] ?? 0) + 1) }))} disabled={cell.frame - cell.base >= 1} />

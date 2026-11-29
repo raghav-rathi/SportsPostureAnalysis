@@ -51,18 +51,16 @@ export function DropZone({ multiple, onFiles, onRejected, title, body, buttonLab
         take(e.dataTransfer.files);
       }}
       className={cx(
-        "relative flex flex-col items-center justify-center rounded-sheet border-2 border-dashed text-center transition-colors duration-base ease-std",
-        compact ? "gap-2 px-5 py-6" : "gap-4 px-6 py-12 md:py-16",
-        over ? "border-accent-line bg-accent-soft" : "border-line-2 bg-surface-2",
+        "relative flex rounded-sheet border border-dashed transition-colors duration-base ease-std",
+        compact ? "flex-wrap items-center gap-x-4 gap-y-3 px-4 py-4" : "flex-col items-center justify-center gap-4 px-6 py-12 text-center md:py-14",
+        over ? "border-ink-1 bg-accent-soft" : "border-line-3 bg-surface-2",
         disabled && "opacity-60"
       )}
     >
-      <div className={cx("flex items-center justify-center rounded-full bg-surface-3 text-ink-2", compact ? "h-10 w-10" : "h-16 w-16")}>
-        <UploadCloud size={compact ? 20 : 28} strokeWidth={1.75} aria-hidden />
-      </div>
-      <div>
-        <p className={cx("text-ink-1", compact ? "text-lg" : "text-title")}>{over ? "Drop to add" : title}</p>
-        <div className="mx-auto mt-1 max-w-[52ch] text-base text-ink-2">{body}</div>
+      <UploadCloud size={compact ? 20 : 24} strokeWidth={1.5} className="shrink-0 text-ink-2" aria-hidden />
+      <div className={compact ? "min-w-[12rem] flex-1" : undefined}>
+        <p className={cx("text-ink-1", compact ? "text-base font-medium" : "text-title")}>{over ? "Drop to add" : title}</p>
+        <div className={cx("mt-1 max-w-[52ch] text-ink-3", compact ? "text-sm" : "mx-auto text-base")}>{body}</div>
       </div>
       <Button variant={compact ? "secondary" : "primary"} size={compact ? "md" : "lg"} disabled={disabled} onClick={() => input.current?.click()}>
         {buttonLabel}

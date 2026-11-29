@@ -1,10 +1,12 @@
 import { forwardRef, useId, type InputHTMLAttributes, type ReactNode } from "react";
 import { cx } from "./cx";
-import { FieldShell, controlClass, describedBy } from "./Field";
+import { FieldShell, controlClass, describedBy, type LabelStyle } from "./Field";
 
 export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "size"> {
   label: ReactNode;
   hideLabel?: boolean;
+  /** Force the label style (mono eyebrow or sentence); by default it follows the label's length. */
+  labelStyle?: LabelStyle;
   hint?: ReactNode;
   error?: ReactNode;
   /** Leading icon inside the field. */
@@ -16,13 +18,13 @@ export interface InputProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 
 
 /** Text input with a label (always present for screen readers), hint and error. */
 export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
-  { label, hideLabel, hint, error, icon, trailing, id, className, containerClassName, required, ...rest },
+  { label, hideLabel, labelStyle, hint, error, icon, trailing, id, className, containerClassName, required, ...rest },
   ref
 ) {
   const auto = useId();
   const fid = id ?? auto;
   return (
-    <FieldShell id={fid} label={label} hideLabel={hideLabel} hint={hint} error={error} required={required} className={containerClassName}>
+    <FieldShell id={fid} label={label} hideLabel={hideLabel} labelStyle={labelStyle} hint={hint} error={error} required={required} className={containerClassName}>
       <div className="relative flex items-center">
         {icon ? <span className="pointer-events-none absolute left-3 flex text-ink-3">{icon}</span> : null}
         <input

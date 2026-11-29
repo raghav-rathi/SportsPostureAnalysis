@@ -69,7 +69,7 @@ export function AssignDialog({ bowlerId, bowlerName, open, onClose }: { bowlerId
       open={open}
       onClose={onClose}
       title={`Assign work to ${bowlerName}`}
-      description="One focus with a retest date, and the drills to practise. The bowler sees them on Home and Train."
+      description="One focus with a retest date, and the drills to practise. The bowler sees them on Home and in Improve."
       size="lg"
       dismissOnOutside={false}
       footer={

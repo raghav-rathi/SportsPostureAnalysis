@@ -73,4 +73,9 @@ export function logToRequest(log: WorkloadLog): WorkloadLogRequest {
 
 /** Same sentence the server returns as `referral_text`, shown as soon as "Yes" is picked, before saving. */
 export const PAIN_REFERRAL_FALLBACK =
-  "You reported pain when bowling. Cricket Australia and the ECB advise stopping fast bowling and seeing a sports physiotherapist or doctor. This app cannot assess pain or injury, so it has paused its workload tips.";
+  "You reported pain when bowling. Cricket Australia and the England and Wales Cricket Board (ECB) advise stopping fast bowling and seeing a sports physiotherapist or doctor. This app cannot assess pain or injury, so it has paused its workload tips.";
+
+/** A governing body's name: spelled out on its first mention on a screen ("England and Wales Cricket Board (ECB)"), short after. */
+export function boardName(body: string, first: boolean): string {
+  return first && body === "ECB" ? "England and Wales Cricket Board (ECB)" : body;
+}

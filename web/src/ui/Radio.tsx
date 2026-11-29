@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from "react";
 import { cx } from "./cx";
+import { fieldLabelClass, type LabelStyle } from "./Field";
 
 export interface RadioOption<T extends string> {
   value: T;
@@ -11,6 +12,8 @@ export interface RadioOption<T extends string> {
 export interface RadioGroupProps<T extends string> {
   label: ReactNode;
   hideLabel?: boolean;
+  /** Force the legend style (mono eyebrow or sentence); by default it follows the legend's length. */
+  labelStyle?: LabelStyle;
   value: T | null;
   onChange: (value: T) => void;
   options: Array<RadioOption<T>>;
@@ -20,11 +23,11 @@ export interface RadioGroupProps<T extends string> {
 }
 
 /** Native radio inputs in a fieldset: arrow keys move between options for free. */
-export function RadioGroup<T extends string>({ label, hideLabel, value, onChange, options, inline, className }: RadioGroupProps<T>) {
+export function RadioGroup<T extends string>({ label, hideLabel, labelStyle, value, onChange, options, inline, className }: RadioGroupProps<T>) {
   const name = useId();
   return (
     <fieldset className={cx("flex flex-col gap-1.5", className)}>
-      <legend className={cx("mb-1 text-sm font-medium text-ink-2", hideLabel && "sr-only")}>{label}</legend>
+      <legend className={cx("mb-1", fieldLabelClass(label, labelStyle), hideLabel && "sr-only")}>{label}</legend>
       <div className={cx("flex gap-x-5 gap-y-0.5", inline ? "flex-row flex-wrap" : "flex-col")}>
         {options.map((o) => {
           const id = `${name}-${o.value}`;

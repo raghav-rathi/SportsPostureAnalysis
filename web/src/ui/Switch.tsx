@@ -16,7 +16,7 @@ export function Switch({ checked, onChange, label, description, disabled, classN
   return (
     <div className={cx("flex items-start justify-between gap-4", className)}>
       <div className="min-w-0">
-        <label htmlFor={id} className="block text-base font-medium text-ink-1">
+        <label htmlFor={id} className="block text-base text-ink-1">
           {label}
         </label>
         {description ? (
@@ -37,14 +37,14 @@ export function Switch({ checked, onChange, label, description, disabled, classN
       >
         <span
           className={cx(
-            "relative h-6 w-10 rounded-full border transition-colors duration-base ease-std",
-            checked ? "border-transparent bg-accent" : "border-line-3 bg-surface-4"
+            "relative h-5 w-9 rounded-full border transition-colors duration-base ease-std",
+            checked ? "border-accent bg-accent" : "border-line-2 bg-surface-4"
           )}
         >
           <span
             className={cx(
-              "absolute left-0 top-[3px] h-4 w-4 rounded-full transition-transform duration-base ease-std",
-              checked ? "translate-x-[19px] bg-accent-ink" : "translate-x-[3px] bg-ink-2"
+              "absolute left-0 top-[1px] h-4 w-4 rounded-full bg-surface-2 shadow-card transition-transform duration-base ease-std",
+              checked ? "translate-x-[17px]" : "translate-x-[1px]"
             )}
           />
         </span>

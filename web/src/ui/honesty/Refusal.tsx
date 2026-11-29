@@ -21,7 +21,7 @@ export function Refusal({ reason, unlockHint, unlockSection, label, variant = "b
     unlockHint || unlockSection ? (
       <a
         href={href.filmGuide(unlockSection)}
-        className="inline-flex min-h-target items-center gap-1 text-sm font-medium text-accent-line underline-offset-4 hover:underline"
+        className="inline-flex min-h-target items-center gap-1 text-sm text-ink-1 underline decoration-line-2 underline-offset-4 hover:decoration-ink-1"
       >
         How to unlock
         <ArrowRight size={14} strokeWidth={1.75} aria-hidden />
@@ -42,7 +42,7 @@ export function Refusal({ reason, unlockHint, unlockSection, label, variant = "b
     <div
       className={cx(
         "flex items-start gap-3",
-        variant === "block" && "rounded-[12px] border border-dashed border-line-2 px-4 py-3",
+        variant === "block" && "rounded-card border border-dashed border-line-2 px-4 py-3",
         className
       )}
     >

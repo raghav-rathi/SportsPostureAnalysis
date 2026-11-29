@@ -1,25 +1,22 @@
 /**
- * Inspector (spec 8.4): Summary, Metrics, Moments, Ball and Notes. Reads the workbench context; the tab is the
- * `tab` URL query. Only the tab body scrolls. The R shortcut and the recording reset live in the workbench
- * layout so a voice-over survives the tablet sheet closing.
+ * Inspector (v7 spec 5.2): Review, Numbers, Ball flight and Notes. Reads the workbench context; the tab is the
+ * `tab` URL query (v6 names still open). Only the tab body scrolls. The R shortcut and the recording reset live
+ * in the workbench layout so a voice-over survives the tablet sheet closing.
  */
 import { useId } from "react";
-import { EmptyState, Tabs, cx } from "../../../ui";
 import { FileWarning } from "lucide-react";
+import { EmptyState, Tabs, cx } from "../../../ui";
 import { useWorkbench, type InspectorTab } from "../WorkbenchContext";
 import { BallTab } from "./BallTab";
-import { MetricsTab } from "./MetricsTab";
-import { Kinogram, KeyPositions } from "./Moments";
 import { NotesTab } from "./NotesTab";
-import { Block, Note } from "./parts";
+import { NumbersTab } from "./NumbersTab";
 import { useRecorder } from "./recorder";
-import { SummaryTab } from "./SummaryTab";
+import { ReviewTab } from "./ReviewTab";
 
 const TABS: Array<{ value: InspectorTab; label: string }> = [
-  { value: "summary", label: "Summary" },
-  { value: "metrics", label: "Metrics" },
-  { value: "moments", label: "Moments" },
-  { value: "ball", label: "Ball" },
+  { value: "review", label: "Review" },
+  { value: "numbers", label: "Numbers" },
+  { value: "flight", label: "Ball flight" },
   { value: "notes", label: "Notes" },
 ];
 
@@ -31,10 +28,9 @@ export function Inspector({ className }: { className?: string }) {
 
   const recordingDot =
     rec.phase === "recording" || rec.phase === "paused" ? (
-      <span className="h-2 w-2 rounded-full bg-negative" aria-label={rec.phase === "recording" ? "Recording" : "Recording paused"} />
+      <span className="h-2 w-2 rounded-full bg-ink-1" aria-label={rec.phase === "recording" ? "Recording" : "Recording paused"} />
     ) : undefined;
 
-  const unusable = !usable && (inspectorTab === "metrics" || inspectorTab === "moments");
   return (
     <div className={cx("flex h-full min-h-0 flex-col", className)}>
       <Tabs
@@ -42,45 +38,33 @@ export function Inspector({ className }: { className?: string }) {
         value={inspectorTab}
         onChange={setInspectorTab}
         idBase={idBase}
-        fill
-        className="shrink-0 bg-surface-1 px-2"
+        className="shrink-0 px-4"
         items={TABS.map((t) => ({ value: t.value, label: t.label, icon: t.value === "notes" ? recordingDot : undefined }))}
       />
-      <div id={`${idBase}-panel-${inspectorTab}`} role="tabpanel" aria-labelledby={`${idBase}-tab-${inspectorTab}`} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-10 pt-5 focus-visible:outline-none">
-        {unusable ? (
+      <div
+        id={`${idBase}-panel-${inspectorTab}`}
+        role="tabpanel"
+        aria-labelledby={`${idBase}-tab-${inspectorTab}`}
+        tabIndex={0}
+        className={cx("flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pt-5 focus-visible:outline-none", inspectorTab === "review" ? "pb-0" : "pb-10")}
+      >
+        {!usable && inspectorTab === "numbers" ? (
           <EmptyState
             compact
-            icon={<FileWarning size={20} strokeWidth={1.75} />}
+            icon={<FileWarning size={20} strokeWidth={1.5} />}
             title="No measurements for this clip"
-            body={detail.fact_sheet?.unusable_reason || "The ball could not be fully tracked, so nothing is measured. The Summary tab says how to film it next time."}
+            body={detail.fact_sheet?.unusable_reason || "The ball could not be fully tracked, so nothing is measured. The Review tab says how to film it next time."}
           />
-        ) : inspectorTab === "summary" ? (
-          <SummaryTab />
-        ) : inspectorTab === "metrics" ? (
-          <MetricsTab />
-        ) : inspectorTab === "moments" ? (
-          <MomentsTab />
-        ) : inspectorTab === "ball" ? (
+        ) : inspectorTab === "review" ? (
+          <ReviewTab />
+        ) : inspectorTab === "numbers" ? (
+          <NumbersTab />
+        ) : inspectorTab === "flight" ? (
           <BallTab />
         ) : (
           <NotesTab />
         )}
       </div>
-    </div>
-  );
-}
-
-function MomentsTab() {
-  const { setMode, mode } = useWorkbench();
-  return (
-    <div className="flex flex-col gap-8">
-      <Block title="Key positions" aside={mode !== "moments" ? <button type="button" onClick={() => setMode("moments")} className="min-h-target text-sm font-medium text-accent-line underline-offset-4 hover:underline">Open large</button> : null}>
-        <KeyPositions />
-        <Note>Each tile sits on the detected frame. When two events land on the same frame, the tile carries both names.</Note>
-      </Block>
-      <Block title="Kinogram">
-        <Kinogram columns={2} />
-      </Block>
     </div>
   );
 }

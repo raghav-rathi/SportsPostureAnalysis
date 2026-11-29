@@ -1,17 +1,17 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { BookOpen, CalendarPlus, FlaskConical, Keyboard, SunMoon, UserRound, Video, Search, CircleDot, Film, Layers } from "lucide-react";
+import { BookOpen, CalendarPlus, FlaskConical, Keyboard, UserRound, Video, Search, Film, Layers, CornerDownLeft } from "lucide-react";
 import { errorMessage } from "../lib/api";
 import { useCurrentBowler } from "../lib/bowler";
 import { formatDate } from "../lib/format";
 import { fuzzyFilter } from "../lib/fuzzy";
 import { useKeymap } from "../lib/keymap";
 import { openKeymapOverlay } from "../lib/KeymapOverlay";
-import { cycleTheme, THEME_LABELS, toggleResearchView, researchStore } from "../lib/prefs";
+import { toggleResearchView, researchStore } from "../lib/prefs";
 import { useDictionary, useLibrary } from "../lib/queries";
 import { GRADE_LABEL, VIEW_LABEL } from "../lib/vocabulary";
 import { Kbd, Spinner, cx, toast, useFocusTrap, useLayer, usePresence } from "../ui";
-import { PRIMARY_NAV, SECONDARY_NAV } from "./nav";
+import { PLACES, SECTION_TABS, SQUAD_NAV, UTILITY_NAV } from "./nav";
 import { href, navigate } from "./router";
 
 let paletteOpen = false;
@@ -81,20 +81,8 @@ function PalettePanel({ open, visible, onClose }: { open: boolean; visible: bool
       onClose();
     };
     const actions: PaletteItem[] = [
-      { id: "a-new", group: "Actions", label: "New analysis", icon: <Video {...ICON} />, keywords: ["upload", "film", "capture", "record"], run: go(href.capture()) },
-      { id: "a-log", group: "Actions", label: "Log balls", icon: <CalendarPlus {...ICON} />, keywords: ["workload", "count"], run: go(href.workload({ log: true })) },
-      {
-        id: "a-theme",
-        group: "Actions",
-        label: "Toggle theme",
-        icon: <SunMoon {...ICON} />,
-        keywords: ["dark", "light", "outdoor", "appearance"],
-        run: () => {
-          const next = cycleTheme();
-          toast({ title: `Theme: ${THEME_LABELS[next]}` });
-          onClose();
-        },
-      },
+      { id: "a-new", group: "Actions", label: "Analyse a ball", icon: <Video {...ICON} />, keywords: ["upload", "film", "capture", "record", "new analysis"], run: go(href.capture()) },
+      { id: "a-log", group: "Actions", label: "Log a bowling day", icon: <CalendarPlus {...ICON} />, keywords: ["workload", "load", "count", "log balls"], run: go(href.workload({ log: true })) },
       {
         id: "a-research",
         group: "Actions",
@@ -117,13 +105,17 @@ function PalettePanel({ open, visible, onClose }: { open: boolean; visible: bool
           openKeymapOverlay();
         },
       },
-      ...[...PRIMARY_NAV, ...SECONDARY_NAV].map((n) => ({
+      ...[...PLACES, SQUAD_NAV, ...UTILITY_NAV].map((n) => ({
         id: `nav-${n.id}`,
         group: "Go to",
         label: n.label,
         icon: <n.icon {...ICON} />,
+        keywords: n.id === "improve" ? ["train", "practice", "drills", "plan"] : n.id === "balls" ? ["library", "sessions"] : undefined,
         run: go(n.href),
       })),
+      ...[...SECTION_TABS.balls, ...SECTION_TABS.improve, ...SECTION_TABS.progress]
+        .filter((t) => t.id !== "plan" && t.id !== "technique")
+        .map((t) => ({ id: `tab-${t.id}`, group: "Go to", label: t.label, icon: <CornerDownLeft {...ICON} />, keywords: t.id === "load" ? ["workload"] : undefined, run: go(t.href) })),
     ];
     const people: PaletteItem[] = bowlers.map((b) => ({
       id: `b-${b.id}`,
@@ -196,7 +188,7 @@ function PalettePanel({ open, visible, onClose }: { open: boolean; visible: bool
         aria-modal="true"
         aria-label="Search and commands"
         className={cx(
-          "pop-surface relative flex max-h-[min(70dvh,560px)] w-full max-w-[640px] flex-col overflow-hidden rounded-sheet",
+          "pop-surface relative flex max-h-[min(70dvh,560px)] w-full max-w-[640px] flex-col overflow-hidden rounded-control",
           "transition-[opacity,transform] duration-base ease-std",
           visible ? "translate-y-0 opacity-100" : "-translate-y-2 opacity-0"
         )}
@@ -214,7 +206,7 @@ function PalettePanel({ open, visible, onClose }: { open: boolean; visible: bool
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={onKeyDown}
-            className="h-14 min-w-0 flex-1 bg-transparent text-lg text-ink-1 placeholder:text-ink-4 focus-visible:outline-none"
+            className="h-14 min-w-0 flex-1 bg-transparent text-lg text-ink-1 focus-visible:outline-none"
           />
           {library.isFetching ? <Spinner size={16} className="text-ink-3" /> : <Kbd keys="escape" />}
         </div>
@@ -229,7 +221,7 @@ function PalettePanel({ open, visible, onClose }: { open: boolean; visible: bool
             return (
               <div key={it.id}>
                 {header ? (
-                  <div role="presentation" className="px-3 pb-1 pt-3 text-caption text-ink-3">
+                  <div role="presentation" className="px-3 pb-1 pt-3 text-label text-ink-4">
                     {header}
                   </div>
                 ) : null}
@@ -240,14 +232,14 @@ function PalettePanel({ open, visible, onClose }: { open: boolean; visible: bool
                   data-index={i}
                   onMouseMove={() => setActive(i)}
                   onClick={() => it.run()}
-                  className={cx("flex min-h-target cursor-pointer items-center gap-3 rounded-[10px] px-3 py-2", i === active && "bg-surface-4")}
+                  className={cx("flex min-h-target cursor-pointer items-center gap-3 rounded-chip px-3 py-2", i === active && "bg-surface-4")}
                 >
                   <span className="flex w-5 shrink-0 justify-center text-ink-3">{it.icon}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-base text-ink-1">{it.label}</span>
                     {it.detail ? <span className="block truncate text-caption text-ink-3">{it.detail}</span> : null}
                   </span>
-                  {i === active ? <CircleDot size={12} className="shrink-0 text-accent-line" aria-hidden /> : null}
+                  {i === active ? <CornerDownLeft size={14} strokeWidth={1.5} className="shrink-0 text-ink-3" aria-hidden /> : null}
                 </div>
               </div>
             );

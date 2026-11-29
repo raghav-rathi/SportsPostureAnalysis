@@ -16,18 +16,23 @@ import { formatMetric } from "../../../lib/format";
 import { useUnits } from "../../../lib/prefs";
 import { useCoarsePointer } from "../../../lib/media";
 import type { BiomechanicalFactSheet, MetricEstimate, TelemetryV2, TelestratorShape, TelestratorTool } from "../../../lib/types";
-import { Spinner, cx, useTokens } from "../../../ui";
-import type { BallOverlay, WorkbenchLayers } from "../WorkbenchContext";
-import { placeAndDrawChips, roundRect, type ChipSpec, type Rect } from "./labels";
+import { Spinner, THEME_TOKENS, cx } from "../../../ui";
+import type { BallOverlay, WorkbenchFocus, WorkbenchLayers } from "../WorkbenchContext";
+import { overlayChipTheme, placeAndDrawChips, roundRect, type ChipSpec, type Rect } from "./labels";
 import {
   buildTrail,
   drawBall,
   drawCalibration,
+  drawFocusRing,
   drawSkeleton,
   drawTrail,
+  focusChip,
+  focusRingRadius,
+  markScale,
   gravityCalibrated,
   lineScale,
   momentChips,
+  type SkeletonStyle,
 } from "./overlays";
 import { nearestHandle, newShapeId, paintLoupe, paintShape, shapeDistance, visibleOnFrame, type ShapeEnv } from "./shapes";
 import type { DrawingCaps } from "./tools";
@@ -57,9 +62,15 @@ export interface VideoStageProps {
   layers: WorkbenchLayers;
   /** Analysis frame; falls back to the playback clock. */
   frame?: number;
-  /** SMPL joint names to ring ("relb" or "right_elbow"). */
-  highlightJoints?: string[];
-  caption?: string | null;
+  /**
+   * The review's focus: its joints get a stage-green ring and it gets one label (the metric's value and
+   * range, else the caption), whatever the Angles overlay says.
+   */
+  focus?: WorkbenchFocus | null;
+  /** Called when the trail is partly hidden for noisy tracking, or no longer is. */
+  onTrailNoisyChange?: (noisy: boolean) => void;
+  /** One colour for the whole skeleton (Compare: A white, B stage green). */
+  tint?: SkeletonStyle["tint"];
   mirror?: boolean;
   opacity?: number;
   drawings?: TelestratorShape[];
@@ -97,6 +108,8 @@ const SNAPPING_TOOLS = new Set<DrawTool>(["line", "angle", "arrow", "ruler", "pl
 const TWO_POINT_TOOLS = new Set<DrawTool>(["line", "arrow", "ruler", "plumb", "circle", "spotlight", "magnifier"]);
 /** Stage width (CSS px) under which angle chips go compact. */
 const COMPACT_STAGE_PX = 560;
+/** Focus rings are drawn by the stage itself, so the skeleton gets none. */
+const NO_JOINTS = new Set<number>();
 
 /** Screen box around the tracked joints of one frame, padded, for chips to keep clear of. */
 function bowlerRect(joints: number[][] | undefined, toS: (x: number, y: number) => P2): Rect | null {
@@ -140,8 +153,9 @@ export function VideoStage({
   arm,
   layers,
   frame: frameProp,
-  highlightJoints,
-  caption,
+  focus,
+  onTrailNoisyChange,
+  tint,
   mirror = false,
   opacity = 1,
   drawings = [],
@@ -162,7 +176,8 @@ export function VideoStage({
   className,
 }: VideoStageProps) {
   const pb = usePlaybackOptional();
-  const tokens = useTokens();
+  /** Everything on this canvas sits on a photo: always the stage token set. */
+  const tokens = THEME_TOKENS.stage;
   const units = useUnits();
   const clockDriven = frameProp === undefined && pb !== null;
   const rawFrame = frameProp ?? pb?.frame ?? 0;
@@ -175,7 +190,7 @@ export function VideoStage({
   const videoRef = useRef<HTMLVideoElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0, dpr: 1 });
   const coarse = useCoarsePointer();
-  /** Narrow stages and touch: two smaller angle chips that keep off the controls and the bowler. */
+  /** Narrow stages and touch: smaller chips, at most two on screen. */
   const compactChips = coarse || (size.w > 1 && size.w < COMPACT_STAGE_PX);
   const [videoState, setVideoState] = useState<"loading" | "ready" | "error">("loading");
   const [playRefused, setPlayRefused] = useState(false);
@@ -184,7 +199,9 @@ export function VideoStage({
   const movePreviewRef = useRef<TelestratorShape | null>(null);
   const [selectedShape, setSelectedShape] = useState<string | null>(null);
   const [textPrompt, setTextPrompt] = useState<{ pt: P2; screen: P2; value: string } | null>(null);
-  const [trailNoisy, setTrailNoisy] = useState(false);
+  const trailNoisyRef = useRef(false);
+  const onTrailNoisyRef = useRef(onTrailNoisyChange);
+  onTrailNoisyRef.current = onTrailNoisyChange;
   const [zoomState, setZoomState] = useState(1);
   const [, setTick] = useState(0);
   const zoom = clamp(zoomProp ?? zoomState, ZMIN, ZMAX);
@@ -326,8 +343,8 @@ export function VideoStage({
     [telemetry, arm]
   );
   const highlight = useMemo(
-    () => new Set((highlightJoints ?? []).map(jointIndex).filter((j): j is number => j !== null)),
-    [highlightJoints]
+    () => new Set((focus?.joints ?? []).map(jointIndex).filter((j): j is number => j !== null)),
+    [focus?.joints]
   );
   const metrics = useMemo(() => metricsOf(factSheet), [factSheet]);
   const events = useMemo(() => {
@@ -539,6 +556,7 @@ export function VideoStage({
 
     const lw = lineScale(W, H, g.z);
     const chips: ChipSpec[] = [];
+    let floating: string | null = null;
     const reserved: Array<{ x: number; y: number; w: number; h: number }> = [];
 
     if (telemetry) {
@@ -549,32 +567,34 @@ export function VideoStage({
       // 3. Trails under the skeleton.
       let noisy = false;
       const tail = Math.max(3, Math.round(0.6 * analysisFps));
-      if (layers.trails.wrist && trails.wrist) noisy = drawTrail(ctx, g.toS, trails.wrist, rf, tail, tokens.data.wrist, lw * 0.9, false) || noisy;
-      if (layers.trails.head && trails.head) noisy = drawTrail(ctx, g.toS, trails.head, rf, tail, tokens.data.head, lw * 0.7, true) || noisy;
-      if (layers.trails.com && trails.com) noisy = drawTrail(ctx, g.toS, trails.com, rf, tail * 2, tokens.data.com, lw * 0.7, true) || noisy;
+      if (layers.trails.wrist && trails.wrist) noisy = drawTrail(ctx, g.toS, trails.wrist, rf, tail, tokens.overlay.trailArm, lw * 0.9, false) || noisy;
+      if (layers.trails.head && trails.head) noisy = drawTrail(ctx, g.toS, trails.head, rf, tail, tokens.overlay.trail, lw * 0.7, true) || noisy;
+      if (layers.trails.com && trails.com) noisy = drawTrail(ctx, g.toS, trails.com, rf, tail * 2, tokens.overlay.trail, lw * 0.7, true) || noisy;
       if (noisy !== trailNoisyRef.current) {
         trailNoisyRef.current = noisy;
-        queueMicrotask(() => setTrailNoisy(noisy));
+        queueMicrotask(() => onTrailNoisyRef.current?.(noisy));
       }
       // 4. Skeleton.
-      if (layers.skeleton) drawSkeleton(ctx, telemetry, rf, g.toS, arm, layers, tokens, lw, highlight);
-      // 5. Angle chips at this moment.
-      if (layers.angleChips) {
-        chips.push(
-          ...momentChips(
-            metrics,
-            events,
-            rf,
-            telemetry,
-            arm,
-            g.toS,
-            tokens,
-            (m) => formatMetric(m, units),
-            compactChips ? 2 : 5
-          )
-        );
+      if (layers.skeleton) drawSkeleton(ctx, telemetry, rf, g.toS, arm, layers, tokens, NO_JOINTS, { tint });
+      // 5. Focus: green rings on its joints and its one label, whatever the overlay layers say.
+      if (focus) {
+        const jp = telemetry.joints2d_px[rf];
+        for (const i of highlight) {
+          const p = jp?.[i];
+          if (!isP2(p)) continue;
+          const [x, y] = g.toS(p[0], p[1]);
+          drawFocusRing(ctx, x, y, focusRingRadius(markScale(telemetry, g.toS)), tokens);
+        }
+        const fc = focusChip(focus, metrics, rf, telemetry, arm, g.toS, (m) => formatMetric(m, units));
+        if (fc.chip) chips.push(fc.chip);
+        floating = fc.floating;
       }
-      // 6. Tapped joint.
+      // 6. Angle labels near this moment: at most four on screen with the focus label (two when compact), nearest moment first.
+      if (layers.angleChips) {
+        const limit = Math.max(0, (compactChips ? 2 : 4) - chips.length);
+        chips.push(...momentChips(metrics, events, rf, telemetry, arm, g.toS, (m) => formatMetric(m, units), limit, focus?.metricKey));
+      }
+      // 7. Tapped joint.
       if (selectedJoint !== null && bodyAvailable) {
         const jp = telemetry.joints2d_px[rf]?.[selectedJoint];
         if (isP2(jp)) {
@@ -583,33 +603,35 @@ export function VideoStage({
           ctx.save();
           ctx.beginPath();
           ctx.arc(anchor[0], anchor[1], lw * 3 + 4, 0, Math.PI * 2);
-          ctx.strokeStyle = tokens.accent;
+          ctx.strokeStyle = tokens.overlay.halo;
+          ctx.lineWidth = 4.5;
+          ctx.stroke();
+          ctx.strokeStyle = tokens.overlay.joint;
           ctx.lineWidth = 2;
           ctx.stroke();
           ctx.restore();
-          let lines: string[];
-          if (!def) lines = [jointPlainName(selectedJoint)];
-          else if (def.bowlingElbow) lines = [...ELBOW_GUARDRAIL];
+          if (!def) chips.push({ anchor, lines: [jointPlainName(selectedJoint)], priority: 20 });
+          else if (def.bowlingElbow) chips.push({ anchor, lines: [...ELBOW_GUARDRAIL], priority: 20 });
           else {
             const p = telemetry.joints2d_px[rf];
             const [a, b, c] = def.tri;
-            lines = [def.label];
-            if (isP2(p?.[a]) && isP2(p?.[b]) && isP2(p?.[c])) {
-              const d2 = angle2d(p[a] as P2, p[b] as P2, p[c] as P2);
-              if (Number.isFinite(d2)) lines.push(`${Math.round(d2)}° drawn`);
-            }
+            const d2 = isP2(p?.[a]) && isP2(p?.[b]) && isP2(p?.[c]) ? angle2d(p[a] as P2, p[b] as P2, p[c] as P2) : NaN;
+            const drawn = Number.isFinite(d2) ? `${Math.round(d2)}° drawn on the image` : null;
             const a3 = angle3dAt(telemetry.joints3d_world_m, telemetry.joint_uncertainties_m, rf, def.tri);
-            if (a3) lines.push(`3D ${Math.round(a3.deg)}°, likely ${Math.round(a3.lo)} to ${Math.round(a3.hi)}°`);
+            chips.push(
+              a3
+                ? { anchor, label: def.label, value: `${Math.round(a3.deg)}°`, lines: [`likely ${Math.round(a3.lo)} to ${Math.round(a3.hi)}°`, ...(drawn ? [drawn] : [])], priority: 20 }
+                : { anchor, lines: drawn ? [def.label, drawn] : [def.label], priority: 20 }
+            );
           }
-          chips.push({ anchor, lines, edge: tokens.accent, priority: 20 });
         }
       }
     }
 
-    // 7. Ball marks.
+    // 8. Ball marks.
     if (layers.ball) drawBall(ctx, ballOverlay, release, rf, g.toS, tokens, chips);
 
-    // 7b. Person boxes for the re-track tap.
+    // 8b. Person boxes for the re-track tap: white, the selected one in stage green.
     if (trackBoxes?.length) {
       ctx.save();
       for (const b of trackBoxes) {
@@ -618,16 +640,16 @@ export function VideoStage({
         const x = Math.min(a0, b0), y = Math.min(a1, b1);
         const w = Math.abs(b0 - a0), h = Math.abs(b1 - a1);
         ctx.setLineDash(b.selected ? [] : [6, 5]);
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = "rgba(0,0,0,0.6)";
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = tokens.overlay.halo;
         ctx.strokeRect(x, y, w, h);
         ctx.lineWidth = 2;
-        ctx.strokeStyle = b.selected ? tokens.accent : tokens.ink1;
+        ctx.strokeStyle = b.selected ? tokens.overlay.accent : tokens.overlay.joint;
         ctx.strokeRect(x, y, w, h);
       }
       ctx.restore();
     }
-    // 8. Drawings.
+    // 9. Drawings.
     const env: ShapeEnv = { tel: telemetry, body: bodyAvailable, frame: rf, arm, toS: g.toS, scale: g.scale, tokens, units, metric, affineAt, verticalAt, paintSource };
     if (layers.drawings) {
       const mp = movePreviewRef.current;
@@ -657,6 +679,9 @@ export function VideoStage({
         ctx.save();
         ctx.beginPath();
         ctx.arc(sx, sy, 9, 0, Math.PI * 2);
+        ctx.strokeStyle = tokens.overlay.halo;
+        ctx.lineWidth = 4.5;
+        ctx.stroke();
         ctx.strokeStyle = tokens.data.draw;
         ctx.lineWidth = 2;
         ctx.stroke();
@@ -665,47 +690,34 @@ export function VideoStage({
     }
     // Live magnifier under the pointer.
     if (tool === "magnifier" && hv && !(d && d.pts.length)) {
-      paintLoupe(ctx, g.toS(hv[0], hv[1]), Math.min(110, Math.max(60, W * 0.09)), 2.5, paintSource, tokens.data.draw);
+      paintLoupe(ctx, g.toS(hv[0], hv[1]), Math.min(110, Math.max(60, W * 0.09)), 2.5, paintSource, tokens.data.draw, tokens.overlay.halo);
     }
 
-    // 9. Caption (top centre) and chips.
-    const chipTheme = {
-      bg: tokens.bg3,
-      ink: tokens.ink1,
-      ink2: tokens.ink2,
-      line: tokens.line2,
-      font: compactChips ? '600 11px "Inter Variable", system-ui, sans-serif' : '600 13px "Inter Variable", system-ui, sans-serif',
-      fontSmall: compactChips ? '500 10px "Inter Variable", system-ui, sans-serif' : '500 12px "Inter Variable", system-ui, sans-serif',
-    };
-    if (caption) {
+    // 10. A focus caption with no joint to anchor to (top centre), then the chips.
+    const chipTheme = overlayChipTheme(compactChips);
+    if (floating) {
       ctx.save();
-      ctx.font = '600 13px "Inter Variable", system-ui, sans-serif';
-      const tw = Math.min(W - 32, ctx.measureText(caption).width + 28);
+      ctx.font = chipTheme.font;
+      const tw = Math.min(W - 32, ctx.measureText(floating).width + 24);
+      const th = 28;
       const rx = (W - tw) / 2;
       const ry = 12;
-      ctx.fillStyle = tokens.bg3;
-      ctx.globalAlpha = 0.94;
-      roundRect(ctx, rx, ry, tw, 30, 15);
+      ctx.fillStyle = chipTheme.bg;
+      roundRect(ctx, rx, ry, tw, th, chipTheme.radius ?? 6);
       ctx.fill();
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = tokens.accent;
-      ctx.lineWidth = 1;
-      roundRect(ctx, rx + 0.5, ry + 0.5, tw - 1, 29, 15);
-      ctx.stroke();
-      ctx.fillStyle = tokens.ink1;
+      ctx.fillStyle = chipTheme.ink;
       ctx.textBaseline = "middle";
       ctx.textAlign = "center";
-      ctx.fillText(caption, W / 2, ry + 15.5, tw - 24);
+      ctx.fillText(floating, W / 2, ry + th / 2 + 0.5, tw - 24);
       ctx.restore();
-      reserved.push({ x: rx, y: ry, w: tw, h: 30 });
+      reserved.push({ x: rx, y: ry, w: tw, h: th });
     }
+    // Chips keep off the stage controls, and off the bowler whenever another spot fits.
     let avoid: Rect[] = [];
     if (chips.length) {
       reserved.push(...stageControlRects());
-      if (compactChips && telemetry) {
-        const b = bowlerRect(telemetry.joints2d_px[rf], g.toS);
-        if (b) avoid = [b];
-      }
+      const b = telemetry ? bowlerRect(telemetry.joints2d_px[rf], g.toS) : null;
+      if (b) avoid = [b];
     }
     placeAndDrawChips(ctx, chips, { w: W, h: H }, chipTheme, { reserved, avoid, compact: compactChips });
 
@@ -733,7 +745,7 @@ export function VideoStage({
       ctx.restore();
     }
   };
-  const trailNoisyRef = useRef(false);
+
   drawRef.current = draw;
 
   function snapPoint(v: P2, t: DrawTool, fi: number): { pt: P2; joint: number } {
@@ -1182,7 +1194,7 @@ export function VideoStage({
   const loading = videoState === "loading" && !lastImgRef.current;
 
   return (
-    <div ref={wrapRef} className={cx("relative h-full w-full select-none overflow-hidden bg-video outline-none", className)}>
+    <div ref={wrapRef} data-theme="stage" className={cx("relative h-full w-full select-none overflow-hidden bg-video outline-none", className)}>
       <video
         ref={videoRef}
         src={videoUrl}
@@ -1235,18 +1247,6 @@ export function VideoStage({
       {videoState === "error" && !frameImageUrl ? (
         <div className="absolute inset-0 flex items-center justify-center p-6 text-center text-base text-ink-2">
           The video could not be loaded. Check that the studio is running, then reload.
-        </div>
-      ) : null}
-      {trailNoisy ? (
-        <div
-          data-stage-reserve
-          className={cx(
-            "pointer-events-none absolute left-1/2 -translate-x-1/2 rounded-full bg-surface-0/80 text-ink-2 backdrop-blur",
-            compactChips ? "bottom-2 px-2 py-0.5 text-[11px] leading-4" : "bottom-3 px-3 py-1 text-caption"
-          )}
-          role="status"
-        >
-          Trail hidden<span className={compactChips ? "sr-only" : undefined}>: tracking too noisy</span>
         </div>
       ) : null}
       {textPrompt ? (

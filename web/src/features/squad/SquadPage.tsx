@@ -1,26 +1,25 @@
-import { useState } from "react";
-import { ArrowDownRight, ArrowUpRight, ClipboardList, HeartPulse, UserPlus, Users } from "lucide-react";
+import { useMemo, useState } from "react";
+import { UserPlus, Users } from "lucide-react";
 import { AddBowlerDialog } from "../../app/AddBowlerDialog";
 import { usePageMeta } from "../../app/pageMeta";
 import { href, navigate } from "../../app/router";
 import { setCurrentBowlerId, useCurrentBowler } from "../../lib/bowler";
 import { formatDate } from "../../lib/format";
-import { useSquad } from "../../lib/queries";
+import { useGuide, useNextStep, useSquad } from "../../lib/queries";
 import type { SquadEntry } from "../../lib/types";
-import { ageBandShort } from "../../lib/vocabulary";
-import { ArmBadge, Avatar, Button, EmptyState, ErrorState, Skeleton, Tag, cx } from "../../ui";
-import { useSampleBowlerIds } from "../home/sampleBowlers";
+import { ageBandShort, ARM_LABEL } from "../../lib/vocabulary";
+import { Avatar, Button, EmptyState, ErrorState, Skeleton, Tag } from "../../ui";
+import { useSampleBowlerIds } from "../../lib/bowler";
 import { useMetricNames } from "../library/ballCards";
 import { AssignDialog } from "./AssignDialog";
 
-const WEEK_WORD: Record<string, { word: string; tone: "positive" | "warning" | "neutral" } | undefined> = {
-  within: { word: "Within the guideline", tone: "positive" },
-  over: { word: "Over the guideline", tone: "warning" },
-  under: { word: "Below the suggested band", tone: "neutral" },
+const WEEK_WORD: Record<string, string | undefined> = {
+  within: "Within the guideline",
+  over: "Over the guideline",
+  under: "Below the suggested band",
 };
 
 export default function SquadPage() {
-  usePageMeta({ title: "Squad" });
   const squad = useSquad();
   const kinds = useSampleBowlerIds();
   const [adding, setAdding] = useState(false);
@@ -31,142 +30,173 @@ export default function SquadPage() {
     (a, b) => Number(kinds.isSample(a.bowler)) - Number(kinds.isSample(b.bowler)) || Number(b.pain_flag) - Number(a.pain_flag) || a.bowler.name.localeCompare(b.bowler.name)
   );
   const flagged = entries.filter((e) => e.pain_flag).length;
+  const hasBowlers = entries.length > 0;
+  const actions = useMemo(
+    () =>
+      hasBowlers ? (
+        <Button variant="primary" icon={<UserPlus size={16} strokeWidth={1.5} />} onClick={() => setAdding(true)}>
+          Add bowler
+        </Button>
+      ) : undefined,
+    [hasBowlers]
+  );
+  usePageMeta({
+    title: "Squad",
+    description: hasBowlers
+      ? `${entries.length} ${entries.length === 1 ? "bowler" : "bowlers"}.${flagged ? ` ${flagged} reported pain.` : ""} Balls this week are checked against each bowler's age-group guidance.`
+      : "Every bowler you coach, their focus and their bowling this week.",
+    actions,
+  });
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-title text-ink-1">
-            {entries.length} {entries.length === 1 ? "bowler" : "bowlers"}
-          </h2>
-          <p className="mt-1 text-base text-ink-3">
-            {flagged ? `${flagged} reported pain this week. ` : ""}Balls this week are checked against each bowler&apos;s age-group guidance.
-          </p>
-        </div>
-        <Button variant="primary" icon={<UserPlus size={16} strokeWidth={1.75} />} onClick={() => setAdding(true)}>
-          Add bowler
-        </Button>
-      </div>
-
       {squad.isError && !squad.data ? (
         <ErrorState error={squad.error} onRetry={() => squad.refetch()} retrying={squad.isFetching} />
       ) : squad.isLoading ? (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="flex flex-col gap-2">
           {Array.from({ length: 3 }, (_, i) => (
-            <Skeleton key={i} height={260} className="rounded-card" />
+            <Skeleton key={i} height={88} className="rounded-card" />
           ))}
         </div>
       ) : entries.length === 0 ? (
         <EmptyState
-          icon={<Users size={24} strokeWidth={1.75} />}
+          icon={<Users size={24} strokeWidth={1.5} />}
           title="No bowlers yet"
-          body="Add each bowler you coach. Their balls, workload and focus stay separate, and you can switch between them from the top bar."
+          body="Add each bowler you coach. Their balls, bowling load and focus stay separate, and you can switch between them from the bowler menu."
           action={
-            <Button variant="primary" icon={<UserPlus size={16} strokeWidth={1.75} />} onClick={() => setAdding(true)}>
+            <Button variant="primary" icon={<UserPlus size={16} strokeWidth={1.5} />} onClick={() => setAdding(true)}>
               Add bowler
             </Button>
           }
         />
       ) : (
-        <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {sorted.map((e) => (
-            <BowlerCard key={e.bowler.id} entry={e} sample={kinds.isSample(e.bowler)} onAssign={() => setAssigning(e)} />
-          ))}
-        </ul>
+        <div>
+          <div className="hidden grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)_auto] gap-6 px-4 pb-2 text-label text-ink-3 lg:grid" aria-hidden>
+            <span>Bowler</span>
+            <span>Last session</span>
+            <span>Focus</span>
+            <span>This week</span>
+            <span className="w-[13.5rem]" />
+          </div>
+          <ul className="flex flex-col border-t border-line-1">
+            {sorted.map((e) =>
+              e.pain_flag ? (
+                <PainRow key={e.bowler.id} entry={e} sample={kinds.isSample(e.bowler)} onAssign={() => setAssigning(e)} />
+              ) : (
+                <BowlerRow key={e.bowler.id} entry={e} sample={kinds.isSample(e.bowler)} onAssign={() => setAssigning(e)} />
+              )
+            )}
+          </ul>
+        </div>
       )}
 
       <AddBowlerDialog open={adding} onClose={() => setAdding(false)} />
-      {assigning ? (
-        <AssignDialog bowlerId={assigning.bowler.id} bowlerName={assigning.bowler.name} open={!!assigning} onClose={() => setAssigning(null)} />
-      ) : null}
+      {assigning ? <AssignDialog bowlerId={assigning.bowler.id} bowlerName={assigning.bowler.name} open={!!assigning} onClose={() => setAssigning(null)} /> : null}
     </div>
   );
 }
 
-function BowlerCard({ entry, sample, onAssign }: { entry: SquadEntry; sample: boolean; onAssign: () => void }) {
-  const names = useMetricNames();
+function open(id: string) {
+  setCurrentBowlerId(id);
+  navigate(href.home());
+}
+
+function Who({ entry, sample }: { entry: SquadEntry; sample: boolean }) {
   const { bowlerId } = useCurrentBowler();
   const b = entry.bowler;
-  const week = WEEK_WORD[entry.week.status];
-  const changes = entry.trends.filter((t) => t.verdict === "changed_up" || t.verdict === "changed_down");
-  const open = () => {
-    setCurrentBowlerId(b.id);
-    navigate(href.home());
-  };
   return (
-    <li className={cx("card-surface flex flex-col gap-4 p-5", entry.pain_flag && "border-warning/50")}>
-      <div className="flex items-start gap-3">
-        <Avatar name={b.name} size="lg" />
-        <div className="min-w-0 flex-1">
-          <h3 className="truncate text-lg text-ink-1">{b.name}</h3>
-          <p className="mt-0.5 flex flex-wrap items-center gap-2 text-sm text-ink-3">
-            <ArmBadge arm={b.bowling_arm} />
-            {ageBandShort(b.age_band)}
-            {sample ? <Tag tone="sample">Sample</Tag> : null}
-            {b.id === bowlerId ? <Tag tone="accent">Current</Tag> : null}
-          </p>
-        </div>
+    <div className="flex min-w-0 items-center gap-3">
+      <Avatar name={b.name} />
+      <div className="min-w-0">
+        <p className="truncate text-base text-ink-1">{b.name}</p>
+        <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-3">
+          {ageBandShort(b.age_band)} · {ARM_LABEL[b.bowling_arm]}
+          {sample ? <Tag tone="sample">Sample</Tag> : null}
+          {b.id === bowlerId ? <Tag tone="accent">Current</Tag> : null}
+        </p>
       </div>
+    </div>
+  );
+}
 
-      {entry.pain_flag ? (
-        <div className="flex items-start gap-2 rounded-control border border-warning/40 bg-warning/10 p-3 text-sm text-ink-1" role="note">
-          <HeartPulse size={16} strokeWidth={1.75} className="mt-0.5 shrink-0 text-warning" aria-hidden />
-          <span>
-            <span className="font-medium">Check in with this bowler.</span> They reported pain when bowling in a recent log.
+function RowActions({ entry, onAssign }: { entry: SquadEntry; onAssign: () => void }) {
+  return (
+    <div className="flex shrink-0 flex-wrap gap-2 lg:w-[13.5rem] lg:justify-end">
+      <Button size="sm" onClick={() => open(entry.bowler.id)}>
+        Open
+      </Button>
+      <Button size="sm" variant="ghost" onClick={onAssign}>
+        Assign work
+      </Button>
+    </div>
+  );
+}
+
+function Cell({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-label text-ink-3 lg:sr-only">{label}</p>
+      <div className="mt-0.5 text-base text-ink-2 lg:mt-0">{children}</div>
+    </div>
+  );
+}
+
+function BowlerRow({ entry, sample, onAssign }: { entry: SquadEntry; sample: boolean; onAssign: () => void }) {
+  const names = useMetricNames();
+  const guide = useGuide();
+  const focus = entry.focus;
+  const checkpoint = focus?.checkpoint_id ? guide.data?.checkpoints.find((c) => c.id === focus.checkpoint_id) : undefined;
+  const changes = entry.trends.filter((t) => t.verdict === "changed_up" || t.verdict === "changed_down");
+  const week = WEEK_WORD[entry.week.status];
+  return (
+    <li className="grid gap-4 border-b border-line-1 px-4 py-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)_auto] lg:items-center lg:gap-6">
+      <Who entry={entry} sample={sample} />
+      <Cell label="Last session">
+        {entry.last_session ? (
+          <a href={href.session(entry.last_session.id)} className="text-ink-1 underline-offset-4 hover:underline">
+            {formatDate(entry.last_session.created_at)}, {entry.last_session.balls} {entry.last_session.balls === 1 ? "ball" : "balls"}
+          </a>
+        ) : (
+          <span className="text-ink-3">None yet</span>
+        )}
+      </Cell>
+      <Cell label="Focus">
+        {focus ? <span className="text-ink-1">{checkpoint?.title ?? names(focus.metric_key)}</span> : <span className="text-ink-3">Not chosen yet</span>}
+        {changes.length ? (
+          <span className="mt-0.5 block truncate text-sm text-ink-3">
+            Real change: {changes.map((t) => `${names(t.metric_key)} ${t.verdict === "changed_up" ? "up" : "down"}`).join(", ")}
           </span>
-        </div>
-      ) : null}
+        ) : null}
+      </Cell>
+      <Cell label="This week">
+        <span className="text-ink-1 tabular">
+          {entry.week.balls} balls, {entry.week.bowling_days} {entry.week.bowling_days === 1 ? "day" : "days"}
+        </span>
+        {week ? <span className="mt-0.5 block text-sm text-ink-3">{week}</span> : null}
+      </Cell>
+      <RowActions entry={entry} onAssign={onAssign} />
+    </li>
+  );
+}
 
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
-        <div>
-          <dt className="text-ink-3">Last session</dt>
-          <dd className="mt-0.5 text-ink-1">
-            {entry.last_session ? (
-              <a href={href.session(entry.last_session.id)} className="hover:underline">
-                {formatDate(entry.last_session.created_at)}, {entry.last_session.balls} {entry.last_session.balls === 1 ? "ball" : "balls"}
-              </a>
-            ) : (
-              <span className="text-ink-3">None yet</span>
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-ink-3">This week</dt>
-          <dd className="mt-0.5 text-ink-1 tabular">
-            {entry.week.balls} balls, {entry.week.bowling_days} {entry.week.bowling_days === 1 ? "day" : "days"}
-          </dd>
-        </div>
-        <div className="col-span-2">
-          <dt className="text-ink-3">Focus</dt>
-          <dd className="mt-0.5 text-ink-1">{entry.focus ? names(entry.focus.metric_key) : <span className="text-ink-3">No focus set</span>}</dd>
-        </div>
-      </dl>
-
-      <div className="flex flex-col gap-2">
-        {week ? <Tag tone={week.tone} className="self-start">{week.word}</Tag> : null}
-        <p className="text-caption text-ink-3">{entry.week.note}</p>
+/** A pain report replaces the row with the backend's rest-and-get-checked step: no load or focus prompts. */
+function PainRow({ entry, sample, onAssign }: { entry: SquadEntry; sample: boolean; onAssign: () => void }) {
+  const step = useNextStep(entry.bowler.id);
+  const rest = step.data?.kind === "rest" ? step.data : null;
+  return (
+    <li className="inverted my-2 grid gap-4 rounded-card px-4 py-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,3.3fr)_auto] lg:items-center lg:gap-6">
+      <Who entry={entry} sample={sample} />
+      <div className="min-w-0" role="note">
+        {step.isLoading ? (
+          <Skeleton lines={2} />
+        ) : (
+          <>
+            <p className="text-base text-ink-1">{rest?.title ?? "Pain reported when bowling"}</p>
+            <p className="mt-0.5 text-sm text-ink-2">{rest?.body ?? "This bowler reported pain in a recent log. Check in with them before they bowl again."}</p>
+          </>
+        )}
       </div>
-
-      {changes.length ? (
-        <ul className="flex flex-col gap-1 border-t border-line-1 pt-3" aria-label="Real changes">
-          <li className="text-caption text-ink-3">Real changes, beyond both ranges</li>
-          {changes.slice(0, 3).map((t) => (
-            <li key={t.metric_key} className="flex items-center gap-2 text-sm text-ink-2">
-              {t.verdict === "changed_up" ? <ArrowUpRight size={16} strokeWidth={2} aria-label="up" /> : <ArrowDownRight size={16} strokeWidth={2} aria-label="down" />}
-              <span className="truncate">{names(t.metric_key)}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      <div className="mt-auto flex flex-wrap gap-2 pt-1">
-        <Button variant="primary" size="sm" onClick={open}>
-          Open
-        </Button>
-        <Button size="sm" icon={<ClipboardList size={16} strokeWidth={1.75} />} onClick={onAssign}>
-          Assign focus or drill
-        </Button>
-      </div>
+      <RowActions entry={entry} onAssign={onAssign} />
     </li>
   );
 }

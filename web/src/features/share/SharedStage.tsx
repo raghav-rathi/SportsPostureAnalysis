@@ -5,10 +5,10 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useUnits } from "../../lib/prefs";
 import type { SharedBall } from "../../lib/types";
-import { Switch, useTokens } from "../../ui";
+import { THEME_TOKENS, ThemeScope, Toggle } from "../../ui";
 import type { WorkbenchLayers } from "../workbench/WorkbenchContext";
-import { placeAndDrawChips, type ChipSpec } from "../workbench/stage/labels";
-import { drawSkeleton, lineScale } from "../workbench/stage/overlays";
+import { overlayChipTheme, placeAndDrawChips, type ChipSpec } from "../workbench/stage/labels";
+import { drawSkeleton } from "../workbench/stage/overlays";
 import { paintShape, visibleOnFrame, type ShapeEnv } from "../workbench/stage/shapes";
 import { fitAffine, type AffineFit, type P2 } from "../workbench/stage/skeleton";
 
@@ -30,7 +30,7 @@ export interface SharedStageHandle {
 
 export const SharedStage = forwardRef<SharedStageHandle, { ball: SharedBall; usable: boolean }>(function SharedStage({ ball, usable }, ref) {
   const tel = ball.telemetry;
-  const tokens = useTokens();
+  const tokens = THEME_TOKENS.stage;
   const units = useUnits();
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -89,8 +89,7 @@ export const SharedStage = forwardRef<SharedStageHandle, { ball: SharedBall; usa
     const ox = (W - vw * s0) / 2;
     const oy = (H - vh * s0) / 2;
     const toS = (x: number, y: number): P2 => [ox + x * s0, oy + y * s0];
-    const lw = lineScale(W, H, 1);
-    if (bodyShown && showSkeleton) drawSkeleton(ctx, tel, frame, toS, arm, LAYERS, tokens, lw, new Set());
+    if (bodyShown && showSkeleton) drawSkeleton(ctx, tel, frame, toS, arm, LAYERS, tokens, new Set());
     if (!shapes.length) return;
     const env: ShapeEnv = {
       tel,
@@ -113,14 +112,7 @@ export const SharedStage = forwardRef<SharedStageHandle, { ball: SharedBall; usa
     const chips: ChipSpec[] = [];
     for (const s of shapes) if (visibleOnFrame(s, frame)) paintShape(ctx, s, env, chips, false);
     const compact = W < 520;
-    placeAndDrawChips(ctx, chips, { w: W, h: H }, {
-      bg: tokens.bg3,
-      ink: tokens.ink1,
-      ink2: tokens.ink2,
-      line: tokens.line2,
-      font: `600 ${compact ? 11 : 13}px "Inter Variable", system-ui, sans-serif`,
-      fontSmall: `500 ${compact ? 10 : 12}px "Inter Variable", system-ui, sans-serif`,
-    }, { compact });
+    placeAndDrawChips(ctx, chips, { w: W, h: H }, overlayChipTheme(compact), { compact });
   }, [tel, n, vw, vh, frameOfTime, bodyShown, showSkeleton, arm, tokens, shapes, units, metric]);
 
   // Redraw on every presented video frame while playing, and on seeks, loads and resizes.
@@ -170,7 +162,7 @@ export const SharedStage = forwardRef<SharedStageHandle, { ball: SharedBall; usa
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="relative w-full overflow-hidden rounded-card" style={{ aspectRatio: `${vw} / ${vh}`, background: tokens.videoBg }}>
+      <div className="relative w-full overflow-hidden rounded-card bg-video" style={{ aspectRatio: `${vw} / ${vh}` }}>
         <video
           ref={videoRef}
           src={ball.delivery.video_proxy_url}
@@ -182,14 +174,16 @@ export const SharedStage = forwardRef<SharedStageHandle, { ball: SharedBall; usa
           aria-label={`Video of ${ball.delivery.label || "the shared ball"}`}
         />
         <canvas ref={canvasRef} aria-hidden className="pointer-events-none absolute inset-0 h-full w-full" />
+        {bodyShown ? (
+          <ThemeScope theme="stage" className="absolute right-3 top-3 rounded-control bg-surface-1">
+            <Toggle pressed={showSkeleton} onPressedChange={setShowSkeleton} size="sm">
+              Skeleton
+            </Toggle>
+          </ThemeScope>
+        ) : null}
       </div>
       {bodyShown ? (
-        <Switch
-          checked={showSkeleton}
-          onChange={setShowSkeleton}
-          label="Show the skeleton"
-          description="The body fitted on each analysed frame. Faded, dashed joints are less certain."
-        />
+        <p className="text-sm text-ink-3">The body fitted on each analysed frame. Faded, dashed joints are less certain.</p>
       ) : tel ? (
         <p className="text-sm text-ink-3">The bowler could not be tracked through the whole ball, so the skeleton is not drawn.</p>
       ) : null}

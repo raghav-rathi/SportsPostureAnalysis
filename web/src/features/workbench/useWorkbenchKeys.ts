@@ -53,7 +53,7 @@ export function useWorkbenchKeys(o: WorkbenchKeyOptions) {
     if (o.drawingEnabled) {
       list.push(
         { keys: "z", description: "Magnifier", group: "Drawing", run: () => o.setTool(o.tool === "magnifier" ? "select" : "magnifier") },
-        { keys: "p", description: "Pin new drawings to all frames", group: "Drawing", run: () => o.setPinNew(!o.pinNew) },
+        { keys: "shift+p", description: "Pin new drawings to all frames", group: "Drawing", run: () => o.setPinNew(!o.pinNew) },
         { keys: "mod+z", description: "Undo drawing", group: "Drawing", run: o.drawingsApi.undo },
         { keys: ["mod+shift+z", "mod+y"], description: "Redo drawing", group: "Drawing", run: o.drawingsApi.redo }
       );

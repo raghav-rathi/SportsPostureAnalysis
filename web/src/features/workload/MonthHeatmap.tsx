@@ -4,7 +4,8 @@ import { isoLocalDate } from "../../lib/format";
 import type { WorkloadLog } from "../../lib/types";
 import { Card, CardHeader, IconButton, cx } from "../../ui";
 
-const STEPS = ["bg-data-legs/20", "bg-data-legs/40", "bg-data-legs/60", "bg-data-legs/85"] as const;
+/** A light paper ramp so the month reads as a calendar; only the heaviest days are ink. */
+const STEPS = ["bg-surface-4", "bg-line-2", "bg-ink-4", "bg-ink-1"] as const;
 
 /** A month calendar heatmap of balls per day (spec 7.8). Rest days read as rest, never as gaps to fill. */
 export function MonthHeatmap({ logs, dayLimit }: { logs: WorkloadLog[]; dayLimit: number | null }) {
@@ -67,8 +68,8 @@ export function MonthHeatmap({ logs, dayLimit }: { logs: WorkloadLog[]; dayLimit
               key={d}
               className={cx(
                 "relative flex h-11 flex-col justify-between rounded-chip p-1.5 text-caption sm:h-14",
-                future ? "border border-dashed border-line-1 text-ink-4" : step ?? "bg-surface-1 text-ink-3",
-                balls > 0 && "text-ink-1",
+                future ? "border border-dashed border-line-1 text-ink-4" : step ?? "bg-surface-2 text-ink-3 ring-1 ring-inset ring-line-1",
+                balls > 0 && (step === STEPS[3] ? "text-accent-ink" : "text-ink-1"),
                 d === today && "ring-2 ring-inset ring-accent-line",
                 v?.pain && "outline outline-2 outline-offset-[-2px] outline-warning"
               )}
@@ -78,7 +79,7 @@ export function MonthHeatmap({ logs, dayLimit }: { logs: WorkloadLog[]; dayLimit
                 {i + 1}
               </span>
               {balls > 0 ? (
-                <span aria-hidden className="hidden self-end font-semibold tabular leading-none sm:block">
+                <span aria-hidden className="self-end font-medium tabular leading-none">
                   {balls}
                 </span>
               ) : null}
@@ -95,7 +96,7 @@ export function MonthHeatmap({ logs, dayLimit }: { logs: WorkloadLog[]; dayLimit
           More balls
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-3 w-3 rounded-[3px] bg-surface-1 ring-1 ring-inset ring-line-2" /> Rest day
+          <span className="h-3 w-3 rounded-[3px] bg-surface-2 ring-1 ring-inset ring-line-1" /> Rest day
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-3 w-3 rounded-[3px] outline outline-2 outline-offset-[-2px] outline-warning" /> Pain reported

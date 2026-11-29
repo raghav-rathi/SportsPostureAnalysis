@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { area, line } from "d3-shape";
 import { ChartFrame, ChartTooltip, type ChartEvent } from "./ChartFrame";
 import { Legend } from "./Legend";
-import { extent, seriesColour, type SeriesColour } from "./series";
+import { extent, seriesColour, seriesDashes, type SeriesColour } from "./series";
 
 export interface TimePoint {
   x: number;
@@ -17,6 +17,8 @@ export interface TimeSeriesLine {
   colour: SeriesColour;
   points: TimePoint[];
   dashed?: boolean;
+  /** Draw this series in green: the latest ball or the highlighted series (spec 3.5). */
+  highlight?: boolean;
 }
 
 export interface TimeSeriesProps {
@@ -38,7 +40,10 @@ export interface TimeSeriesProps {
   legend?: boolean;
 }
 
-/** Lines with a sigma band, event lines and a playhead. Gaps where y is null are left open. */
+/**
+ * Ink lines with a sigma band, event lines and a playhead. Series that share a colour get distinct dash
+ * patterns. Gaps where y is null are left open.
+ */
 export function TimeSeries({
   ariaLabel,
   series,
@@ -67,11 +72,16 @@ export function TimeSeries({
     [series, yDomain, bandK]
   );
   const hasBand = series.some((s) => s.points.some((p) => (p.sigma ?? 0) > 0));
+  const dashes = useMemo(() => seriesDashes(series), [series]);
+  const colourOf = (s: TimeSeriesLine) => (s.highlight ? "var(--positive)" : seriesColour(s.colour));
 
   return (
     <div>
       {legend ? (
-        <Legend items={series.map((s) => ({ label: s.label, colour: s.colour, dashed: s.dashed }))} note={hasBand ? "Shaded: likely range" : undefined} />
+        <Legend
+          items={series.map((s, i) => ({ label: s.label, colour: s.colour, dash: dashes[i], highlight: s.highlight }))}
+          note={hasBand ? "Shaded: likely range" : undefined}
+        />
       ) : null}
       <ChartFrame
         ariaLabel={ariaLabel}
@@ -98,10 +108,10 @@ export function TimeSeries({
           const px = x(rows[0].p.x);
           return (
             <ChartTooltip x={px} y={y(rows[0].p.y ?? 0) - 40} width={width}>
-              <div className="mb-0.5 text-ink-3">{xFormat ? xFormat(rows[0].p.x) : rows[0].p.x}</div>
+              <div className="mb-0.5 font-mono text-[11px] text-ink-3">{xFormat ? xFormat(rows[0].p.x) : rows[0].p.x}</div>
               {rows.map(({ s, p }) => (
                 <div key={s.id} className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-full" style={{ background: seriesColour(s.colour) }} />
+                  <span className="h-2 w-2 rounded-full" style={{ background: colourOf(s) }} />
                   {s.label}: {yFormat ? yFormat(p.y ?? 0) : (p.y ?? 0).toFixed(1)}
                   {unit}
                   {p.sigma ? <span className="text-ink-3"> (±{(bandK * p.sigma).toFixed(1)})</span> : null}
@@ -113,7 +123,7 @@ export function TimeSeries({
       >
         {({ x, y }) => (
           <g>
-            {series.map((s) => {
+            {series.map((s, i) => {
               const defined = (p: TimePoint) => p.y !== null && Number.isFinite(p.y);
               const band = area<TimePoint>()
                 .defined((p) => defined(p) && (p.sigma ?? 0) > 0)
@@ -124,16 +134,16 @@ export function TimeSeries({
                 .defined(defined)
                 .x((p) => x(p.x))
                 .y((p) => y(p.y ?? 0));
-              const colour = seriesColour(s.colour);
+              const colour = colourOf(s);
               return (
                 <g key={s.id}>
-                  <path d={band(s.points) ?? ""} fill={colour} fillOpacity={0.14} />
+                  <path d={band(s.points) ?? ""} fill={colour} fillOpacity={0.08} />
                   <path
                     d={path(s.points) ?? ""}
                     fill="none"
                     stroke={colour}
-                    strokeWidth={2}
-                    strokeDasharray={s.dashed ? "5 4" : undefined}
+                    strokeWidth={s.highlight ? 2 : 1.5}
+                    strokeDasharray={dashes[i]}
                     strokeLinejoin="round"
                     strokeLinecap="round"
                   />

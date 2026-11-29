@@ -1,35 +1,15 @@
 /**
- * User preferences persisted in localStorage (`spa.v6.*`): theme, research view, units, rail state.
- * index.html applies the stored theme before first paint, so there is no flash of the wrong theme.
+ * User preferences persisted in localStorage (`spa.v6.*`): research view, units and junior bests.
+ * There is one theme, Paper (spec 3). index.html already carries `data-theme="paper"`, so there is no flash.
  */
+import { THEME_TOKENS } from "../ui/tokens";
 import { persistedStore } from "./storage";
 
-export type ThemeName = "floodlight" | "daylight" | "outdoor";
-export const THEMES: ThemeName[] = ["floodlight", "daylight", "outdoor"];
-export const THEME_LABELS: Record<ThemeName, string> = {
-  floodlight: "Floodlight (dark)",
-  daylight: "Daylight (light)",
-  outdoor: "Outdoor (high contrast)",
-};
-
-export const themeStore = persistedStore<ThemeName>("spa.v6.theme", "floodlight", (raw) =>
-  (THEMES as string[]).includes(raw) ? (raw as ThemeName) : "floodlight"
-);
-
-/** Applies the theme to <html data-theme> whenever it changes. */
-export function applyThemeToDocument(theme: ThemeName = themeStore.get()): void {
-  document.documentElement.dataset.theme = theme;
+/** Sets <html data-theme="paper"> and the browser chrome colour to the paper canvas. */
+export function applyThemeToDocument(): void {
+  document.documentElement.dataset.theme = "paper";
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", theme === "floodlight" ? "#07090C" : "#FFFFFF");
-}
-themeStore.subscribe(() => applyThemeToDocument());
-
-export const useTheme = themeStore.use;
-export const setTheme = themeStore.set;
-export function cycleTheme(): ThemeName {
-  const next = THEMES[(THEMES.indexOf(themeStore.get()) + 1) % THEMES.length];
-  themeStore.set(next);
-  return next;
+  if (meta) meta.setAttribute("content", THEME_TOKENS.paper.bg0);
 }
 
 const parseBool = (raw: string) => raw === "1";
@@ -40,9 +20,6 @@ export const researchStore = persistedStore<boolean>("spa.v6.research", false, p
 export const useResearchView = researchStore.use;
 export const setResearchView = researchStore.set;
 export const toggleResearchView = () => researchStore.set((v) => !v);
-
-/** Desktop rail collapsed (72 px) or expanded (240 px). */
-export const railCollapsedStore = persistedStore<boolean>("spa.v6.rail", false, parseBool, serialiseBool);
 
 /** Personal-best banners for under-16 bowlers (U11, U13, U15): off by default (spec 7.6); Settings has the opt-in. */
 export const juniorBestsStore = persistedStore<boolean>("spa.v6.juniorBests", false, parseBool, serialiseBool);

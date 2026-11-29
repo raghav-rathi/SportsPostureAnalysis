@@ -1,13 +1,18 @@
 /**
- * Design tokens for canvas, SVG export and three.js (spec 6.1). These values mirror src/index.css exactly;
- * DOM components use Tailwind classes or `var(--token)` instead. This file is the only place in
- * web/src outside index.css where hex values may appear.
+ * Design tokens for canvas, SVG export and three.js (Studio v7 "Paper", spec 3). These values mirror
+ * src/index.css exactly; DOM components use Tailwind classes or `var(--token)` instead. This file and
+ * index.css are the only places in web/src where colour values may appear.
+ *
+ * Two sets: `paper` (the app, charts and the 3D view, spec 3.1 and 3.6) and `stage` (anything drawn over
+ * video, spec 3.2). A `ThemeScope theme="stage"` subtree gets the stage set from `useTokens()`.
  */
 import { createContext, createElement, useContext, type ReactNode } from "react";
-import { useTheme, type ThemeName } from "../lib/prefs";
+
+export type ThemeName = "paper" | "stage";
 
 export interface ThemeTokens {
   name: ThemeName;
+  /** True for the stage set (light marks on a dark photo). */
   dark: boolean;
   bg0: string;
   bg1: string;
@@ -32,11 +37,15 @@ export interface ThemeTokens {
   negative: string;
   statusOnTrack: string;
   statusFocus: string;
+  /** The triangle glyph. */
+  glyph: string;
   data: DataColours;
-  /** 3D mannequin body colour (spec 8.3). */
+  /** Overlay drawing on video: halo under strokes and the angle-label chip (spec 3.2). */
+  overlay: OverlayColours;
+  /** 3D mannequin body colour (spec 3.6). */
   mannequin: string;
   videoBg: string;
-  /** 3D viewer scene colours (spec 8.3): pitch, studio floor, fog and light tints. */
+  /** 3D viewer scene colours (spec 3.6). */
   stage3d: Stage3DColours;
 }
 
@@ -49,22 +58,43 @@ export interface DataColours {
   head: string;
   com: string;
   ball: string;
-  ballGlow: string;
   ghost: string;
   draw: string;
 }
 
+export interface OverlayColours {
+  /** Bone stroke width in CSS px. */
+  boneWidth: number;
+  /** Dark halo drawn under bones and drawings so white reads on any frame. */
+  halo: string;
+  /** The far-side leg and the lead arm. */
+  farSide: string;
+  /** Joint dots. */
+  joint: string;
+  /** Trails fade from this colour to transparent. */
+  trail: string;
+  /** The bowling-wrist trail. */
+  trailArm: string;
+  /** Angle-label chip: white paper, ink text, hairline ring. */
+  labelBg: string;
+  labelInk: string;
+  labelRing: string;
+  labelRadius: number;
+  /** The dimmed video outside a spotlight drawing. */
+  spotlight: string;
+  /** Stage green: focus rings, the selected drawing's handles and the selected re-track box. */
+  accent: string;
+}
+
 export interface Stage3DColours {
-  /** Background and fog colour (the horizon). */
+  /** Background and fog colour. */
   sky: string;
-  outfield: string;
-  outfieldStripe: string;
+  /** The prepared strip (calibrated clips). */
   turf: string;
-  turfStripe: string;
   crease: string;
   stump: string;
   bail: string;
-  /** Uncalibrated studio floor and its 1 m grid. */
+  /** The floor and its 1 m grid. */
   floor: string;
   gridMajor: string;
   gridMinor: string;
@@ -74,184 +104,162 @@ export interface Stage3DColours {
   rimLight: string;
   /** Contact shadow tint. */
   shadow: string;
+  /** Ghost body (a second ball or a reference model) and its opacity. */
+  ghost: string;
+  ghostOpacity: number;
+  /** Trails; the bowling-wrist trail in green. */
+  trail: string;
+  trailArm: string;
+  /** Joint uncertainty spheres. */
+  sigma: string;
+  /** Difference heat: segments within noise, then the ink ramp from the noise floor to saturation. */
+  heatBase: string;
+  heatLow: string;
+  heatHigh: string;
 }
 
-const DATA_DARK: DataColours = {
-  legs: "#2DD4BF",
-  trunk: "#60A5FA",
-  arm: "#FBBF24",
-  wrist: "#FB7185",
-  lead: "#A78BFA",
-  head: "#E2E8F0",
-  com: "#F0ABFC",
-  ball: "#FFFFFF",
-  ballGlow: "rgba(255,255,255,0.45)",
-  ghost: "#22D3EE",
-  draw: "#E879F9",
+const INK = "#171717";
+const GREEN = "#297A3A";
+const STAGE_GREEN = "rgb(0,255,149)";
+
+/** On paper, identity comes from labels, position and line style, not from hue (spec 3.1). */
+const DATA_PAPER: DataColours = {
+  legs: INK,
+  trunk: INK,
+  arm: GREEN,
+  wrist: GREEN,
+  lead: "#8F8F8F",
+  head: INK,
+  com: "#666666",
+  ball: INK,
+  ghost: "#A8A8A8",
+  draw: INK,
 };
 
-const DATA_LIGHT: DataColours = {
-  legs: "#0F9488",
-  trunk: "#2563EB",
-  arm: "#C77700",
-  wrist: "#E11D48",
-  lead: "#7C3AED",
-  head: "#334155",
-  com: "#A21CAF",
-  ball: "#111827",
-  ballGlow: "rgba(17,24,39,0)",
-  ghost: "#0891B2",
-  draw: "#C026D3",
+/** Over video: white marks, the bowling arm in stage green (spec 3.2). */
+const DATA_STAGE: DataColours = {
+  legs: "#FFFFFF",
+  trunk: "#FFFFFF",
+  arm: STAGE_GREEN,
+  wrist: STAGE_GREEN,
+  lead: "rgba(255,255,255,0.6)",
+  head: "#FFFFFF",
+  com: "rgba(255,255,255,0.8)",
+  ball: "#FFFFFF",
+  ghost: "rgba(255,255,255,0.45)",
+  draw: "#FFFFFF",
+};
+
+const OVERLAY: OverlayColours = {
+  boneWidth: 2,
+  halo: "rgba(0,0,0,0.6)",
+  farSide: "rgba(255,255,255,0.6)",
+  joint: "#FFFFFF",
+  trail: "#FFFFFF",
+  trailArm: STAGE_GREEN,
+  labelBg: "#FFFFFF",
+  labelInk: INK,
+  labelRing: "rgba(0,0,0,0.08)",
+  labelRadius: 6,
+  spotlight: "rgba(0,0,0,0.55)",
+  accent: STAGE_GREEN,
+};
+
+/** The 3D view is a drawing on paper (spec 3.6). Both sets share it: controls over 3D use paper tokens. */
+const STAGE_3D: Stage3DColours = {
+  sky: "#FAFAFA",
+  turf: "#FFFFFF",
+  crease: INK,
+  stump: "#4D4D4D",
+  bail: "#4D4D4D",
+  floor: "#FFFFFF",
+  gridMajor: "#C9C9C9",
+  gridMinor: "#EBEBEB",
+  hemiSky: "#FFFFFF",
+  hemiGround: "#C9C9C9",
+  keyLight: "#FFFFFF",
+  rimLight: "#FFFFFF",
+  shadow: "#4D4D4D",
+  ghost: "#C9C9C9",
+  ghostOpacity: 0.6,
+  trail: INK,
+  trailArm: GREEN,
+  sigma: "#8F8F8F",
+  heatBase: "#C9C9C9",
+  heatLow: "#8F8F8F",
+  heatHigh: INK,
 };
 
 export const THEME_TOKENS: Record<ThemeName, ThemeTokens> = {
-  floodlight: {
-    name: "floodlight",
+  paper: {
+    name: "paper",
+    dark: false,
+    bg0: "#FAFAFA",
+    bg1: "#FAFAFA",
+    bg2: "#FFFFFF",
+    bg3: "#FFFFFF",
+    bg4: "#F2F2F2",
+    line1: "#EBEBEB",
+    line2: "#C9C9C9",
+    line3: "#A8A8A8",
+    ink1: INK,
+    ink2: "#4D4D4D",
+    ink3: "#666666",
+    ink4: "#8F8F8F",
+    accent: INK,
+    accentInk: "#FFFFFF",
+    accentLine: INK,
+    accentSoft: "rgba(0,0,0,0.05)",
+    focus: INK,
+    info: INK,
+    positive: GREEN,
+    warning: INK,
+    negative: INK,
+    statusOnTrack: "#666666",
+    statusFocus: INK,
+    glyph: "#000000",
+    data: DATA_PAPER,
+    overlay: OVERLAY,
+    mannequin: "#5C5C5C",
+    videoBg: INK,
+    stage3d: STAGE_3D,
+  },
+  stage: {
+    name: "stage",
     dark: true,
-    bg0: "#07090C",
-    bg1: "#0C0F13",
-    bg2: "#12161B",
-    bg3: "#191E25",
-    bg4: "#222833",
-    line1: "#1E242C",
-    line2: "#2A313B",
-    line3: "#39424E",
-    ink1: "#F3F5F8",
-    ink2: "#B4BCC8",
-    ink3: "#828C9A",
-    ink4: "#5A6370",
-    accent: "#D4F65A",
-    accentInk: "#0A0D04",
-    accentLine: "#D4F65A",
-    accentSoft: "rgba(212,246,90,0.12)",
-    focus: "#D4F65A",
-    info: "#6CB6FF",
-    positive: "#3DD68C",
-    warning: "#F5B83D",
-    negative: "#FF6B6B",
-    statusOnTrack: "#8FA3BF",
-    statusFocus: "#FF8A5B",
-    data: DATA_DARK,
-    mannequin: "#E9E6E0",
-    videoBg: "#000000",
-    stage3d: {
-      sky: "#0A0D11",
-      outfield: "#0F1A15",
-      outfieldStripe: "#122019",
-      turf: "#857F68",
-      turfStripe: "#767059",
-      crease: "#F4F4EF",
-      stump: "#EAE4D4",
-      bail: "#DCD3BC",
-      floor: "#12161B",
-      gridMajor: "#2E3641",
-      gridMinor: "#1B2027",
-      hemiSky: "#C9D6E8",
-      hemiGround: "#1A1D22",
-      keyLight: "#FFF3E2",
-      rimLight: "#BCD6FF",
-      shadow: "#000000",
-    },
-  },
-  daylight: {
-    name: "daylight",
-    dark: false,
-    bg0: "#F3F4F6",
-    bg1: "#F8F9FA",
-    bg2: "#FFFFFF",
-    bg3: "#F1F3F5",
-    bg4: "#E6E9ED",
-    line1: "#ECEEF1",
-    line2: "#DDE1E6",
-    line3: "#C3C9D1",
-    ink1: "#0E1116",
-    ink2: "#3C4450",
-    ink3: "#5D6674",
-    ink4: "#9AA2AE",
-    accent: "#D4F65A",
-    accentInk: "#0A0D04",
-    accentLine: "#4F6B00",
-    accentSoft: "rgba(79,107,0,0.10)",
-    focus: "#4F6B00",
-    info: "#1D6FD1",
-    positive: "#14804A",
-    warning: "#A86400",
-    negative: "#C62828",
-    statusOnTrack: "#4E5F78",
-    statusFocus: "#C2410C",
-    data: DATA_LIGHT,
-    mannequin: "#E2DED6",
-    videoBg: "#000000",
-    stage3d: {
-      sky: "#E8EBEE",
-      outfield: "#C7D6C1",
-      outfieldStripe: "#BCCDB6",
-      turf: "#DAD0AE",
-      turfStripe: "#CBC09B",
-      crease: "#FFFFFF",
-      stump: "#F5F0E3",
-      bail: "#E7DDC4",
-      floor: "#E3E6EA",
-      gridMajor: "#BCC3CC",
-      gridMinor: "#D3D8DE",
-      hemiSky: "#FFFFFF",
-      hemiGround: "#B4BAC2",
-      keyLight: "#FFF6EA",
-      rimLight: "#DCE8FF",
-      shadow: "#1B2230",
-    },
-  },
-  outdoor: {
-    name: "outdoor",
-    dark: false,
-    bg0: "#FFFFFF",
-    bg1: "#FFFFFF",
-    bg2: "#FFFFFF",
-    bg3: "#F2F2F2",
-    bg4: "#E0E0E0",
-    line1: "#BDBDBD",
-    line2: "#757575",
-    line3: "#212121",
-    ink1: "#000000",
-    ink2: "#1A1A1A",
-    ink3: "#333333",
-    ink4: "#6E6E6E",
-    accent: "#C6EE2C",
-    accentInk: "#000000",
-    accentLine: "#3B5200",
-    accentSoft: "rgba(59,82,0,0.14)",
-    focus: "#000000",
-    info: "#0B4FA8",
-    positive: "#0B6B38",
-    warning: "#7A4800",
-    negative: "#A00000",
-    statusOnTrack: "#34445C",
-    statusFocus: "#9A3412",
-    data: DATA_LIGHT,
-    mannequin: "#D9D5CC",
-    videoBg: "#000000",
-    stage3d: {
-      sky: "#F2F2F2",
-      outfield: "#BFD2B8",
-      outfieldStripe: "#B1C7A9",
-      turf: "#D6CBA6",
-      turfStripe: "#C8BC94",
-      crease: "#FFFFFF",
-      stump: "#F5F0E3",
-      bail: "#E2D6BA",
-      floor: "#E6E6E6",
-      gridMajor: "#9E9E9E",
-      gridMinor: "#C8C8C8",
-      hemiSky: "#FFFFFF",
-      hemiGround: "#A8A8A8",
-      keyLight: "#FFFFFF",
-      rimLight: "#E6EEFF",
-      shadow: "#000000",
-    },
+    bg0: "rgba(23,23,23,0.78)",
+    bg1: "rgba(23,23,23,0.78)",
+    bg2: "rgba(23,23,23,0.78)",
+    bg3: "rgba(255,255,255,0.10)",
+    bg4: "rgba(255,255,255,0.16)",
+    line1: "rgba(255,255,255,0.14)",
+    line2: "rgba(255,255,255,0.24)",
+    line3: "rgba(255,255,255,0.40)",
+    ink1: "#FFFFFF",
+    ink2: "rgba(255,255,255,0.80)",
+    ink3: "rgba(255,255,255,0.62)",
+    ink4: "rgba(255,255,255,0.42)",
+    accent: "#FFFFFF",
+    accentInk: INK,
+    accentLine: "#FFFFFF",
+    accentSoft: "rgba(255,255,255,0.14)",
+    focus: "#FFFFFF",
+    info: "#FFFFFF",
+    positive: STAGE_GREEN,
+    warning: "#FFFFFF",
+    negative: "#FFFFFF",
+    statusOnTrack: "rgba(255,255,255,0.62)",
+    statusFocus: "#FFFFFF",
+    glyph: "#FFFFFF",
+    data: DATA_STAGE,
+    overlay: OVERLAY,
+    mannequin: "#5C5C5C",
+    videoBg: INK,
+    stage3d: STAGE_3D,
   },
 };
 
-/** CSS custom-property references for SVG and inline styles (theme follows the DOM automatically). */
+/** CSS custom-property references for SVG and inline styles (the scope follows the DOM automatically). */
 export const cssVar = {
   bg0: "var(--bg-0)",
   bg1: "var(--bg-1)",
@@ -276,9 +284,10 @@ export const cssVar = {
   negative: "var(--negative)",
   statusOnTrack: "var(--status-on-track)",
   statusFocus: "var(--status-focus)",
+  glyph: "var(--glyph)",
 } as const;
 
-export type DataColourKey = keyof Omit<DataColours, "ballGlow">;
+export type DataColourKey = keyof DataColours;
 
 /** `var(--data-*)` for a data role, for SVG strokes and fills. */
 export const dataVar: Record<DataColourKey, string> = {
@@ -294,11 +303,10 @@ export const dataVar: Record<DataColourKey, string> = {
   draw: "var(--data-draw)",
 };
 
-/** Typography and motion values for canvas text and JS-driven tweens. */
+/** Font stacks for canvas text. */
 export const TYPE = {
-  sans: '"Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
-  mono: '"JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace',
-  minPx: 12,
+  sans: '"Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  mono: '"Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace',
 } as const;
 
 export const MOTION = {
@@ -313,8 +321,8 @@ export const MOTION = {
 const ThemeScopeContext = createContext<ThemeName | null>(null);
 
 /**
- * Forces a theme on a subtree: sets `data-theme` on a wrapper (CSS vars follow) and tells `useTokens()`.
- * Used by the printable report (Daylight) and the dev gallery.
+ * Sets a token scope on a subtree: `data-theme` on a wrapper (CSS vars follow) and tells `useTokens()`.
+ * `stage` is for controls and drawings over video; `paper` resets a subtree to the app theme.
  */
 export function ThemeScope({
   theme,
@@ -332,14 +340,12 @@ export function ThemeScope({
   );
 }
 
-/** The active theme name: the nearest ThemeScope, else the user's preference. */
+/** The active token set name: the nearest ThemeScope, else paper. */
 export function useThemeName(): ThemeName {
-  const scoped = useContext(ThemeScopeContext);
-  const preferred = useTheme();
-  return scoped ?? preferred;
+  return useContext(ThemeScopeContext) ?? "paper";
 }
 
-/** Theme-aware token values for canvas and three.js. Re-renders when the theme changes. */
+/** Token values for canvas and three.js: the stage set inside a stage scope, else paper. */
 export function useTokens(): ThemeTokens {
   return THEME_TOKENS[useThemeName()];
 }

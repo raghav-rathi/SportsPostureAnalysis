@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown, Search } from "lucide-react";
 import { cx } from "./cx";
-import { controlClass, describedBy, FieldShell } from "./Field";
+import { controlClass, describedBy, FieldShell, type LabelStyle } from "./Field";
 import { Spinner } from "./Spinner";
 import { useLayer } from "./overlay/layers";
 import { useAnchoredPosition } from "./overlay/position";
@@ -20,6 +20,8 @@ export interface ComboboxOption {
 export interface ComboboxProps {
   label: ReactNode;
   hideLabel?: boolean;
+  /** Force the label style (mono eyebrow or sentence); by default it follows the label's length. */
+  labelStyle?: LabelStyle;
   options: ComboboxOption[];
   value: string | null;
   onChange: (value: string | null) => void;
@@ -38,6 +40,7 @@ export interface ComboboxProps {
 export function Combobox({
   label,
   hideLabel,
+  labelStyle,
   options,
   value,
   onChange,
@@ -107,7 +110,7 @@ export function Combobox({
 
   let lastGroup: string | undefined;
   return (
-    <FieldShell id={id} label={label} hideLabel={hideLabel} hint={hint} error={error} className={className}>
+    <FieldShell id={id} label={label} hideLabel={hideLabel} labelStyle={labelStyle} hint={hint} error={error} className={className}>
       <div ref={anchorRef} className="relative flex items-center">
         <Search size={16} strokeWidth={1.75} className="pointer-events-none absolute left-3 text-ink-3" aria-hidden />
         <input
@@ -145,7 +148,7 @@ export function Combobox({
               role="listbox"
               aria-label={typeof label === "string" ? label : undefined}
               style={style}
-              className="pop-surface z-layer max-h-[320px] overflow-auto rounded-[12px] p-1"
+              className="pop-surface z-layer max-h-[320px] overflow-auto rounded-control p-1"
             >
               {shown.length === 0 ? (
                 <div className="px-3 py-3 text-sm text-ink-3">{loading ? "Searching" : emptyText}</div>
@@ -156,7 +159,7 @@ export function Combobox({
                   return (
                     <div key={o.value}>
                       {header ? (
-                        <div role="presentation" className="px-3 pb-1 pt-2 text-caption text-ink-3">
+                        <div role="presentation" className="px-3 pb-1 pt-2 text-label text-ink-4">
                           {header}
                         </div>
                       ) : null}
@@ -170,7 +173,7 @@ export function Combobox({
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => choose(o)}
                         className={cx(
-                          "flex min-h-target cursor-pointer items-center gap-2.5 rounded-[8px] px-3 py-2",
+                          "flex min-h-target cursor-pointer items-center gap-2.5 rounded-chip px-3 py-2",
                           i === active ? "bg-surface-4" : "",
                           o.disabled && "cursor-not-allowed opacity-40"
                         )}
@@ -180,7 +183,7 @@ export function Combobox({
                           <span className="block truncate text-base text-ink-1">{o.label}</span>
                           {o.description ? <span className="block truncate text-caption text-ink-3">{o.description}</span> : null}
                         </span>
-                        {o.value === value ? <span className="text-accent-line">✓</span> : null}
+                        {o.value === value ? <Check size={16} strokeWidth={1.5} className="shrink-0 text-ink-1" aria-hidden /> : null}
                       </div>
                     </div>
                   );

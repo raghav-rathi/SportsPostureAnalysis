@@ -60,16 +60,16 @@ export function livePoints(s: TelestratorShape, tel: TelemetryV2 | null, frame: 
 
 const deg = (r: number) => (r * 180) / Math.PI;
 
-function halo(ctx: CanvasRenderingContext2D, colour: string, width: number, path: () => void, dashed = false) {
+function halo(ctx: CanvasRenderingContext2D, env: ShapeEnv, width: number, path: () => void, dashed = false) {
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.setLineDash(dashed ? [8, 6] : []);
   path();
-  ctx.strokeStyle = "rgba(0,0,0,0.55)";
-  ctx.lineWidth = width + 2.5;
+  ctx.strokeStyle = env.tokens.overlay.halo;
+  ctx.lineWidth = width + 3;
   ctx.stroke();
-  ctx.strokeStyle = colour;
+  ctx.strokeStyle = env.tokens.data.draw;
   ctx.lineWidth = width;
   ctx.stroke();
   ctx.restore();
@@ -89,42 +89,42 @@ const snapAt = (s: TelestratorShape, k: number) => (typeof s.snap_joints?.[k] ==
 /** Stage px around the bowling-arm elbow inside which an angle vertex is refused a number. */
 const ELBOW_GUARD_PX = 22;
 
-/** Readout lines for one drawing, or null when the drawing carries no number or label. */
-export function shapeReadout(s: TelestratorShape, pts: P2[], env: ShapeEnv): string[] | null {
+/** A drawing's readout: an optional named value (mono) and rows of text, as a label chip shows them. */
+export type ShapeReadout = Pick<ChipSpec, "label" | "value" | "lines">;
+
+/** Readout for one drawing, or null when the drawing carries no number or label. */
+export function shapeReadout(s: TelestratorShape, pts: P2[], env: ShapeEnv): ShapeReadout | null {
+  const text = (...lines: string[]): ShapeReadout => ({ lines });
   const { frame, units } = env;
   const tel = env.body ? env.tel : null;
   switch (s.type) {
     case "angle": {
       if (pts.length < 3) return null;
       // No joint angles at all on an unusable clip.
-      if (!env.body) return s.label ? [s.label] : null;
+      if (!env.body) return s.label ? text(s.label) : null;
       const elbow = bowlingElbowIndex(env.arm);
-      if (snapAt(s, 1) === elbow) return [...ELBOW_GUARDRAIL];
+      if (snapAt(s, 1) === elbow) return text(...ELBOW_GUARDRAIL);
       // A free vertex on or near the bowling elbow (snapped or not, in frame or not) is refused too.
       const e = env.tel?.joints2d_px[frame]?.[elbow];
       if (isP2(e)) {
         const [ex, ey] = env.toS(e[0], e[1]);
         const [vx, vy] = env.toS(pts[1][0], pts[1][1]);
-        if (Math.hypot(ex - vx, ey - vy) <= ELBOW_GUARD_PX) return [...ELBOW_GUARDRAIL];
+        if (Math.hypot(ex - vx, ey - vy) <= ELBOW_GUARD_PX) return text(...ELBOW_GUARDRAIL);
       }
-      const drawn = angle2d(pts[0], pts[1], pts[2]);
-      const lines = [`${formatNumber(drawn, 0)}° drawn`];
+      // Two short lines that say which number is which: the angle as drawn, then the 3D angle with its range.
+      const lines = [`${formatNumber(angle2d(pts[0], pts[1], pts[2]), 0)}° drawn`];
       const tri: [number, number, number] = [snapAt(s, 0), snapAt(s, 1), snapAt(s, 2)];
-      if (tel && tri.every((j) => j >= 0)) {
-        const a = angle3dAt(tel.joints3d_world_m, tel.joint_uncertainties_m, frame, tri);
-        if (a) lines.push(`3D ${formatNumber(a.deg, 0)}°, likely ${formatNumber(a.lo, 0)} to ${formatNumber(a.hi, 0)}°`);
-      }
-      if (s.label) lines.unshift(s.label);
-      return lines;
+      const a = tel && tri.every((j) => j >= 0) ? angle3dAt(tel.joints3d_world_m, tel.joint_uncertainties_m, frame, tri) : null;
+      if (a) lines.push(`3D ${formatNumber(a.deg, 0)}°, likely ${formatNumber(a.lo, 0)} to ${formatNumber(a.hi, 0)}°`);
+      return s.label ? text(s.label, ...lines) : text(...lines);
     }
     case "line": {
       if (pts.length < 2) return null;
       let a = deg(Math.atan2(-(pts[1][1] - pts[0][1]), pts[1][0] - pts[0][0]));
       if (a > 90) a -= 180;
       if (a < -90) a += 180;
-      const lines = [`${formatNumber(Math.abs(a), 0)}° from horizontal, drawn`];
-      if (s.label) lines.unshift(s.label);
-      return lines;
+      const line = `${formatNumber(Math.abs(a), 0)}° from horizontal, drawn`;
+      return s.label ? text(s.label, line) : text(line);
     }
     case "ruler": {
       if (pts.length < 2 || !env.metric) return null;
@@ -140,9 +140,9 @@ export function shapeReadout(s: TelestratorShape, pts: P2[], env: ShapeEnv): str
         d = fit ? groundDistance(fit, pts[0], pts[1]) : null;
         basis = "on the pitch plane";
       }
-      if (!d) return ["Distance not available on this frame"];
-      const text = formatMetric({ value: d.m, ci_low: Math.max(0, d.m - d.half), ci_high: d.m + d.half, unit: "m" }, units);
-      return text ? [text.valueWithUnit, `${text.interval}, ${basis}`] : null;
+      if (!d) return text("Distance not available on this frame");
+      const m = formatMetric({ value: d.m, ci_low: Math.max(0, d.m - d.half), ci_high: d.m + d.half, unit: "m" }, units);
+      return m ? { label: "Distance", value: m.valueWithUnit, lines: [m.interval, basis] } : null;
     }
     case "plumb": {
       if (pts.length < 2) return null;
@@ -155,15 +155,14 @@ export function shapeReadout(s: TelestratorShape, pts: P2[], env: ShapeEnv): str
       let lean = deg(Math.acos(Math.max(-1, Math.min(1, cos))));
       if (lean > 90) lean = 180 - lean;
       const half = 1.96 * v.sigmaDeg;
-      return [
-        `Lean ${formatNumber(lean, 0)}° from vertical`,
-        `likely ${formatNumber(Math.max(0, lean - half), 0)} to ${formatNumber(Math.min(90, lean + half), 0)}°, drawn on calibrated vertical`,
-      ];
+      return {
+        label: "Lean from vertical",
+        value: `${formatNumber(lean, 0)}°`,
+        lines: [`likely ${formatNumber(Math.max(0, lean - half), 0)} to ${formatNumber(Math.min(90, lean + half), 0)}°`, "drawn on calibrated vertical"],
+      };
     }
-    case "text":
-      return s.label ? [s.label] : null;
     default:
-      return s.label ? [s.label] : null;
+      return s.label ? text(s.label) : null;
   }
 }
 
@@ -179,13 +178,13 @@ export function paintShape(
   if (!ptsV.length) return;
   const P = ptsV.map((p) => env.toS(p[0], p[1]));
   const colour = env.tokens.data.draw;
-  const w = 2.5;
+  const w = 2;
   let anchor: P2 = P[P.length - 1];
   switch (s.type) {
     case "line":
     case "ruler":
       if (P.length < 2) return;
-      halo(ctx, colour, w, () => {
+      halo(ctx, env, w, () => {
         ctx.beginPath();
         ctx.moveTo(P[0][0], P[0][1]);
         ctx.lineTo(P[1][0], P[1][1]);
@@ -193,7 +192,7 @@ export function paintShape(
       if (s.type === "ruler") {
         // End ticks.
         const ang = Math.atan2(P[1][1] - P[0][1], P[1][0] - P[0][0]) + Math.PI / 2;
-        halo(ctx, colour, 2, () => {
+        halo(ctx, env, 1.5, () => {
           ctx.beginPath();
           for (const p of [P[0], P[1]]) {
             ctx.moveTo(p[0] - 7 * Math.cos(ang), p[1] - 7 * Math.sin(ang));
@@ -205,7 +204,7 @@ export function paintShape(
       break;
     case "arrow":
       if (P.length < 2) return;
-      halo(ctx, colour, w + 0.5, () => {
+      halo(ctx, env, w, () => {
         ctx.beginPath();
         ctx.moveTo(P[0][0], P[0][1]);
         ctx.lineTo(P[1][0], P[1][1]);
@@ -214,7 +213,7 @@ export function paintShape(
       anchor = P[1];
       break;
     case "angle": {
-      halo(ctx, colour, w, () => {
+      halo(ctx, env, w, () => {
         ctx.beginPath();
         ctx.moveTo(P[0][0], P[0][1]);
         ctx.lineTo(P[1][0], P[1][1]);
@@ -226,7 +225,7 @@ export function paintShape(
         let d = a2 - a0;
         while (d > Math.PI) d -= Math.PI * 2;
         while (d < -Math.PI) d += Math.PI * 2;
-        halo(ctx, colour, 1.75, () => {
+        halo(ctx, env, 1.5, () => {
           ctx.beginPath();
           ctx.arc(P[1][0], P[1][1], 26, a0, a0 + d, d < 0);
         });
@@ -237,7 +236,7 @@ export function paintShape(
     case "circle": {
       if (P.length < 2) return;
       const r = Math.hypot(P[1][0] - P[0][0], P[1][1] - P[0][1]);
-      halo(ctx, colour, w, () => {
+      halo(ctx, env, w, () => {
         ctx.beginPath();
         ctx.arc(P[0][0], P[0][1], r, 0, Math.PI * 2);
       });
@@ -245,7 +244,7 @@ export function paintShape(
       break;
     }
     case "freehand":
-      halo(ctx, colour, w, () => {
+      halo(ctx, env, w, () => {
         ctx.beginPath();
         P.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
       });
@@ -254,7 +253,10 @@ export function paintShape(
       anchor = P[0];
       ctx.save();
       ctx.beginPath();
-      ctx.arc(P[0][0], P[0][1], 4, 0, Math.PI * 2);
+      ctx.arc(P[0][0], P[0][1], 3.5, 0, Math.PI * 2);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = env.tokens.overlay.halo;
+      ctx.stroke();
       ctx.fillStyle = colour;
       ctx.fill();
       ctx.restore();
@@ -266,10 +268,10 @@ export function paintShape(
       ctx.beginPath();
       ctx.rect(-10, -10, ctx.canvas.width + 20, ctx.canvas.height + 20);
       ctx.arc(P[0][0], P[0][1], r, 0, Math.PI * 2, true);
-      ctx.fillStyle = "rgba(0,0,0,0.55)";
+      ctx.fillStyle = env.tokens.overlay.spotlight;
       ctx.fill("evenodd");
       ctx.restore();
-      halo(ctx, colour, 1.75, () => {
+      halo(ctx, env, 1.5, () => {
         ctx.beginPath();
         ctx.arc(P[0][0], P[0][1], r, 0, Math.PI * 2);
       });
@@ -279,7 +281,7 @@ export function paintShape(
     case "magnifier": {
       if (P.length < 2) return;
       const r = Math.max(24, Math.hypot(P[1][0] - P[0][0], P[1][1] - P[0][1]));
-      paintLoupe(ctx, P[0], r, 2, env.paintSource, colour);
+      paintLoupe(ctx, P[0], r, 2, env.paintSource, colour, env.tokens.overlay.halo);
       anchor = [P[0][0] + r * 0.7, P[0][1] - r * 0.7];
       break;
     }
@@ -293,7 +295,7 @@ export function paintShape(
         const L = Math.hypot(ux, uy) || 1;
         halo(
           ctx,
-          colour,
+          env,
           1.5,
           () => {
             ctx.beginPath();
@@ -304,7 +306,7 @@ export function paintShape(
         );
       }
       if (P.length >= 2) {
-        halo(ctx, colour, w, () => {
+        halo(ctx, env, w, () => {
           ctx.beginPath();
           ctx.moveTo(P[0][0], P[0][1]);
           ctx.lineTo(P[1][0], P[1][1]);
@@ -315,20 +317,28 @@ export function paintShape(
     }
   }
   if (selected) {
+    // Small square handles: white on the halo.
     ctx.save();
+    const hs = 7;
     for (const p of P.slice(0, s.type === "freehand" ? 1 : P.length)) {
-      ctx.beginPath();
-      ctx.arc(p[0], p[1], 6, 0, Math.PI * 2);
-      ctx.fillStyle = env.tokens.bg0;
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = env.tokens.accent;
-      ctx.stroke();
+      ctx.fillStyle = env.tokens.overlay.halo;
+      ctx.fillRect(p[0] - hs / 2 - 1.5, p[1] - hs / 2 - 1.5, hs + 3, hs + 3);
+      ctx.fillStyle = colour;
+      ctx.fillRect(p[0] - hs / 2, p[1] - hs / 2, hs, hs);
     }
     ctx.restore();
   }
-  const lines = shapeReadout(s, ptsV, env);
-  if (lines) chips.push({ anchor, lines, edge: colour, priority: selected ? 10 : 5 });
+  const readout = shapeReadout(s, ptsV, env);
+  if (!readout) return;
+  // Keep the label off the tapped points; an angle's label goes on the far side of its vertex from the arms.
+  const clearOf = s.type === "freehand" ? [P[0], P[P.length - 1]] : P;
+  let away: P2 | undefined;
+  if (s.type === "angle" && P.length >= 3) {
+    const dx = P[1][0] - (P[0][0] + P[2][0]) / 2, dy = P[1][1] - (P[0][1] + P[2][1]) / 2;
+    const len = Math.hypot(dx, dy);
+    away = len > 1 ? [dx / len, dy / len] : [0, -1];
+  }
+  chips.push({ anchor, ...readout, clearOf, away, priority: selected ? 10 : 5 });
 }
 
 /** A circular loupe at `center` (stage px) showing the source image at `factor` times. */
@@ -338,7 +348,8 @@ export function paintLoupe(
   r: number,
   factor: number,
   paintSource: (ctx: CanvasRenderingContext2D) => void,
-  edge: string
+  edge: string,
+  haloColour: string
 ) {
   ctx.save();
   ctx.beginPath();
@@ -352,8 +363,8 @@ export function paintLoupe(
   ctx.save();
   ctx.beginPath();
   ctx.arc(center[0], center[1], r, 0, Math.PI * 2);
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = "rgba(0,0,0,0.6)";
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = haloColour;
   ctx.stroke();
   ctx.lineWidth = 2;
   ctx.strokeStyle = edge;

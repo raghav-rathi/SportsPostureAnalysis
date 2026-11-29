@@ -61,13 +61,13 @@ export function FpsPrompt({ deliveryId, question, className }: { deliveryId: str
   };
 
   return (
-    <section aria-labelledby={`fps-q-${deliveryId}`} className={cx("rounded-control border border-info/40 bg-info/10 p-4", className)}>
+    <section aria-labelledby={`fps-q-${deliveryId}`} className={cx("rounded-control border border-line-2 bg-surface-2 p-4", className)}>
       <p id={`fps-q-${deliveryId}`} className="flex items-start gap-2 text-base text-ink-1">
-        <Gauge size={18} strokeWidth={1.75} className="mt-0.5 shrink-0 text-info" aria-hidden />
+        <Gauge size={16} strokeWidth={1.5} className="mt-0.5 shrink-0 text-ink-1" aria-hidden />
         {question.message}
       </p>
       {question.analysedAt ? (
-        <p className="mt-1 pl-[26px] text-sm text-ink-2">
+        <p className="mt-1 pl-6 text-sm text-ink-2">
           The analysis used <span className="tabular">{Math.round(question.analysedAt)} fps</span>. Timings and speeds depend on it.
         </p>
       ) : null}
@@ -81,11 +81,11 @@ export function FpsPrompt({ deliveryId, question, className }: { deliveryId: str
       </div>
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <NumberStepper label="Frame rate" value={fps} onChange={setFps} min={10} max={1000} step={30} unit="fps" className="w-48" />
-        <Button variant="primary" disabled={!fps || fps < 10} loading={confirm.isPending} onClick={submit}>
+        <Button variant="secondary" disabled={!fps || fps < 10} loading={confirm.isPending} onClick={submit}>
           {fps ? `Use ${fps} fps` : "Use this rate"}
         </Button>
       </div>
-      {confirm.error ? <p className="mt-2 text-sm text-negative">{errorMessage(confirm.error)}</p> : null}
+      {confirm.error ? <p className="mt-2 text-sm text-ink-1">{errorMessage(confirm.error)}</p> : null}
     </section>
   );
 }

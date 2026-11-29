@@ -1,6 +1,6 @@
 /**
- * The bodies in the scene: the primary mannequin, the ghost (cyan wireframe or dashed outline), strobe
- * poses, and event markers on the ground. All pose updates happen in `useFrame` (render on demand).
+ * The bodies in the scene: the primary mannequin, the ghost (a translucent body or a dashed outline),
+ * strobe poses, and event markers on the ground. All pose updates happen in `useFrame` (render on demand).
  */
 import { type MutableRefObject, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
@@ -11,7 +11,7 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import type { BowlingArm, EventKey, TelemetryV2 } from "../../lib/types";
 import type { ThemeTokens } from "../../ui/tokens";
 import { type BodyGeometries, MannequinRig } from "./body";
-import { BodyMaterials, createGhostWire, createStrobeMaterial } from "./materials";
+import { BodyMaterials, createGhostMaterial, createStrobeMaterial } from "./materials";
 import { J, type JointName, type Pose, finite3, sides } from "./skeleton";
 import type { DiffHeat, PitchEventFrames } from "./types";
 import { noRaycast, useDisposable } from "./util";
@@ -29,36 +29,51 @@ export function PrimaryBody({
   arm,
   tokens,
   heat,
+  plain,
   getPose,
 }: {
   geo: BodyGeometries;
   arm: BowlingArm;
   tokens: ThemeTokens;
   heat: DiffHeat | null;
+  /** No green bowling arm (Compare: A grey, B green). */
+  plain: boolean;
   getPose: () => Pose | null;
 }) {
   const invalidate = useThree((s) => s.invalidate);
   const mats = useDisposable(() => new BodyMaterials(), []);
   const rig = useRig(geo, arm, true);
   useLayoutEffect(() => {
-    mats.setColours(tokens, heat);
+    mats.setColours(tokens, heat, plain);
     rig.applyMaterials((slot) => mats.get(slot));
     invalidate();
-  }, [mats, rig, tokens, heat, invalidate]);
+  }, [mats, rig, tokens, heat, plain, invalidate]);
   useFrame(() => {
     rig.update(getPose());
   });
   return <primitive object={rig.group} />;
 }
 
-export function GhostWire({ geo, arm, tokens, getPose }: { geo: BodyGeometries; arm: BowlingArm; tokens: ThemeTokens; getPose: () => Pose | null }) {
+export function GhostBody({
+  geo,
+  arm,
+  tokens,
+  tone,
+  getPose,
+}: {
+  geo: BodyGeometries;
+  arm: BowlingArm;
+  tokens: ThemeTokens;
+  tone: "neutral" | "green";
+  getPose: () => Pose | null;
+}) {
   const invalidate = useThree((s) => s.invalidate);
-  const wire = useDisposable(() => createGhostWire(tokens), [tokens]);
+  const mat = useDisposable(() => createGhostMaterial(tokens, tone), [tokens, tone]);
   const rig = useRig(geo, arm, false);
   useLayoutEffect(() => {
-    rig.applyMaterials((_slot, accent) => (accent ? null : wire));
+    rig.applyMaterials((_slot, accent) => (accent ? null : mat));
     invalidate();
-  }, [rig, wire, invalidate]);
+  }, [rig, mat, invalidate]);
   useFrame(() => {
     rig.update(getPose());
   });
@@ -103,7 +118,7 @@ const OUTLINE_SEGS = OUTLINE_BONES.length + HEAD_SEGS;
 const _camX = new Vector3();
 const _camY = new Vector3();
 
-export function GhostOutline({ tokens, getPose }: { tokens: ThemeTokens; getPose: () => Pose | null }) {
+export function GhostOutline({ tokens, tone, getPose }: { tokens: ThemeTokens; tone: "neutral" | "green"; getPose: () => Pose | null }) {
   const line = useMemo(() => {
     const geometry = new LineSegmentsGeometry();
     geometry.setPositions(new Float32Array(OUTLINE_SEGS * 6));
@@ -125,8 +140,8 @@ export function GhostOutline({ tokens, getPose }: { tokens: ThemeTokens; getPose
     return l;
   }, []);
   useEffect(() => {
-    line.material.color.set(tokens.data.ghost);
-  }, [line, tokens]);
+    line.material.color.set(tone === "green" ? tokens.data.arm : tokens.stage3d.ghost);
+  }, [line, tokens, tone]);
   useEffect(
     () => () => {
       line.geometry.dispose();
@@ -253,10 +268,14 @@ export function EventMarkers({
       const el = labelRefs.current[m.key];
       if (!el) return;
       _proj.set(m.pos[0], m.key === "br" ? m.pos[1] + 0.09 : 0.02, m.pos[2]).project(camera);
-      const visible = _proj.z > -1 && _proj.z < 1 && Math.abs(_proj.x) < 1.1 && Math.abs(_proj.y) < 1.1;
-      el.style.visibility = visible ? "visible" : "hidden";
+      const x = ((_proj.x + 1) / 2) * size.width;
+      const y = ((1 - _proj.y) / 2) * size.height;
+      // The stamp sits centred above its point; hide it rather than let the pane edge cut it.
+      const w = el.offsetWidth, h = el.offsetHeight, pad = 4;
+      const inside = x - w / 2 >= pad && x + w / 2 <= size.width - pad && y - 1.3 * h >= pad && y - 0.3 * h <= size.height - pad;
+      el.style.visibility = _proj.z > -1 && _proj.z < 1 && inside ? "visible" : "hidden";
       el.style.opacity = past ? "1" : "0.6";
-      el.style.transform = `translate(${((_proj.x + 1) / 2) * size.width}px, ${((1 - _proj.y) / 2) * size.height}px) translate(-50%, -130%)`;
+      el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -130%)`;
     });
   });
 

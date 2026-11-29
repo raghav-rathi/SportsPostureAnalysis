@@ -26,7 +26,8 @@ export interface PitchGhostData {
   hold?: number;
 }
 
-export type PitchGhost = PitchGhostData & { style?: "wireframe" | "outline"; visible?: boolean };
+/** `style`: a translucent body ("wireframe", the v6 name) or a dashed outline. `tone`: grey, or green for Compare's ball B. */
+export type PitchGhost = PitchGhostData & { style?: "wireframe" | "outline"; visible?: boolean; tone?: "neutral" | "green" };
 
 export interface DiffHeat {
   /**

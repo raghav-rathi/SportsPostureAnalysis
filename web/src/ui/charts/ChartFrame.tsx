@@ -101,7 +101,7 @@ export function ChartFrame({
   return (
     <div ref={ref} className={cx("relative w-full select-none", className)}>
       {outerWidth > 0 ? (
-        <svg width={outerWidth} height={height} role="img" aria-label={ariaLabel} className="block overflow-visible">
+        <svg width={outerWidth} height={height} role="img" aria-label={ariaLabel} className="spa-chart block overflow-visible">
           <g transform={`translate(${margin.left},${margin.top})`}>
             {!bare ? (
               <g aria-hidden="true">
@@ -113,7 +113,7 @@ export function ChartFrame({
                     </text>
                   </g>
                 ))}
-                <line x1={0} x2={width} y1={innerHeight} y2={innerHeight} stroke="var(--line-2)" />
+                <line x1={0} x2={width} y1={innerHeight} y2={innerHeight} stroke="var(--line-1)" />
                 {x.ticks(xTicks).map((t) => (
                   <text key={`x${t}`} x={x(t)} y={innerHeight + 18} textAnchor="middle" fontSize={12} fill="var(--ink-3)" className="tabular">
                     {xFormat(t)}
@@ -132,7 +132,7 @@ export function ChartFrame({
                 if (!Number.isFinite(px) || px < 0 || px > width) return null;
                 return (
                   <g key={`${ev.label}${i}`}>
-                    <line x1={px} x2={px} y1={0} y2={innerHeight} stroke="var(--line-3)" strokeDasharray="3 3" />
+                    <line x1={px} x2={px} y1={0} y2={innerHeight} stroke="var(--line-2)" strokeDasharray="3 3" />
                     {!bare ? (
                       <text x={px + 3} y={-6} fontSize={12} fill="var(--ink-3)">
                         {ev.label}
@@ -144,15 +144,10 @@ export function ChartFrame({
             </g>
             {children(ctx)}
             {playhead !== null && Number.isFinite(x(playhead)) ? (
-              <line
-                aria-hidden="true"
-                x1={x(playhead)}
-                x2={x(playhead)}
-                y1={-4}
-                y2={innerHeight}
-                stroke="var(--accent-line)"
-                strokeWidth={2}
-              />
+              <g aria-hidden="true" transform={`translate(${x(playhead)},0)`}>
+                <line y1={-2} y2={innerHeight} stroke="var(--ink-1)" strokeWidth={1.5} />
+                <path d="M-5 -8 5 -8 0 0z" fill="var(--glyph)" />
+              </g>
             ) : null}
             <rect
               width={width}
@@ -198,7 +193,7 @@ export function ChartTooltip({ x, y, width, children }: { x: number; y: number; 
   const left = Math.min(Math.max(0, x + 10), Math.max(0, width - 180));
   return (
     <div
-      className="absolute z-10 w-max max-w-[220px] rounded-chip border border-line-2 bg-surface-4 px-2.5 py-1.5 text-caption text-ink-1 shadow-pop"
+      className="pop-surface absolute z-10 w-max max-w-[220px] px-2.5 py-1.5 text-caption text-ink-1"
       style={{ left, top: Math.max(0, y - 8) }}
     >
       {children}

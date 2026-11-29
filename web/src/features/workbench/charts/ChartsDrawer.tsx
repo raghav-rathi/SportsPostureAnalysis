@@ -1,14 +1,13 @@
 /**
  * Charts drawer under the timeline (spec 8.6): Angles, Sequence and Phases, all on the one clock.
- * Collapsed it is a 32 px bar of tabs; open it is 220 px. Picking a tab while collapsed opens it.
+ * Closed it is one bar labelled "Charts"; open it is 220 px with the chart tabs beside the label.
  */
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronUp } from "lucide-react";
 import { usePlayback } from "../../../lib/playback";
 import { persistedStore } from "../../../lib/storage";
 import type { EventKey, MetricEstimate } from "../../../lib/types";
 import { useVocabulary } from "../../../lib/vocabulary";
-import { KinematicLanes, Refusal, StackedPhaseBar, TimeSeries, cx, type ChartEvent, type KinematicLane, type Phase, type PhaseReference, type SeriesColour } from "../../../ui";
+import { KinematicLanes, Refusal, StackedPhaseBar, TimeSeries, Triangle, cx, type ChartEvent, type KinematicLane, type Phase, type PhaseReference, type SeriesColour } from "../../../ui";
 import { useWorkbench } from "../WorkbenchContext";
 import { frameTimesRel, isMeasured, metricMap, nearestFrame } from "../inspector/model";
 
@@ -29,37 +28,36 @@ export function ChartsDrawer({ open, onOpenChange }: ChartsDrawerProps) {
   const tab = tabStore.use();
   const { usable } = useWorkbench();
   return (
-    <section aria-label="Charts" className={cx("flex flex-col border-t border-line-1 bg-surface-1", open ? "h-[220px]" : "h-8")}>
-      <div className="flex h-8 shrink-0 items-center gap-1 px-2">
-        <div role="tablist" aria-label="Chart" className="flex items-center gap-0.5">
-          {TABS.map((t) => (
-            <button
-              key={t.value}
-              type="button"
-              role="tab"
-              aria-selected={open && tab === t.value}
-              onClick={() => {
-                tabStore.set(t.value);
-                if (!open) onOpenChange(true);
-              }}
-              className={cx(
-                "h-7 rounded-chip px-2.5 text-sm font-medium transition-colors duration-fast ease-std coarse:min-h-target",
-                open && tab === t.value ? "bg-surface-4 text-ink-1" : "text-ink-3 hover:text-ink-1"
-              )}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+    <section aria-label="Charts" className={cx("flex shrink-0 flex-col border-t border-line-1", open ? "h-[220px]" : "h-9")}>
+      <div className="flex h-9 shrink-0 items-center gap-3">
         <button
           type="button"
           onClick={() => onOpenChange(!open)}
           aria-expanded={open}
-          aria-label={open ? "Hide charts" : "Show charts"}
-          className="ml-auto grid h-7 w-7 place-items-center rounded-chip text-ink-3 hover:bg-surface-3 hover:text-ink-1 coarse:min-h-target coarse:min-w-target"
+          className="inline-flex min-h-target items-center gap-2 text-base text-ink-2 transition-colors duration-fast ease-std hover:text-ink-1"
         >
-          {open ? <ChevronDown size={16} strokeWidth={1.75} /> : <ChevronUp size={16} strokeWidth={1.75} />}
+          <Triangle size={8} direction={open ? "down" : "right"} />
+          Charts
         </button>
+        {open ? (
+          <div role="tablist" aria-label="Chart" className="flex items-center gap-0.5">
+            {TABS.map((t) => (
+              <button
+                key={t.value}
+                type="button"
+                role="tab"
+                aria-selected={tab === t.value}
+                onClick={() => tabStore.set(t.value)}
+                className={cx(
+                  "h-7 rounded-control px-2.5 text-sm transition-colors duration-fast ease-std coarse:min-h-target",
+                  tab === t.value ? "bg-surface-4 text-ink-1" : "text-ink-3 hover:text-ink-1"
+                )}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
       {open ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2" role="tabpanel">

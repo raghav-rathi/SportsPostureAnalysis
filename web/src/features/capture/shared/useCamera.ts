@@ -12,15 +12,15 @@ function cameraFailure(err: unknown): CameraFailure {
   if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia)
     return {
       reason: "This browser cannot open a camera here.",
-      fix: "Open the studio over https or on this computer (localhost), or film with your phone's camera app and use Upload clips.",
+      fix: "Open the studio over a secure link or on this computer, or film with your phone's camera app and choose Upload a clip.",
     };
   if (name === "NotAllowedError" || name === "SecurityError")
     return { reason: "Camera access was blocked.", fix: "Allow the camera for this site in your browser settings, then press Start camera again." };
   if (name === "NotFoundError" || name === "OverconstrainedError")
-    return { reason: "No camera was found on this device.", fix: "Plug in a camera, or film with your phone's camera app and use Upload clips." };
+    return { reason: "No camera was found on this device.", fix: "Plug in a camera, or film with your phone's camera app and choose Upload a clip." };
   if (name === "NotReadableError" || name === "AbortError")
     return { reason: "Another app is using the camera.", fix: "Close other apps or tabs that use the camera, then try again." };
-  return { reason: "The camera could not start.", fix: "Try again, or film with your phone's camera app and use Upload clips." };
+  return { reason: "The camera could not start.", fix: "Try again, or film with your phone's camera app and choose Upload a clip." };
 }
 
 /**

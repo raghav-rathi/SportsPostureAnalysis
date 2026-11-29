@@ -15,6 +15,7 @@ import type {
   MetricPhase,
   TelemetryV2,
 } from "../../../lib/types";
+import { dropSuperseded } from "../../../lib/metrics";
 import { EVENT_ORDER, PHASE_ORDER, eventTitle } from "../../../lib/vocabulary";
 
 export type EventFrames = Record<EventKey, number | null>;
@@ -217,9 +218,12 @@ export function closestCall(detail: BallPayload): { title: string; explanation: 
   return { title: t.title, explanation: t.plain_explanation, whatToTry: t.what_to_try };
 }
 
-/** Three to six key numbers: the focus metric, metrics with a backend verdict, then the rest of the measured ones. */
-export function keyMetrics(detail: BallPayload, focusKey: string | null, max = 6): MetricEstimate[] {
-  const all = mergedMetrics(detail).filter(isMeasured);
+/**
+ * Three to six key numbers: the focus metric, metrics with a backend verdict, then the rest of the measured ones.
+ * With the dictionary, an older key for the same quantity is left out so no number shows twice.
+ */
+export function keyMetrics(detail: BallPayload, focusKey: string | null, max = 6, dict?: MetricDictionaryEntry[]): MetricEstimate[] {
+  const all = dropSuperseded(mergedMetrics(detail), dict, (m) => m.key, isMeasured).filter(isMeasured);
   const story = detail.story;
   const priority = new Map<string, number>();
   if (focusKey) priority.set(focusKey, 0);

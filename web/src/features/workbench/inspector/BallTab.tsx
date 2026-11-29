@@ -193,13 +193,13 @@ function MarkBounce({ hasBall }: { hasBall: boolean }) {
     >
       <ol className="flex flex-col gap-2 text-sm text-ink-2">
         <li className="flex gap-2">
-          <span className="tabular font-semibold text-ink-1">1</span>Step to the landing frame with the arrow keys or the timeline.
+          <span className="tabular font-medium text-ink-1">1</span>Step to the landing frame with the arrow keys or the timeline.
         </li>
         <li className="flex gap-2">
-          <span className="tabular font-semibold text-ink-1">2</span>Tap the ball where it touches the pitch, or use the suggestion.
+          <span className="tabular font-medium text-ink-1">2</span>Tap the ball where it touches the pitch, or use the suggestion.
         </li>
         <li className="flex gap-2">
-          <span className="tabular font-semibold text-ink-1">3</span>Confirm.
+          <span className="tabular font-medium text-ink-1">3</span>Confirm.
         </li>
       </ol>
       <div className="flex flex-col gap-2 rounded-card border border-accent-line/40 bg-accent-soft p-3" aria-live="polite">
@@ -274,7 +274,7 @@ function BallResult({ ball }: { ball: BallAnalysis }) {
       ) : null}
       {zone ? (
         <p className="text-base text-ink-1">
-          Length: <span className="font-semibold">{zone.label}</span>
+          Length: <span className="font-medium">{zone.label}</span>
           <span className="block text-sm text-ink-3">{LENGTH_ZONE_NOTE} Named only because the whole range sits in this zone.</span>
         </p>
       ) : null}

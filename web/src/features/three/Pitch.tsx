@@ -1,15 +1,10 @@
 /**
- * The ground: a to-scale pitch for calibrated clips (Laws 6 to 8), or a bowler-centred studio floor with a
- * 1 m grid. Ground colours are unlit so they match the tokens; a shadow catcher sits on top.
+ * The ground, drawn on paper (spec 3.6): a white floor with a 1 m hairline grid (major line every 5 m),
+ * plus a to-scale pitch for calibrated clips (Laws 6 to 8): the strip outlined in a hairline, ink creases,
+ * plain grey stumps and bails. Ground colours are unlit so they match the tokens; a shadow catcher sits on
+ * top.
  */
-import {
-  BufferGeometry,
-  CanvasTexture,
-  Float32BufferAttribute,
-  LinearFilter,
-  RepeatWrapping,
-  SRGBColorSpace,
-} from "three";
+import { BufferGeometry, Float32BufferAttribute } from "three";
 import type { ThemeTokens } from "../../ui/tokens";
 import { noRaycast, useDisposable } from "./util";
 
@@ -21,64 +16,30 @@ const POPPING = 1.22;
 const POPPING_HALF = 1.83;
 const RETURN_HALF = 1.32;
 const RETURN_BACK = 2.44;
-const CREASE_W = 0.05;
+/** Crease lines drawn thin (about 2 cm) so they read as lines, not bars. */
+const CREASE_W = 0.02;
+const CREASE_OPACITY = 0.7;
 const STUMP_H = 0.7112;
-/** Wicket 9 in wide: outer stumps centred 4.5 in less one radius from the middle stump. */
-const STUMP_R = 0.018;
+/** Wicket 9 in wide: stumps 3.7 cm across, the outer ones centred one radius in from each edge. */
+const STUMP_R = 0.0185;
 const STUMP_Z = 0.2286 / 2 - STUMP_R;
 const BAIL_LEN = 0.1095;
 const BAIL_R = 0.0085;
 /** Prepared strip beyond each bowling crease. */
 const STRIP_OVERRUN = 3.2;
 
-/** Mowing stripes across the strip, with a fine grain so it reads as turf up close. */
-function turfTexture(tokens: ThemeTokens): CanvasTexture {
-  const c = document.createElement("canvas");
-  c.width = 1024;
-  c.height = 128;
-  const g = c.getContext("2d")!;
-  const bands = 18;
-  for (let i = 0; i < bands; i++) {
-    g.fillStyle = i % 2 ? tokens.stage3d.turfStripe : tokens.stage3d.turf;
-    g.fillRect((i * c.width) / bands, 0, c.width / bands + 1, c.height);
-  }
-  // Deterministic grain.
-  let seed = 7;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  g.globalAlpha = tokens.dark ? 0.08 : 0.06;
-  for (let i = 0; i < 9000; i++) {
-    g.fillStyle = rnd() > 0.5 ? tokens.stage3d.turfStripe : tokens.stage3d.turf;
-    g.fillRect(rnd() * c.width, rnd() * c.height, 2, 1);
-  }
-  g.globalAlpha = 1;
-  const t = new CanvasTexture(c);
-  t.colorSpace = SRGBColorSpace;
-  t.anisotropy = 8;
-  t.minFilter = LinearFilter;
-  return t;
-}
-
-function outfieldTexture(tokens: ThemeTokens): CanvasTexture {
-  const c = document.createElement("canvas");
-  c.width = 64;
-  c.height = 4;
-  const g = c.getContext("2d")!;
-  g.fillStyle = tokens.stage3d.outfield;
-  g.fillRect(0, 0, 32, 4);
-  g.fillStyle = tokens.stage3d.outfieldStripe;
-  g.fillRect(32, 0, 32, 4);
-  const t = new CanvasTexture(c);
-  t.colorSpace = SRGBColorSpace;
-  t.wrapS = RepeatWrapping;
-  t.wrapT = RepeatWrapping;
-  t.anisotropy = 8;
-  return t;
+/** Hairline outline of the prepared strip. */
+function stripOutline(): BufferGeometry {
+  const x0 = -STRIP_OVERRUN, x1 = PITCH_LEN + STRIP_OVERRUN, z = PITCH_HALF_WIDTH;
+  const g = new BufferGeometry();
+  g.setAttribute("position", new Float32BufferAttribute([x0, 0, -z, x1, 0, -z, x1, 0, -z, x1, 0, z, x1, 0, z, x0, 0, z, x0, 0, z, x0, 0, -z], 3));
+  return g;
 }
 
 const Strip = ({ x0, x1, z0, z1, color, y }: { x0: number; x1: number; z0: number; z1: number; color: string; y: number }) => (
   <mesh position={[(x0 + x1) / 2, y, (z0 + z1) / 2]} rotation={[-Math.PI / 2, 0, 0]} raycast={noRaycast}>
     <planeGeometry args={[Math.abs(x1 - x0), Math.abs(z1 - z0)]} />
-    <meshBasicMaterial color={color} toneMapped={false} polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-2} />
+    <meshBasicMaterial color={color} transparent opacity={CREASE_OPACITY} depthWrite={false} toneMapped={false} polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-2} />
   </mesh>
 );
 
@@ -106,15 +67,15 @@ function Wicket({ x, tokens }: { x: number; tokens: ThemeTokens }) {
   return (
     <group position={[x, 0, 0]}>
       {[-STUMP_Z, 0, STUMP_Z].map((z) => (
-        <mesh key={z} position={[0, STUMP_H / 2, z]} castShadow raycast={noRaycast}>
-          <cylinderGeometry args={[STUMP_R * 0.96, STUMP_R, STUMP_H, 20]} />
-          <meshStandardMaterial color={tokens.stage3d.stump} roughness={0.5} />
+        <mesh key={z} position={[0, STUMP_H / 2, z]} raycast={noRaycast}>
+          <cylinderGeometry args={[STUMP_R, STUMP_R, STUMP_H, 20]} />
+          <meshStandardMaterial color={tokens.stage3d.stump} roughness={0.8} />
         </mesh>
       ))}
       {[-STUMP_Z / 2, STUMP_Z / 2].map((z) => (
-        <mesh key={`b${z}`} position={[0, STUMP_H + BAIL_R, z]} rotation={[Math.PI / 2, 0, 0]} castShadow raycast={noRaycast}>
+        <mesh key={`b${z}`} position={[0, STUMP_H + BAIL_R, z]} rotation={[Math.PI / 2, 0, 0]} raycast={noRaycast}>
           <capsuleGeometry args={[BAIL_R, BAIL_LEN - 2 * BAIL_R, 4, 12]} />
-          <meshStandardMaterial color={tokens.stage3d.bail} roughness={0.45} />
+          <meshStandardMaterial color={tokens.stage3d.bail} roughness={0.8} />
         </mesh>
       ))}
     </group>
@@ -148,47 +109,40 @@ export interface GroundProps {
 
 export function Ground({ tokens, calibrated, focus, shadowOpacity }: GroundProps) {
   const [fx, fz] = focus;
-  const turf = useDisposable(() => turfTexture(tokens), [tokens]);
-  const outfield = useDisposable(() => {
-    const t = outfieldTexture(tokens);
-    t.repeat.set(25, 1);
-    return t;
-  }, [tokens]);
-  const gridMinor = useDisposable(() => gridGeometry(fx, fz, 40, false), [fx, fz]);
-  const gridMajor = useDisposable(() => gridGeometry(fx, fz, 40, true), [fx, fz]);
+  // Calibrated clips centre the grid on the pitch so it covers both wickets.
+  const [gx, gz] = calibrated ? [PITCH_LEN / 2, 0] : [fx, fz];
+  const gridMinor = useDisposable(() => gridGeometry(gx, gz, 50, false), [gx, gz]);
+  const gridMajor = useDisposable(() => gridGeometry(gx, gz, 50, true), [gx, gz]);
+  const outline = useDisposable(stripOutline, []);
   const s = tokens.stage3d;
 
   return (
     <group>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[gx, -0.004, gz]} raycast={noRaycast}>
+        <planeGeometry args={[400, 400]} />
+        <meshBasicMaterial color={s.floor} toneMapped={false} />
+      </mesh>
+      <lineSegments geometry={gridMinor} position={[0, 0.001, 0]} raycast={noRaycast}>
+        <lineBasicMaterial color={s.gridMinor} toneMapped={false} />
+      </lineSegments>
+      <lineSegments geometry={gridMajor} position={[0, 0.0015, 0]} raycast={noRaycast}>
+        <lineBasicMaterial color={s.gridMajor} toneMapped={false} />
+      </lineSegments>
       {calibrated ? (
         <>
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[PITCH_LEN / 2, -0.004, 0]} raycast={noRaycast}>
-            <planeGeometry args={[400, 400]} />
-            <meshBasicMaterial map={outfield} toneMapped={false} />
-          </mesh>
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[PITCH_LEN / 2, 0, 0]} raycast={noRaycast}>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[PITCH_LEN / 2, 0.002, 0]} raycast={noRaycast}>
             <planeGeometry args={[PITCH_LEN + 2 * STRIP_OVERRUN, PITCH_HALF_WIDTH * 2]} />
-            <meshBasicMaterial map={turf} toneMapped={false} polygonOffset polygonOffsetFactor={-1} polygonOffsetUnits={-1} />
+            <meshBasicMaterial color={s.turf} toneMapped={false} polygonOffset polygonOffsetFactor={-1} polygonOffsetUnits={-1} />
           </mesh>
+          <lineSegments geometry={outline} position={[0, 0.003, 0]} raycast={noRaycast}>
+            <lineBasicMaterial color={s.gridMajor} toneMapped={false} />
+          </lineSegments>
           <Creases end="bowler" color={s.crease} />
           <Creases end="striker" color={s.crease} />
           <Wicket x={0} tokens={tokens} />
           <Wicket x={PITCH_LEN} tokens={tokens} />
         </>
-      ) : (
-        <>
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[fx, -0.004, fz]} raycast={noRaycast}>
-            <planeGeometry args={[400, 400]} />
-            <meshBasicMaterial color={s.floor} toneMapped={false} />
-          </mesh>
-          <lineSegments geometry={gridMinor} position={[0, 0.001, 0]} raycast={noRaycast}>
-            <lineBasicMaterial color={s.gridMinor} toneMapped={false} />
-          </lineSegments>
-          <lineSegments geometry={gridMajor} position={[0, 0.0015, 0]} raycast={noRaycast}>
-            <lineBasicMaterial color={s.gridMajor} toneMapped={false} />
-          </lineSegments>
-        </>
-      )}
+      ) : null}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[fx, 0.006, fz]} receiveShadow raycast={noRaycast}>
         <planeGeometry args={[40, 40]} />
         <shadowMaterial color={s.shadow} transparent opacity={shadowOpacity} depthWrite={false} />

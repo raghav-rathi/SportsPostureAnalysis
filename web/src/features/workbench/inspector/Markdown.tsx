@@ -20,7 +20,7 @@ function inline(text: string, keyBase: string): ReactNode[] {
     const tok = m[0];
     const k = `${keyBase}-${i++}`;
     if (m[1]) out.push(<code key={k} className="rounded-[4px] bg-surface-4 px-1 font-mono text-[0.92em]">{tok.slice(1, -1)}</code>);
-    else if (m[2]) out.push(<strong key={k} className="font-semibold text-ink-1">{inline(tok.slice(2, -2), k)}</strong>);
+    else if (m[2]) out.push(<strong key={k} className="font-medium text-ink-1">{inline(tok.slice(2, -2), k)}</strong>);
     else if (m[3] || m[4]) out.push(<em key={k}>{inline(tok.slice(1, -1), k)}</em>);
     else if (m[5]) {
       const label = tok.slice(1, tok.indexOf("]"));

@@ -27,9 +27,9 @@ const TONE: Record<Grade, string> = {
   high: "text-ink-1",
   fair: "text-ink-1",
   moderate: "text-ink-1",
-  rough: "text-warning",
-  low: "text-warning",
-  unusable: "text-negative",
+  rough: "text-ink-1",
+  low: "text-ink-1",
+  unusable: "text-ink-1",
   unmeasurable: "text-ink-3",
   refused: "text-ink-3",
 };
@@ -58,11 +58,11 @@ export function ViewQuality({ grade, showWord = true, legend = false, className 
     >
       <span className="inline-flex h-3.5 items-end gap-[2px]" aria-hidden="true">
         {[0, 1, 2, 3].map((i) => (
-          <span key={i} className={cx("w-[3px] rounded-[1px]", i < n ? "bg-current" : "bg-line-3")} style={{ height: `${40 + i * 20}%` }} />
+          <span key={i} className={cx("w-[3px] rounded-[1px]", i < n ? "bg-current" : "bg-line-2")} style={{ height: `${40 + i * 20}%` }} />
         ))}
       </span>
       {showWord ? (
-        <span className="text-caption" aria-hidden="true">
+        <span className="text-label" aria-hidden="true">
           {WORD[grade]}
         </span>
       ) : null}

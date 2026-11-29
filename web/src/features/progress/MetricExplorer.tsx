@@ -1,32 +1,23 @@
 import { useMemo, type ReactNode } from "react";
-import { BookOpen } from "lucide-react";
 import { href, type FilmGuideSection } from "../../app/router";
-import { formatDate } from "../../lib/format";
+import { formatDate, useFormat } from "../../lib/format";
 import { useResearchView } from "../../lib/prefs";
+import { useBaseline } from "../../lib/queries";
 import type { BallView, MetricPhase } from "../../lib/types";
 import { PHASE_LABEL, PHASE_ORDER, VIEW_LABEL, viewTitle } from "../../lib/vocabulary";
-import { Card, ChangeBadge, Combobox, MetricValue, Refusal } from "../../ui";
+import { ChangeBadge, Combobox, Disclosure, MetricValue, Refusal, Skeleton } from "../../ui";
 import { TrackDots, type MetricTrack } from "./TrackDots";
 
 const UNLOCK_FOR_VIEW: Partial<Record<BallView, FilmGuideSection>> = { side_on: "side_on", behind: "behind", front_on: "front_on", fused: "dual" };
 
-/** The metric explorer (spec 7.6): any metric as a large chart with its eligibility note, definition and source. */
-export function MetricExplorer({
-  track,
-  tracks,
-  view,
-  xFormat,
-  onPick,
-}: {
-  track: MetricTrack;
-  tracks: MetricTrack[];
-  view: BallView | null;
-  xFormat: (v: number) => string;
-  onPick: (key: string) => void;
-  bowlerId: string;
-}) {
-  const research = useResearchView();
-  const d = track.dict;
+/** The published reference band of a track, when its definition matches. */
+export function referenceOf(track: MetricTrack) {
+  const r = track.dict?.reference;
+  return r && r.definition_match !== "different" && r.lo !== null && r.hi !== null ? r : null;
+}
+
+/** The metric picker, grouped by phase. */
+export function MetricPicker({ track, tracks, onPick }: { track: MetricTrack | null; tracks: MetricTrack[]; onPick: (key: string) => void }) {
   const options = useMemo(
     () =>
       [...tracks]
@@ -35,119 +26,138 @@ export function MetricExplorer({
           value: t.series.metric_key,
           label: t.label,
           group: PHASE_LABEL[(t.dict?.phase ?? t.series.phase ?? "session") as MetricPhase] ?? "Other",
-          description: t.points.length ? `${t.points.length} ball${t.points.length === 1 ? "" : "s"} measured` : "Not measured in this view",
+          description: t.points.length ? `${t.points.length} ball${t.points.length === 1 ? "" : "s"} measured` : "Not measured from this view",
         })),
     [tracks]
   );
+  return <Combobox label="Number" placeholder="Search the numbers" options={options} value={track?.series.metric_key ?? null} onChange={(v) => v && onPick(v)} className="min-w-0 flex-1" />;
+}
+
+/**
+ * One number over time: the latest value with its range, the chart, one sentence from the backend's change
+ * verdict for the latest ball, and "About this number".
+ */
+export function MetricExplorer({ track, view, xFormat }: { track: MetricTrack; view: BallView | null; xFormat: (v: number) => string }) {
+  const research = useResearchView();
+  const fmt = useFormat();
+  const refText = (r: { lo: number | null; hi: number | null }) => `${fmt.value(r.lo as number, track.series.unit)} to ${fmt.value(r.hi as number, track.series.unit)}`;
+  const d = track.dict;
   const latest = track.points[track.points.length - 1] ?? null;
-  const ref = d?.reference && d.reference.definition_match !== "different" && d.reference.lo !== null && d.reference.hi !== null ? d.reference : null;
+  const ref = referenceOf(track);
   const viewWord = view ? VIEW_LABEL[view] : "this view";
   const measurableHere = !d || !view || d.views.includes(view);
 
   return (
-    <Card as="section" aria-labelledby="explorer-title" flush>
-      <div className="flex flex-col gap-5 border-b border-line-1 p-5 lg:flex-row lg:items-start lg:justify-between">
-        <div className="min-w-0">
-          <div className="text-label text-ink-3">Metric explorer</div>
-          <h2 id="explorer-title" className="mt-1 text-headline text-ink-1">
-            {track.label}
-          </h2>
-          {research ? <p className="mt-1 font-mono text-caption text-ink-3">{track.series.metric_key}</p> : null}
-        </div>
-        <Combobox label="Pick a metric" hideLabel placeholder="Search metrics" options={options} value={track.series.metric_key} onChange={(v) => v && onPick(v)} className="w-full lg:w-80" />
-      </div>
+    <section aria-labelledby="explorer-title" className="flex flex-col gap-6">
+      <h2 id="explorer-title" className="sr-only">
+        {track.label}
+      </h2>
+      {research ? <p className="font-mono text-caption text-ink-3">{track.series.metric_key}</p> : null}
 
-      <div className="grid gap-0 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="flex min-w-0 flex-col gap-5 p-5">
-          {latest ? (
-            <div className="flex flex-wrap items-end justify-between gap-4">
-              <MetricValue
-                variant="hero"
-                metric={{ value: latest.value, ci_low: latest.ci_low, ci_high: latest.ci_high, unit: track.series.unit }}
-                label={`Latest ball, ${formatDate(latest.created_at)}`}
-              />
-              <div className="flex flex-col items-start gap-1 sm:items-end">
-                <ChangeBadge current={track.base.latest} previous={track.base.baseline} unit={track.series.unit} />
-                <span className="text-caption text-ink-3">
-                  {track.base.baseline
-                    ? `Latest session against the ${track.base.sessionsUsed} before it`
-                    : "Needs two earlier balls from this view for a baseline"}
-                </span>
-              </div>
-            </div>
+      {latest ? (
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <MetricValue
+            variant="hero"
+            metric={{ value: latest.value, ci_low: latest.ci_low, ci_high: latest.ci_high, unit: track.series.unit }}
+            label={`Latest ball, ${formatDate(latest.created_at)}`}
+          />
+          {ref ? (
+            <p className="text-sm text-ink-3">
+              Published range {refText(ref)}
+            </p>
           ) : null}
-
-          {track.points.length ? (
-            <TrackDots
-              track={track}
-              height={300}
-              xFormat={xFormat}
-              reference={ref ? { lo: ref.lo as number, hi: ref.hi as number, label: `Reference: ${ref.cohort}` } : null}
-            />
-          ) : (
-            <Refusal
-              reason={
-                measurableHere
-                  ? `Not measured on any ${viewWord} ball in this date range.`
-                  : `This metric cannot be measured from ${viewWord}. It needs ${d?.views.map((v) => VIEW_LABEL[v]).join(" or ")}.`
-              }
-              unlockHint={measurableHere ? "Film from the same angle with the whole action in frame." : undefined}
-              unlockSection={measurableHere ? (view ? UNLOCK_FOR_VIEW[view] : undefined) : d?.views[0] ? UNLOCK_FOR_VIEW[d.views[0]] : undefined}
-            />
-          )}
-
-          <p className="rounded-control bg-surface-1 px-4 py-3 text-sm text-ink-2">
-            <span className="font-medium text-ink-1">{track.points.length >= 2 ? "Ready to compare. " : "Not enough yet. "}</span>
-            {track.points.length >= 2
-              ? `${track.points.length} balls from ${viewWord}. ${track.series.eligibility_note}`
-              : `Needs 2 measured balls from ${viewWord}${track.points.length === 1 ? "; 1 so far" : ""}.`}{" "}
-            Session means are the dashed bars.
-          </p>
         </div>
+      ) : null}
 
-        <aside className="flex flex-col gap-4 border-t border-line-1 p-5 text-sm lg:border-l lg:border-t-0">
-          {d ? (
-            <>
-              <Fact title="What it is">{d.definition}</Fact>
-              {d.convention ? <Fact title="Sign and direction">{d.convention}</Fact> : null}
-              <Fact title="Views that measure it">
-                {d.views.length ? d.views.map((v) => viewTitle(v)).join(", ") : "None from video yet"}
-                {d.min_fps ? `, at ${d.min_fps} fps or more` : ""}
+      {track.points.length ? (
+        <TrackDots track={track} height={300} xFormat={xFormat} reference={ref ? { lo: ref.lo as number, hi: ref.hi as number, label: "Published range" } : null} />
+      ) : (
+        <Refusal
+          reason={
+            measurableHere
+              ? `Not measured on any ${viewWord} ball in these dates.`
+              : `This number cannot be measured from ${viewWord}. It needs ${d?.views.map((v) => VIEW_LABEL[v]).join(" or ")}.`
+          }
+          unlockHint={measurableHere ? "Film from the same spot with the whole action in frame." : undefined}
+          unlockSection={measurableHere ? (view ? UNLOCK_FOR_VIEW[view] : undefined) : d?.views[0] ? UNLOCK_FOR_VIEW[d.views[0]] : undefined}
+        />
+      )}
+
+      {latest ? <ChangeSentence track={track} deliveryId={latest.delivery_id} viewWord={viewWord} /> : null}
+
+      <Disclosure label="About this number">
+        {d ? (
+          <dl className="flex max-w-[72ch] flex-col gap-4 text-sm">
+            <Fact title="What it is">{d.definition}</Fact>
+            <Fact title="How to read it">
+              {d.convention ? `${d.convention} ` : ""}Each dot is one ball with its likely range. The dashed bars are session averages and the shaded band is your own recent baseline. {track.series.eligibility_note}
+            </Fact>
+            <Fact title="Views that measure it">
+              {d.views.length ? d.views.map((v) => viewTitle(v)).join(", ") : "None from video yet"}
+              {d.min_fps ? `, at ${d.min_fps} fps or more` : ""}. Only balls from the same view are compared.
+            </Fact>
+            <Fact title="Reference">
+              {ref
+                ? `${refText(ref)} (${ref.cohort})${ref.definition_match === "close" ? ". The definition is close, not identical." : "."}`
+                : "No published reference for this definition, so no status is given."}
+            </Fact>
+            {d.citations.length ? (
+              <Fact title="Sources">
+                <ul className="flex flex-col gap-1">
+                  {d.citations.slice(0, research ? undefined : 3).map((c) => (
+                    <li key={c}>{c}</li>
+                  ))}
+                </ul>
               </Fact>
-              {ref ? (
-                <Fact title="Reference band">
-                  {ref.lo} to {ref.hi} ({ref.cohort}){ref.definition_match === "close" ? ". Definition is close, not identical." : ""}
-                </Fact>
-              ) : (
-                <Fact title="Reference band">No validated reference for this definition, so no status is given.</Fact>
-              )}
-              {d.citations.length ? (
-                <Fact title="Source">
-                  <ul className="flex flex-col gap-1">
-                    {d.citations.slice(0, research ? undefined : 2).map((c) => (
-                      <li key={c}>{c}</li>
-                    ))}
-                  </ul>
-                </Fact>
-              ) : null}
-              <a href={href.metric(d.key)} className="inline-flex min-h-target items-center gap-1.5 font-medium text-ink-1 hover:underline">
-                <BookOpen size={15} strokeWidth={1.75} aria-hidden /> Full dictionary entry
-              </a>
-            </>
-          ) : (
-            <p className="text-ink-3">The dictionary has no entry for this metric yet.</p>
-          )}
-        </aside>
-      </div>
-    </Card>
+            ) : null}
+            <a href={href.metric(d.key)} className="self-start text-base text-ink-1 underline-offset-4 hover:underline">
+              Full entry in Help
+            </a>
+          </dl>
+        ) : (
+          <p className="text-sm text-ink-3">Help has no entry for this number yet.</p>
+        )}
+      </Disclosure>
+    </section>
   );
+}
+
+/** One plain sentence from the backend's change verdict: the latest ball against the bowler's earlier balls from the same view. */
+function ChangeSentence({ track, deliveryId, viewWord }: { track: MetricTrack; deliveryId: string; viewWord: string }) {
+  const fmt = useFormat();
+  const q = useBaseline(deliveryId);
+  if (q.isLoading) return <Skeleton width={420} height={24} />;
+  if (q.isError || !q.data) return <p className="text-lg text-ink-3">Could not load the change for this number. Reload the page to try again.</p>;
+  const m = q.data.metrics.find((x) => x.key === track.series.metric_key);
+  const n = m?.baseline.n ?? q.data.n_used;
+  const against = `your last ${n} ball${n === 1 ? "" : "s"} from ${viewWord}`;
+  let text: ReactNode;
+  if (!m) text = q.data.note ?? `The latest ball has no baseline for this number yet. It needs earlier balls from ${viewWord}.`;
+  else if ((m.change.verdict === "changed_up" || m.change.verdict === "changed_down") && m.change.delta !== null) {
+    const range = fmt.interval({ value: m.change.delta, ci_low: m.change.ci_low, ci_high: m.change.ci_high, unit: m.unit });
+    text = `Changed: the latest ball is ${fmt.delta(m.change.delta, m.unit)} on ${against}${range ? ` (${range})` : ""}.`;
+  } else if (m.change.verdict === "no_change") text = `No clear change yet. The latest ball is within the measurement noise of ${against}.`;
+  else text = q.data.note ?? `Not enough earlier balls from ${viewWord} to call a change yet.`;
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <p className="max-w-[64ch] text-lg text-ink-1">{text}</p>
+    </div>
+  );
+}
+
+/** The backend's change verdict for a track's latest measured ball against its earlier same-view balls; nothing when the backend gives none. */
+export function BackendChangeBadge({ track, className }: { track: MetricTrack; className?: string }) {
+  const latest = track.points[track.points.length - 1];
+  const q = useBaseline(latest?.delivery_id ?? null);
+  const m = q.data?.metrics.find((x) => x.key === track.series.metric_key);
+  return m ? <ChangeBadge size="sm" change={m.change} unit={m.unit} className={className} /> : null;
 }
 
 function Fact({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div>
-      <div className="text-caption text-ink-3">{title}</div>
-      <div className="mt-0.5 text-ink-2">{children}</div>
+      <dt className="text-label text-ink-3">{title}</dt>
+      <dd className="mt-1 text-ink-2">{children}</dd>
     </div>
   );
 }

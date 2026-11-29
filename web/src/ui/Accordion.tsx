@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
 import { cx } from "./cx";
+import { Triangle } from "./Triangle";
 
 export interface AccordionItem {
   id: string;
@@ -19,7 +19,7 @@ export interface AccordionProps {
   className?: string;
 }
 
-/** Disclosure list: each header is a button with aria-expanded controlling its region. */
+/** Disclosure list on a white card: each header is a button with the triangle marker and aria-expanded. */
 export function Accordion({ items, defaultOpen = [], single = false, className }: AccordionProps) {
   const base = useId();
   const [open, setOpen] = useState<string[]>(defaultOpen);
@@ -27,7 +27,7 @@ export function Accordion({ items, defaultOpen = [], single = false, className }
     setOpen((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : single ? [id] : [...cur, id]));
 
   return (
-    <div className={cx("divide-y divide-line-1 rounded-card border border-line-1", className)}>
+    <div className={cx("card-surface divide-y divide-line-1", className)}>
       {items.map((item) => {
         const expanded = open.includes(item.id);
         return (
@@ -40,16 +40,11 @@ export function Accordion({ items, defaultOpen = [], single = false, className }
                 aria-controls={`${base}-${item.id}-r`}
                 onClick={() => toggle(item.id)}
                 data-focus-inset
-                className="flex min-h-target w-full items-center gap-3 px-4 py-3 text-left text-base font-medium text-ink-1 hover:bg-surface-3"
+                className="flex min-h-target w-full items-center gap-3 px-4 py-3 text-left text-base font-medium text-ink-1 transition-colors duration-fast ease-std hover:bg-accent-soft"
               >
+                <Triangle size={8} direction={expanded ? "down" : "right"} />
                 <span className="min-w-0 flex-1">{item.title}</span>
-                {item.meta ? <span className="text-sm text-ink-3">{item.meta}</span> : null}
-                <ChevronDown
-                  size={16}
-                  strokeWidth={1.75}
-                  aria-hidden
-                  className={cx("shrink-0 text-ink-3 transition-transform duration-base ease-std", expanded && "rotate-180")}
-                />
+                {item.meta ? <span className="text-sm font-normal text-ink-3">{item.meta}</span> : null}
               </button>
             </h3>
             <div
@@ -57,7 +52,7 @@ export function Accordion({ items, defaultOpen = [], single = false, className }
               role="region"
               aria-labelledby={`${base}-${item.id}-h`}
               hidden={!expanded}
-              className="px-4 pb-4 text-base text-ink-2"
+              className="px-4 pb-4 pl-9 text-base text-ink-2"
             >
               {item.content}
             </div>

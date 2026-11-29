@@ -194,10 +194,10 @@ export function CalibrateCamera({ deliveryId, open, onClose, onSaved }: Calibrat
       const cal = saved.fact_sheet.calibration;
       return (
         <div className="space-y-4">
-          <div className="flex items-start gap-3 rounded-control border border-positive/40 bg-positive/10 p-4">
-            <Check size={18} strokeWidth={2} className="mt-0.5 shrink-0 text-positive" aria-hidden />
+          <div className="flex items-start gap-3 rounded-control border border-line-2 bg-surface-2 p-4">
+            <Check size={16} strokeWidth={2} className="mt-0.5 shrink-0 text-positive" aria-hidden />
             <div>
-              <p className="text-base font-semibold text-ink-1">{cal.is_metric_calibrated ? "Calibrated. Real distances are on for this ball." : "Saved, but the studio could not turn this into real distances."}</p>
+              <p className="text-base font-medium text-ink-1">{cal.is_metric_calibrated ? "Calibrated. Real distances are on for this ball." : "Saved, but the studio could not turn this into real distances."}</p>
               <p className="mt-1 text-sm text-ink-2">
                 {cal.reprojection_error_px !== null && cal.reprojection_error_px !== undefined
                   ? `Average gap between your taps and the fitted pitch: ${cal.reprojection_error_px.toFixed(1)} px.`
@@ -207,12 +207,12 @@ export function CalibrateCamera({ deliveryId, open, onClose, onSaved }: Calibrat
             </div>
           </div>
           {saved.needs_gpu_refit_for_K ? (
-            <div className="space-y-3 rounded-control border border-warning/40 bg-warning/10 p-4">
+            <div className="space-y-3 rounded-control border border-ink-1 bg-surface-2 p-4">
               <p className="text-base text-ink-1">
                 The camera lens worked out from your taps does not match the one the 3D body was fitted with. Distances that need both stay hidden until the body is fitted again with this camera.
               </p>
               {refit ? (
-                <JobStatus jobId={refit.job_id} onSettled={onRefitSettled} onRetry={() => void startRefit()}>
+                <JobStatus inset jobId={refit.job_id} onSettled={onRefitSettled} onRetry={() => void startRefit()}>
                   {() => <p className="text-base text-ink-1">Fitted again. Open the ball to see the new measurements.</p>}
                 </JobStatus>
               ) : gpuReady ? (
@@ -312,7 +312,7 @@ export function CalibrateCamera({ deliveryId, open, onClose, onSaved }: Calibrat
         <div className="space-y-4">
           <div>
             <p className="text-base text-ink-1">
-              Tap <span className="font-semibold">{LABEL[active]}</span>
+              Tap <span className="font-medium">{LABEL[active]}</span>
             </p>
             <p className="mt-0.5 text-sm text-ink-3">Hold and drag to aim with the magnifier, then let go. Left and right are as the bowler looks down the pitch.</p>
           </div>
@@ -327,11 +327,11 @@ export function CalibrateCamera({ deliveryId, open, onClose, onSaved }: Calibrat
                     aria-pressed={active === l.key}
                     className={cx(
                       "flex min-h-target w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-sm transition-colors duration-fast ease-std md:min-h-0",
-                      active === l.key ? "bg-accent-soft text-ink-1" : "text-ink-2 hover:bg-surface-3"
+                      active === l.key ? "bg-accent-soft text-ink-1" : "text-ink-2 hover:bg-surface-4"
                     )}
                   >
-                    <span className={cx("flex h-4 w-4 shrink-0 items-center justify-center rounded-full border", set ? "border-positive bg-positive/20" : "border-line-3")} aria-hidden>
-                      {set ? <Check size={10} strokeWidth={3} className="text-positive" /> : null}
+                    <span className={cx("flex h-4 w-4 shrink-0 items-center justify-center rounded-full border", set ? "border-positive" : "border-line-3")} aria-hidden>
+                      {set ? <Check size={10} strokeWidth={2.5} className="text-positive" /> : null}
                     </span>
                     <span className="min-w-0 flex-1">{l.label}</span>
                     <span className="sr-only">{set ? "placed" : "not placed"}</span>
@@ -344,7 +344,7 @@ export function CalibrateCamera({ deliveryId, open, onClose, onSaved }: Calibrat
             <Button
               size="sm"
               variant="ghost"
-              icon={<Undo2 size={14} strokeWidth={1.75} />}
+              icon={<Undo2 size={14} strokeWidth={1.5} />}
               disabled={!points[active]}
               onClick={() => {
                 const next = { ...points };
@@ -354,11 +354,11 @@ export function CalibrateCamera({ deliveryId, open, onClose, onSaved }: Calibrat
             >
               Remove this point
             </Button>
-            <Button size="sm" variant="ghost" icon={<RotateCcw size={14} strokeWidth={1.75} />} disabled={count === 0} onClick={() => setPoints({})}>
+            <Button size="sm" variant="ghost" icon={<RotateCcw size={14} strokeWidth={1.5} />} disabled={count === 0} onClick={() => setPoints({})}>
               Clear all
             </Button>
           </div>
-          <div aria-live="polite" className="rounded-control border border-line-1 bg-surface-3 p-3 text-sm">
+          <div aria-live="polite" className="rounded-control bg-surface-1 p-3 text-sm">
             {count < 4 ? (
               <p className="text-ink-2">
                 <span className="tabular">{count}</span> of at least 4 points placed. The fitted pitch is drawn once you have 4.
@@ -368,7 +368,7 @@ export function CalibrateCamera({ deliveryId, open, onClose, onSaved }: Calibrat
                 The lines show the pitch fitted to your taps. Average gap: <span className="tabular text-ink-1">{preview.reprojection_error_px?.toFixed(1) ?? "not reported"} px</span>. If a line misses its crease or stump, move that tap.
               </p>
             ) : previewErr ? (
-              <p className="text-negative">{errorMessage(previewErr)}</p>
+              <p className="text-ink-1">{errorMessage(previewErr)}</p>
             ) : (
               <p className="text-ink-3">Fitting the pitch.</p>
             )}
@@ -394,7 +394,7 @@ export function CalibrateCamera({ deliveryId, open, onClose, onSaved }: Calibrat
               Close
             </Button>
             <LinkButton variant="primary" href={href.ball(deliveryId)}>
-              Open ball
+              Open the review
             </LinkButton>
           </>
         ) : (

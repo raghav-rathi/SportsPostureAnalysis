@@ -1,6 +1,13 @@
 /**
- * Hash router (spec 5). Links are real `<a href="#/...">` so middle-click and open-in-new-tab work.
- * Old v5 routes redirect to their v6 equivalent with `history.replaceState`, so Back still works.
+ * Hash router (Studio v7, docs/studio_v7_design.md section 4). Links are real `<a href="#/...">` so
+ * middle-click and open-in-new-tab work. Redirects use `history.replaceState`, so Back still works:
+ * - v5 hashes (`#/d/:id`, `#/card/:id`, `#/deliveries`, `#/spell`, `#/practice`, `#/upload`, `#/new`) go to
+ *   their v7 pages;
+ * - v6 `#/train` goes to `#/improve`, and `#/train?drill=x` to the drill page `#/improve/drills/x`.
+ * Improve routes: `#/improve` (plan), `#/improve/learn`, `#/improve/learn/:phase`, `#/improve/drills`,
+ * `#/improve/drills/:id`. The ball page `#/ball/:id` takes `tab` (review, numbers, flight, notes; the v6
+ * names summary, metrics, moments and ball are read as their v7 tab), `step` (a review moment, a guide phase
+ * id), `check` (one checkpoint inside that moment), `t` (frame) and `mode`.
  */
 import { useMemo, useSyncExternalStore } from "react";
 import { setCurrentBowlerId } from "../lib/bowler";
@@ -17,7 +24,11 @@ export type RouteName =
   | "report"
   | "compare"
   | "progress"
-  | "train"
+  | "improve"
+  | "learn"
+  | "lesson"
+  | "drills"
+  | "drill"
   | "workload"
   | "squad"
   | "capture"
@@ -29,7 +40,9 @@ export type RouteName =
   | "notfound";
 
 export type LibraryView = "sessions" | "balls";
-export type BallTab = "summary" | "metrics" | "moments" | "ball" | "notes";
+export type BallTab = "review" | "numbers" | "flight" | "notes";
+/** v6 inspector tab names. Old links keep working: each maps to a v7 tab (and `moments` to the Moments stage view). */
+export type LegacyBallTab = "summary" | "metrics" | "moments" | "ball";
 export type BallMode = "video" | "split" | "3d" | "moments";
 export type CompareMode = "side" | "overlay" | "3d" | "numbers";
 export type CompareSync = "ffc" | "br" | "warp";
@@ -39,7 +52,15 @@ export type HelpSection = "metrics" | "shortcuts" | "filming" | "honesty" | "faq
 /** Film guide sections that a Refusal's "How to unlock" link can open. */
 export type FilmGuideSection = "side_on" | "behind" | "front_on" | "dual" | "fps" | "calibration" | "framing" | "lighting";
 
-export const BALL_TABS: BallTab[] = ["summary", "metrics", "moments", "ball", "notes"];
+export const BALL_TABS: BallTab[] = ["review", "numbers", "flight", "notes"];
+const LEGACY_BALL_TAB: Record<LegacyBallTab, BallTab> = { summary: "review", metrics: "numbers", moments: "review", ball: "flight" };
+
+/** A `tab` query value as a v7 tab, or null when it is neither a v7 nor a v6 name. */
+export function ballTabOf(raw: string | null | undefined): BallTab | null {
+  if (!raw) return null;
+  if ((BALL_TABS as readonly string[]).includes(raw)) return raw as BallTab;
+  return raw in LEGACY_BALL_TAB ? LEGACY_BALL_TAB[raw as LegacyBallTab] : null;
+}
 export const BALL_MODES: BallMode[] = ["video", "split", "3d", "moments"];
 export const COMPARE_MODES: CompareMode[] = ["side", "overlay", "3d", "numbers"];
 export const COMPARE_SYNCS: CompareSync[] = ["ffc", "br", "warp"];
@@ -55,7 +76,11 @@ const PATTERNS: Array<[RouteName, string]> = [
   ["ball", "/ball/:id"],
   ["compare", "/compare"],
   ["progress", "/progress"],
-  ["train", "/train"],
+  ["improve", "/improve"],
+  ["learn", "/improve/learn"],
+  ["lesson", "/improve/learn/:phase"],
+  ["drills", "/improve/drills"],
+  ["drill", "/improve/drills/:id"],
   ["workload", "/workload"],
   ["squad", "/squad"],
   ["capture", "/capture"],
@@ -126,10 +151,10 @@ export function matchRoute(location: AppLocation): RouteMatch {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const V5_TAB_TO_V6: Record<string, BallTab> = {
-  story: "summary",
-  practice: "summary",
-  details: "metrics",
-  lab: "metrics",
+  story: "review",
+  practice: "review",
+  details: "numbers",
+  lab: "numbers",
 };
 
 const V5_MODE_TO_V6: Record<string, CaptureMode> = {
@@ -162,7 +187,7 @@ export function redirectV5(location: AppLocation): string | null {
       const f = q.get("f");
       const t = f !== null && f !== "" && Number.isFinite(Number(f)) ? Math.max(0, Math.round(Number(f))) : undefined;
       const v6Tab = tab ? V5_TAB_TO_V6[tab] : undefined;
-      return href.ball(id, { t, tab: v6Tab && v6Tab !== "summary" ? v6Tab : undefined });
+      return href.ball(id, { t, tab: v6Tab && v6Tab !== "review" ? v6Tab : undefined });
     }
     case "card": {
       const id = parts[1] ? safeDecode(parts[1]) : null;
@@ -171,6 +196,9 @@ export function redirectV5(location: AppLocation): string | null {
     case "deliveries":
       if (bowler) setCurrentBowlerId(bowler);
       return href.library();
+    case "balls":
+      // The place is called Balls in the top bar; its route is `#/library`.
+      return href.library();
     case "spell": {
       if (bowler) setCurrentBowlerId(bowler);
       const session = q.get("session");
@@ -178,7 +206,12 @@ export function redirectV5(location: AppLocation): string | null {
     }
     case "practice":
       if (bowler) setCurrentBowlerId(bowler);
-      return href.train();
+      return href.improve();
+    case "train": {
+      // v6 Train lives under Improve in v7; `?drill=` opens that drill's page.
+      const drill = q.get("drill");
+      return drill ? href.drill(drill) : href.improve();
+    }
     case "upload":
     case "new": {
       if (bowler) setCurrentBowlerId(bowler);
@@ -268,6 +301,50 @@ export function navigate(to: string, opts: { replace?: boolean } = {}): void {
   }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// In-app back
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Every history entry this tab creates is numbered in `history.state.spaIdx`: 0 for the entry the app
+ * opened on, then one more per hash change. The browser keeps the state per entry, so after Back or
+ * Forward the number is the entry's own. An entry above 0 means the previous entry is ours.
+ */
+let lastIndex = 0;
+
+function entryIndex(): number | null {
+  const s: unknown = window.history.state;
+  if (s && typeof s === "object" && "spaIdx" in s && typeof s.spaIdx === "number") return s.spaIdx;
+  return null;
+}
+
+function markEntry(initial: boolean): void {
+  let idx = entryIndex();
+  if (idx === null) {
+    idx = initial ? 0 : lastIndex + 1;
+    const state: unknown = window.history.state;
+    window.history.replaceState({ ...(state && typeof state === "object" ? state : {}), spaIdx: idx }, "");
+  }
+  lastIndex = idx;
+}
+
+/** Install before the app renders, so the entry is numbered before any page reads `canGoBack`. */
+export function installHistoryIndex(): void {
+  markEntry(true);
+  window.addEventListener("hashchange", () => markEntry(false));
+}
+
+/** True when the previous history entry is an in-app page of this tab (a cold deep link has none). */
+export function canGoBack(): boolean {
+  return (entryIndex() ?? 0) > 0;
+}
+
+/** Back to the previous in-app page when there is one, else to the page's declared parent. */
+export function goBack(fallback: string): void {
+  if (canGoBack()) window.history.back();
+  else navigate(fallback);
+}
+
 export function useLocation(): AppLocation {
   const hash = useSyncExternalStore(subscribe, getHash, () => "");
   return useMemo(() => parseLocation(hash), [hash]);
@@ -340,12 +417,26 @@ export const href = {
   library: (q: { view?: LibraryView; q?: string; session?: string; grade?: string; tag?: string } = {}) =>
     buildHash("/library", { ...q, view: q.view === "sessions" ? null : q.view }),
   session: (id: string) => `#/session/${enc(id)}`,
-  ball: (id: string, q: { t?: number; tab?: BallTab; mode?: BallMode } = {}) =>
-    buildHash(`/ball/${enc(id)}`, { t: q.t, tab: q.tab === "summary" ? null : q.tab, mode: q.mode === "video" ? null : q.mode }),
+  /** `step` opens a review moment (a guide phase id), `check` one checkpoint inside it (its moment opens with it). */
+  ball: (id: string, q: { t?: number; tab?: BallTab | LegacyBallTab; mode?: BallMode; step?: string; check?: string } = {}) => {
+    const tab = ballTabOf(q.tab);
+    const mode = q.mode ?? (q.tab === "moments" ? "moments" : undefined);
+    return buildHash(`/ball/${enc(id)}`, {
+      t: q.t,
+      tab: tab === "review" ? null : tab,
+      mode: mode === "video" ? null : mode,
+      step: q.step,
+      check: q.check,
+    });
+  },
   report: (id: string) => `#/ball/${enc(id)}/report`,
   compare: (q: { a?: string; b?: string; ref?: string; mode?: CompareMode; sync?: CompareSync } = {}) => buildHash("/compare", q),
   progress: (q: { metric?: string; view?: string; range?: string } = {}) => buildHash("/progress", q),
-  train: (q: { drill?: string } = {}) => buildHash("/train", q),
+  improve: () => "#/improve",
+  learn: () => "#/improve/learn",
+  lesson: (phase: string) => `#/improve/learn/${enc(phase)}`,
+  drills: (q: { lesson?: string; level?: number } = {}) => buildHash("/improve/drills", q),
+  drill: (id: string) => `#/improve/drills/${enc(id)}`,
   workload: (opts: { log?: boolean } = {}) => buildHash("/workload", undefined, opts.log ? "log" : null),
   squad: () => "#/squad",
   capture: (q: { mode?: CaptureMode; section?: FilmGuideSection } = {}) => buildHash("/capture", q),

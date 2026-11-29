@@ -11,15 +11,19 @@ import { useWorkbench } from "../WorkbenchContext";
 import { relLabel } from "./model";
 import { Block, Note } from "./parts";
 import { formatClock, pauseRecording, recordingSupport, resetRecording, resumeRecording, startLessonSoon, startRecording, stopRecording, useRecorder, type RecordingKind } from "./recorder";
+import { Copilot } from "./Copilot";
 
 export function NotesTab() {
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-10">
       <TagsBlock />
       <Recorder />
       <NoteComposer />
       <NotesList />
       <DrawingsList />
+      <div className="border-t border-line-1 pt-8">
+        <Copilot />
+      </div>
     </div>
   );
 }
@@ -195,7 +199,7 @@ function Recorder() {
       {rec.phase === "stopped" ? (
         <div className="flex flex-col gap-3 rounded-card border border-line-2 bg-surface-2 p-3">
           {rec.kind === "lesson" ? (
-            <video src={rec.url} controls playsInline className="w-full rounded-control bg-black" aria-label="Recorded lesson preview" />
+            <video src={rec.url} controls playsInline className="w-full rounded-control bg-video" aria-label="Recorded lesson preview" />
           ) : (
             <audio src={rec.url} controls className="w-full" aria-label="Recorded voice note preview" />
           )}
@@ -314,7 +318,7 @@ function NotesList() {
                 </div>
                 {src ? (
                   isVideo ? (
-                    <video src={src} controls playsInline preload="metadata" className="w-full rounded-control bg-black" aria-label={`Lesson: ${n.body}`} />
+                    <video src={src} controls playsInline preload="metadata" className="w-full rounded-control bg-video" aria-label={`Lesson: ${n.body}`} />
                   ) : (
                     <audio src={src} controls preload="metadata" className="w-full" aria-label={`Voice note: ${n.body}`} />
                   )

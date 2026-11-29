@@ -85,7 +85,7 @@ export function Tooltip({ content, children, placement = "top", delay = 350, cla
               role="tooltip"
               style={style}
               className={cx(
-                "pointer-events-none z-toast max-w-[280px] rounded-chip border border-line-2 bg-surface-4 px-2.5 py-1.5 text-caption text-ink-1 shadow-pop",
+                "inverted pointer-events-none z-toast max-w-[280px] rounded-chip px-2.5 py-1.5 text-caption text-ink-1",
                 className
               )}
             >

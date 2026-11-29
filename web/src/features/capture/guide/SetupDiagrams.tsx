@@ -22,7 +22,7 @@ function Panel({ title, ariaLabel, children }: { title: string; ariaLabel: strin
   return (
     <figure className="min-w-0">
       <figcaption className="mb-2 text-label uppercase text-ink-3">{title}</figcaption>
-      <div ref={ref} className="overflow-hidden rounded-card border border-line-1 bg-surface-1">
+      <div ref={ref} className="overflow-hidden rounded-card bg-surface-1">
         <svg viewBox={`0 0 ${VB_W} ${VB_H}`} role="img" aria-label={ariaLabel} className="block h-auto w-full" style={{ fontFamily: "var(--font-sans)" }}>
           {width > 0 ? children({ fs }) : null}
         </svg>
@@ -43,7 +43,7 @@ function Marker({ x, y, n, fs }: { x: number; y: number; n: number; fs: number }
   return (
     <g aria-hidden>
       <circle cx={x} cy={y} r={r} fill={cssVar.accent} />
-      <text x={x} y={y} textAnchor="middle" dominantBaseline="central" style={{ fontSize: fs * 0.95, fill: cssVar.accentInk, fontWeight: 700 }}>
+      <text x={x} y={y} textAnchor="middle" dominantBaseline="central" style={{ fontSize: fs * 0.95, fill: cssVar.accentInk, fontWeight: 500 }}>
         {n}
       </text>
     </g>
@@ -70,7 +70,7 @@ function Dim({ x1, y1, x2, y2, label, fs, side = 1 }: { x1: number; y1: number; 
         y={vertical ? my : my - side * fs * 0.6}
         textAnchor={vertical ? (side > 0 ? "start" : "end") : "middle"}
         dominantBaseline={vertical ? "central" : side > 0 ? "auto" : "hanging"}
-        style={text(fs, { fill: cssVar.ink1, fontWeight: 600 })}
+        style={text(fs, { fill: cssVar.ink1 })}
       >
         {label}
       </text>
@@ -150,7 +150,7 @@ function PitchPlan({ x1, x2, y, half, fs, bowlerEnd, farEnd, label = true }: { x
           <text x={bowlerEnd} y={y - half - fs * 0.9} textAnchor="middle" style={text(fs)}>
             bowler's stumps
           </text>
-          <text x={farEnd} y={y - half - fs * 0.9} textAnchor="middle" style={text(fs)}>
+          <text x={Math.min(farEnd + 18, VB_W - 4)} y={y - half - fs * 0.9} textAnchor="end" style={text(fs)}>
             batter's stumps
           </text>
         </>
@@ -232,7 +232,7 @@ export function SideOnElevation() {
             <BowlerSide x={420} groundY={g} h={176} />
             <Stumps x={380} groundY={g} h={60} />
             <Dim x1={34} y1={g} x2={34} y2={camY} label="" fs={fs} />
-            <text x={14} y={camY - fs * 1.6} style={text(fs, { fill: cssVar.ink1, fontWeight: 600 })}>
+            <text x={14} y={camY - fs * 1.6} style={text(fs, { fill: cssVar.ink1 })}>
               about 1 m, hip height
             </text>
             <text x={camX - 20} y={camY - fs * 3.2} style={text(fs)}>
@@ -295,7 +295,7 @@ export function BehindElevation() {
             <Stumps x={250} groundY={g} h={40} />
             <Stumps x={560} groundY={g} h={26} />
             <Dim x1={30} y1={g} x2={30} y2={camY} label="" fs={fs} />
-            <text x={12} y={camY - fs * 1.6} style={text(fs, { fill: cssVar.ink1, fontWeight: 600 })}>
+            <text x={12} y={camY - fs * 1.6} style={text(fs, { fill: cssVar.ink1 })}>
               1.5 to 2 m high
             </text>
             <text x={560} y={g - 40} textAnchor="middle" style={text(fs, { fill: cssVar.ink3 })}>
@@ -323,10 +323,10 @@ export function TwoPhonePlan() {
             <Cone x0={44} y0={py} x1a={594} y1a={py - 60} x1b={594} y1b={py + 60} />
             <Phone x={286} y={256} rotate={-90} />
             <Phone x={30} y={py} />
-            <text x={312} y={262} dominantBaseline="central" style={text(fs, { fill: cssVar.ink1, fontWeight: 600 })}>
+            <text x={312} y={262} dominantBaseline="central" style={text(fs, { fill: cssVar.ink1 })}>
               Side-on: the body
             </text>
-            <text x={12} y={py - 26} style={text(fs, { fill: cssVar.ink1, fontWeight: 600 })}>
+            <text x={12} y={py - 26} style={text(fs, { fill: cssVar.ink1 })}>
               Behind: the ball
             </text>
             <circle cx={272} cy={py} r={8} fill={cssVar.ink2} />

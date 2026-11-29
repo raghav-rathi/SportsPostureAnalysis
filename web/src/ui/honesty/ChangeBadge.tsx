@@ -42,13 +42,13 @@ export function ChangeBadge({ current, previous, unit, change, size = "md", clas
       <span
         tabIndex={0}
         className={cx(
-          "inline-flex items-center gap-1.5 rounded-full border font-medium",
-          size === "sm" ? "h-6 px-2 text-caption" : "h-7 px-2.5 text-sm",
-          changed ? "border-line-3 bg-surface-3 text-ink-1" : "border-line-2 text-ink-3",
+          "inline-flex h-6 items-center gap-1.5 rounded-full border bg-surface-2 text-label",
+          size === "sm" ? "px-2" : "px-2.5",
+          changed ? "border-ink-1 text-ink-1" : "border-line-1 text-ink-3",
           className
         )}
       >
-        <Icon size={size === "sm" ? 13 : 14} strokeWidth={2} aria-hidden />
+        <Icon size={12} strokeWidth={2} aria-hidden />
         {text}
       </span>
     </Tooltip>

@@ -8,7 +8,7 @@ import type { DirectionalLight, Vector3 } from "three";
 import type { BowlingArm, TelemetryV2 } from "../../lib/types";
 import type { ThemeTokens } from "../../ui/tokens";
 import { BodyGeometries } from "./body";
-import { EventMarkers, type EventMarker, GhostOutline, GhostWire, type MarkerKey, PrimaryBody, Strobe } from "./Bodies";
+import { EventMarkers, type EventMarker, GhostBody, GhostOutline, type MarkerKey, PrimaryBody, Strobe } from "./Bodies";
 import { CameraRig } from "./CameraRig";
 import { Controls } from "./Controls";
 import type { BodyTrack } from "./framing";
@@ -83,6 +83,8 @@ export interface SceneProps {
   eventFrames: PitchEventFrames;
   ghost: PitchGhost | null;
   showPrimary: boolean;
+  /** Draw the primary body without the green bowling arm (Compare: A grey, B green). */
+  plainPrimary: boolean;
   diffHeat: DiffHeat | null;
   strobeFrames: number[] | null;
   preset: CameraPreset;
@@ -137,19 +139,25 @@ function Scene(props: SceneProps) {
 
       {showBody && showPrimary && (
         <>
-          <PrimaryBody geo={geo} arm={arm} tokens={tokens} heat={diffHeat} getPose={getLivePose} />
+          <PrimaryBody geo={geo} arm={arm} tokens={tokens} heat={diffHeat} plain={props.plainPrimary} getPose={getLivePose} />
           <ContactShadows getPose={getLivePose} tokens={tokens} />
         </>
       )}
       {showBody && strobe.length > 0 && <Strobe geo={geo} arm={arm} tokens={tokens} frames={strobe} poseAt={poseAt} />}
       {ghostVisible &&
         (ghost.style === "outline" ? (
-          <GhostOutline tokens={tokens} getPose={getGhostPose} />
+          <GhostOutline tokens={tokens} tone={ghost.tone ?? "neutral"} getPose={getGhostPose} />
         ) : (
           // A mirrored ghost has its left and right joints swapped, so its bowling arm is on the other side.
-          <GhostWire geo={wireGeo} arm={ghost.mirror && ghost.arm ? (ghost.arm === "right" ? "left" : "right") : ghost.arm ?? arm} tokens={tokens} getPose={getGhostPose} />
+          <GhostBody
+            geo={wireGeo}
+            arm={ghost.mirror && ghost.arm ? (ghost.arm === "right" ? "left" : "right") : ghost.arm ?? arm}
+            tokens={tokens}
+            tone={ghost.tone ?? "neutral"}
+            getPose={getGhostPose}
+          />
         ))}
-      {showBody && showSigma && showPrimary && <SigmaSpheres getPose={getLivePose} getSigma={getSigma} arm={arm} tokens={tokens} />}
+      {showBody && showSigma && showPrimary && <SigmaSpheres getPose={getLivePose} getSigma={getSigma} tokens={tokens} />}
       {showBody && showTrails && <TrailLayer trails={props.trails} tokens={tokens} frameRef={frameRef} reveal={strobe.length === 0} />}
       {showBody && <EventMarkers markers={props.markers} tokens={tokens} frameRef={frameRef} labelRefs={props.labelRefs} />}
 

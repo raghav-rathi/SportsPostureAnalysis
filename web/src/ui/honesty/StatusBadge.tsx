@@ -1,34 +1,41 @@
-import { CircleCheck, CircleDot, CircleHelp, Crosshair, EyeOff, Ruler, TriangleAlert, type LucideIcon } from "lucide-react";
+import { Check, CircleDot, CircleHelp, Crosshair, EyeOff, Ruler, Triangle, type LucideIcon } from "lucide-react";
 import type { VerdictStatus } from "../../lib/types";
 import { cx } from "../cx";
 import { Tooltip } from "../overlay/Tooltip";
 
 interface StatusStyle {
+  /** The short word on the pill. */
   word: string;
+  /** What the word means, shown on hover and focus when the backend gave no reason. */
+  meaning: string;
   icon: LucideIcon;
   className: string;
 }
 
-/** The status ramp (spec 6.1): colour plus icon plus word, never colour alone. */
+/**
+ * The status pills (spec 3.5): icon plus word plus ring, never colour alone. Only Strong is green; the
+ * other words are told apart by the icon, the ring and the fill.
+ */
 export const STATUS_STYLE: Record<VerdictStatus, StatusStyle> = {
-  strong: { word: "Strong", icon: CircleCheck, className: "text-positive border-positive/35 bg-positive/10" },
-  on_track: { word: "On track", icon: CircleDot, className: "text-status-on-track border-status-on-track/35 bg-status-on-track/10" },
-  watch: { word: "Watch", icon: TriangleAlert, className: "text-warning border-warning/35 bg-warning/10" },
-  focus: { word: "Focus", icon: Crosshair, className: "text-status-focus border-status-focus/35 bg-status-focus/10" },
-  no_reference: { word: "Measured, no validated reference", icon: Ruler, className: "text-ink-3 border-line-2 bg-transparent" },
-  uncertain: { word: "Too uncertain to call", icon: CircleHelp, className: "text-ink-3 border-line-2 bg-transparent" },
-  not_visible: { word: "Not measured", icon: EyeOff, className: "text-ink-4 border-line-1 bg-transparent" },
+  strong: { word: "Strong", meaning: "The whole likely range is on the strong side of the published range.", icon: Check, className: "border-positive/35 text-positive" },
+  on_track: { word: "On track", meaning: "The likely range sits inside the published range.", icon: CircleDot, className: "border-line-1 text-ink-1" },
+  watch: { word: "Watch", meaning: "The likely range sits just outside the published range.", icon: Triangle, className: "border-ink-1 text-ink-1" },
+  focus: { word: "Focus", meaning: "The whole likely range is well outside the published range.", icon: Crosshair, className: "border-ink-1 bg-ink-1 text-accent-ink" },
+  no_reference: { word: "No reference", meaning: "Measured, but there is no published range to compare it with.", icon: Ruler, className: "border-dashed border-line-2 text-ink-3" },
+  uncertain: { word: "Too uncertain", meaning: "Measured, but the likely range is too wide to call from this clip.", icon: CircleHelp, className: "border-dashed border-line-2 text-ink-3" },
+  not_visible: { word: "Not measured", meaning: "This clip could not measure it.", icon: EyeOff, className: "border-dashed border-line-2 text-ink-3" },
 };
 
 export interface StatusBadgeProps {
   status: VerdictStatus;
   /** The backend's `verdict.reason`; shown on hover and focus. */
   reason?: string | null;
+  /** Both sizes are 24 px high; `sm` is tighter for dense rows. */
   size?: "sm" | "md";
   className?: string;
 }
 
-/** Shows the backend verdict. The UI never derives a status itself (spec 9.2). */
+/** Shows the backend verdict. The UI never derives a status itself (spec 9.2 of the v6 spec). */
 export function StatusBadge({ status, reason, size = "md", className }: StatusBadgeProps) {
   const s = STATUS_STYLE[status];
   const Icon = s.icon;
@@ -36,15 +43,16 @@ export function StatusBadge({ status, reason, size = "md", className }: StatusBa
     <span
       tabIndex={reason ? 0 : undefined}
       className={cx(
-        "inline-flex max-w-full items-center gap-1.5 rounded-full border font-medium",
-        size === "sm" ? "h-6 px-2 text-caption" : "h-7 px-2.5 text-sm",
+        "inline-flex h-6 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border text-label",
+        size === "sm" ? "px-2" : "px-2.5",
         s.className,
+        status !== "focus" && "bg-surface-2",
         className
       )}
     >
-      <Icon size={size === "sm" ? 13 : 14} strokeWidth={2} aria-hidden className="shrink-0" />
+      <Icon size={12} strokeWidth={2} aria-hidden className="shrink-0" />
       <span className="truncate">{s.word}</span>
     </span>
   );
-  return reason ? <Tooltip content={reason}>{badge}</Tooltip> : badge;
+  return <Tooltip content={reason || s.meaning}>{badge}</Tooltip>;
 }

@@ -96,7 +96,7 @@ function ToastItem({ t }: { t: ToastRecord }) {
   const Icon = ICON[t.tone];
   const action = t.action;
   const actionClass =
-    "inline-flex min-h-target shrink-0 items-center rounded-chip px-2.5 text-sm font-semibold text-accent-line hover:bg-surface-4";
+    "inline-flex h-8 min-h-target shrink-0 items-center rounded-control px-3 text-sm text-ink-1 shadow-ghost hover:bg-surface-4";
 
   return (
     <div
@@ -106,7 +106,7 @@ function ToastItem({ t }: { t: ToastRecord }) {
       onFocus={() => setPaused(true)}
       onBlur={() => setPaused(false)}
       className={cx(
-        "pop-surface pointer-events-auto flex w-full items-start gap-3 rounded-[12px] py-3 pl-4 pr-2",
+        "pop-surface pointer-events-auto flex w-full items-start gap-3 rounded-control py-3 pl-4 pr-2",
         "transition-[opacity,transform] duration-base ease-std",
         shown ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0"
       )}

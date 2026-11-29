@@ -1,4 +1,4 @@
-// Studio v6 design system (spec section 6). Import from "ui" in features; see README.md.
+// Studio v7 "Paper" design system (docs/studio_v7_design.md section 3). Import from "ui" in features; see README.md.
 
 export { cx } from "./cx";
 export { setRef } from "./refs";
@@ -7,13 +7,12 @@ export * from "./tokens";
 // Actions
 export { Button, LinkButton, buttonClass, type ButtonProps, type LinkButtonProps, type ButtonVariant, type ButtonSize } from "./Button";
 export { IconButton, IconLink, iconButtonClass, type IconButtonProps, type IconLinkProps } from "./IconButton";
-export { ButtonGroup } from "./ButtonGroup";
 export { Segmented, type SegmentedOption } from "./Segmented";
 export { Toggle } from "./Toggle";
 export { Switch } from "./Switch";
 
 // Inputs
-export { FieldShell, controlClass } from "./Field";
+export { FieldShell, FieldMessage, controlClass, fieldLabelClass, type LabelStyle } from "./Field";
 export { Input } from "./Input";
 export { Textarea } from "./Textarea";
 export { Select, type SelectOption } from "./Select";
@@ -24,12 +23,18 @@ export { Checkbox } from "./Checkbox";
 export { RadioGroup, type RadioOption } from "./Radio";
 
 // Containers
-export { Card, CardHeader, CardBody } from "./Card";
-export { Panel } from "./Panel";
+export { Card, CardHeader } from "./Card";
 export { Section } from "./Section";
-export { Divider } from "./Divider";
 export { Tabs, tabPanelProps, type TabItem } from "./Tabs";
 export { Accordion, type AccordionItem } from "./Accordion";
+export { Disclosure } from "./Disclosure";
+
+// Page structure
+export { Eyebrow } from "./Eyebrow";
+export { PageHeader, PageTabs, type PageTab } from "./PageHeader";
+export { Steps, type StepItem } from "./Steps";
+export { Terminal, type TerminalLine, type TerminalLineState } from "./Terminal";
+export { Triangle, type TriangleDirection } from "./Triangle";
 
 // Overlays (one layer manager)
 export { useLayer, usePresence, useFocusTrap, focusableIn, type DismissReason } from "./overlay/layers";
@@ -67,11 +72,10 @@ export { ChartFrame, ChartTooltip, type ChartContext, type ChartEvent } from "./
 export { TimeSeries, type TimeSeriesLine, type TimePoint } from "./charts/TimeSeries";
 export { IntervalDots, type IntervalDot } from "./charts/IntervalDots";
 export { SmallMultiples, type SmallMultiplePanel } from "./charts/SmallMultiples";
-export { Sparkline } from "./charts/Sparkline";
 export { ScatterEllipse, type ScatterPoint, type Ellipse } from "./charts/ScatterEllipse";
 export { PitchMap, PITCH, type PitchMapPoint } from "./charts/PitchMap";
 export { StackedPhaseBar, type Phase, type PhaseReference } from "./charts/StackedPhaseBar";
 export { KinematicLanes, type KinematicLane } from "./charts/KinematicLanes";
 export { Legend } from "./charts/Legend";
-export { seriesColour, extent, type SeriesColour } from "./charts/series";
+export { seriesColour, seriesDashes, extent, type SeriesColour } from "./charts/series";
 export { useMeasure } from "./charts/useMeasure";

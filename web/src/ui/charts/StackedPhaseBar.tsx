@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Segmented } from "../Segmented";
-import { seriesColour, type SeriesColour } from "./series";
+import type { SeriesColour } from "./series";
 
 export interface Phase {
   id: string;
@@ -8,6 +8,7 @@ export interface Phase {
   duration_ms: number;
   /** One standard deviation from frame quantisation and event timing. */
   sigma_ms?: number | null;
+  /** Kept for callers; on paper phases are told apart by an ink ramp, position and label (spec 3.1). */
   colour?: SeriesColour;
 }
 
@@ -29,9 +30,16 @@ export interface StackedPhaseBarProps {
   unit?: "ms" | "%";
 }
 
-const DEFAULT_COLOURS: SeriesColour[] = ["legs", "trunk", "arm", "wrist", "lead"];
+/** Ink ramp for successive phases, with the text colour that reads on each step. */
+const RAMP: Array<{ fill: string; text: string }> = [
+  { fill: "var(--ink-1)", text: "text-accent-ink" },
+  { fill: "var(--ink-2)", text: "text-accent-ink" },
+  { fill: "var(--ink-3)", text: "text-accent-ink" },
+  { fill: "var(--ink-4)", text: "text-ink-1" },
+  { fill: "var(--line-2)", text: "text-ink-1" },
+];
 
-/** Stacked horizontal bars of phase durations, this ball against a reference band, in ms or % of total. */
+/** Stacked horizontal bars of phase durations, this ball against a reference row, in ms or % of total. */
 export function StackedPhaseBar({ ariaLabel, phases, reference, referenceLabel, unit: unitProp }: StackedPhaseBarProps) {
   const [unitState, setUnit] = useState<"ms" | "%">("ms");
   const unit = unitProp ?? unitState;
@@ -42,29 +50,29 @@ export function StackedPhaseBar({ ariaLabel, phases, reference, referenceLabel, 
   const text = (ms: number, tot: number, sd?: number | null) =>
     unit === "%" ? `${Math.round(val(ms, tot))}%` : `${Math.round(ms)}${sd ? ` ± ${Math.round(sd)}` : ""} ms`;
 
-  const row = (label: string, items: Array<{ id: string; label: string; ms: number; sd?: number | null; colour: SeriesColour }>, tot: number, hatched = false) => {
+  const row = (label: string, items: Array<{ id: string; label: string; ms: number; sd?: number | null; step: number }>, tot: number, isReference = false) => {
     let acc = 0;
     return (
       <div className="flex items-center gap-3">
-        <span className="w-24 shrink-0 text-sm text-ink-2">{label}</span>
-        <div className="relative h-8 flex-1 overflow-hidden rounded-chip bg-surface-3">
+        <span className="w-24 shrink-0 text-label text-ink-3">{label}</span>
+        <div className="relative h-8 flex-1 overflow-hidden rounded-chip bg-surface-4">
           {items.map((it) => {
             const left = (val(acc, tot) / scaleMax) * 100;
             const width = (val(it.ms, tot) / scaleMax) * 100;
             acc += it.ms;
+            const ramp = RAMP[it.step % RAMP.length];
             return (
               <div
                 key={it.id}
                 title={`${it.label}: ${text(it.ms, tot, it.sd)}`}
-                className="absolute inset-y-0 flex items-center overflow-hidden border-r-2 border-surface-2 px-2"
+                className={isReference ? "bg-hatch absolute inset-y-0 flex items-center overflow-hidden border-r-2 border-surface-2 px-2" : "absolute inset-y-0 flex items-center overflow-hidden border-r-2 border-surface-2 px-2"}
                 style={{
                   left: `${left}%`,
                   width: `${width}%`,
-                  background: seriesColour(it.colour),
-                  opacity: hatched ? 0.45 : 0.9,
+                  backgroundColor: isReference ? "var(--bg-2)" : ramp.fill,
                 }}
               >
-                <span className="truncate text-caption font-semibold text-surface-0">{text(it.ms, tot, it.sd)}</span>
+                <span className={`truncate font-mono text-[11px] tabular ${isReference ? "text-ink-1" : ramp.text}`}>{text(it.ms, tot, it.sd)}</span>
               </div>
             );
           })}
@@ -73,11 +81,10 @@ export function StackedPhaseBar({ ariaLabel, phases, reference, referenceLabel, 
     );
   };
 
-  const items = phases.map((p, i) => ({ id: p.id, label: p.label, ms: p.duration_ms, sd: p.sigma_ms, colour: p.colour ?? DEFAULT_COLOURS[i % DEFAULT_COLOURS.length] }));
+  const items = phases.map((p, i) => ({ id: p.id, label: p.label, ms: p.duration_ms, sd: p.sigma_ms, step: i }));
   const refItems = (reference ?? []).map((r) => {
     const i = phases.findIndex((p) => p.id === r.id);
-    const p = phases[i];
-    return { id: r.id, label: p?.label ?? r.id, ms: r.mean_ms, sd: r.sd_ms, colour: p?.colour ?? DEFAULT_COLOURS[Math.max(0, i) % DEFAULT_COLOURS.length] };
+    return { id: r.id, label: phases[i]?.label ?? r.id, ms: r.mean_ms, sd: r.sd_ms, step: Math.max(0, i) };
   });
 
   return (
@@ -86,7 +93,7 @@ export function StackedPhaseBar({ ariaLabel, phases, reference, referenceLabel, 
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-ink-2">
           {items.map((it) => (
             <span key={it.id} className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-[2px]" style={{ background: seriesColour(it.colour) }} />
+              <span className="h-2.5 w-2.5 rounded-[2px]" style={{ background: RAMP[it.step % RAMP.length].fill }} />
               {it.label}
             </span>
           ))}

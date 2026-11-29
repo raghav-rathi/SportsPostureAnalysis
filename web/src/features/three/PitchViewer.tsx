@@ -1,8 +1,8 @@
 /// <reference types="vite/client" />
 /**
- * 3D pitch viewer (spec 8.3, contract 15.2): a studio mannequin on a to-scale pitch (or a studio floor when
- * the clip is not calibrated), six camera presets, a ghost, trails, sigma spheres, strobe poses and event
- * markers. Renders on demand. Lazy-load the default export:
+ * 3D pitch viewer (spec 3.6 and 8.3, contract 15.2): a matte grey mannequin drawn on paper, on a to-scale
+ * pitch (or a white floor with a 1 m grid when the clip is not calibrated), six camera presets, a ghost,
+ * trails, sigma spheres, strobe poses and event markers. Renders on demand. Lazy-load the default export:
  * `const PitchViewer = lazy(() => import("../three/PitchViewer"))`, with `PitchViewerLoading` as fallback.
  */
 import { Component, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -43,6 +43,8 @@ export interface PitchViewerProps {
   ghost?: PitchGhost;
   /** Draw the primary body (A). */
   showPrimary?: boolean;
+  /** Draw A without the green bowling arm (Compare: A grey, B green). */
+  plainPrimary?: boolean;
   /** Colours each segment of A by its angle change against the ghost, only beyond the noise. */
   diffHeat?: DiffHeat | null;
   strobeFrames?: number[] | null;
@@ -114,7 +116,8 @@ function FallbackPanel({ title, body, onRetry }: { title: string; body: string; 
   );
 }
 
-const glass = "border border-line-2 bg-surface-1/80 shadow-card backdrop-blur-md";
+/** Controls over the 3D view use paper tokens: a white surface with the hairline ring. */
+const glass = "bg-surface-2 shadow-card";
 
 function cameraWorld(telemetry: TelemetryV2, focus: number[] | undefined): Vector3 | null {
   const c = telemetry.camera_position_world_m;
@@ -140,6 +143,7 @@ export function PitchViewer({
   eventFrames = EMPTY_EVENTS,
   ghost,
   showPrimary = true,
+  plainPrimary = false,
   diffHeat = null,
   strobeFrames = null,
   compact = false,
@@ -180,7 +184,7 @@ export function PitchViewer({
   // Stable event identity so callers passing a fresh object each render do not rebuild the track.
   const { bfc, ffc, uah, br, ft } = eventFrames;
   const events = useMemo<PitchEventFrames>(() => ({ bfc, ffc, uah, br, ft }), [bfc, ffc, uah, br, ft]);
-  const track = useMemo(() => computeBodyTrack(telemetry, arm, events), [telemetry, arm, events]);
+  const track = useMemo(() => computeBodyTrack(telemetry), [telemetry]);
   const trails = useTrails(telemetry, arm);
   const markers = useMemo(() => computeEventMarkers(telemetry, arm, events), [telemetry, arm, events]);
   const camWorld = useMemo(() => cameraWorld(telemetry, telemetry.joints3d_world_m?.[ffcFrameOf(telemetry, ffc)]?.[0]), [telemetry, ffc]);
@@ -263,6 +267,7 @@ export function PitchViewer({
                 eventFrames={events}
                 ghost={ghost ?? null}
                 showPrimary={showPrimary}
+                plainPrimary={plainPrimary}
                 diffHeat={diffHeat}
                 strobeFrames={strobe}
                 preset={preset}
@@ -280,12 +285,6 @@ export function PitchViewer({
         </WebGLBoundary>
       )}
 
-      {/* Soft vignette toward the horizon colour. */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0"
-        style={{ background: `radial-gradient(ellipse 75% 70% at 50% 45%, ${tokens.stage3d.sky}00 55%, ${tokens.stage3d.sky}A6 100%)` }}
-      />
       {/* Event labels, positioned by the scene each render. */}
       {showBody && webgl && !contextLost && (
         <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
@@ -295,7 +294,7 @@ export function PitchViewer({
               ref={(el) => {
                 labelRefs.current[m.key] = el;
               }}
-              className="absolute left-0 top-0 whitespace-nowrap rounded-chip border border-line-2 bg-surface-1/85 px-1.5 py-0.5 text-caption text-ink-1 shadow-card backdrop-blur-sm transition-opacity duration-fast"
+              className="absolute left-0 top-0 whitespace-nowrap rounded-chip bg-surface-2 px-1.5 py-0.5 text-label text-ink-2 shadow-card transition-opacity duration-fast"
               style={{ visibility: "hidden" }}
             >
               {vocab.eventChip(m.key)}
@@ -313,18 +312,9 @@ export function PitchViewer({
             placement="bottom-end"
             items={CAMERA_PRESETS.map((p) => ({ id: p, label: CAMERA_PRESET_LABEL[p], checked: p === preset, onSelect: () => choosePreset(p) }))}
             trigger={(props) => (
-              <button
-                {...props}
-                type="button"
-                className={cx(
-                  glass,
-                  "inline-flex h-9 min-h-target items-center gap-1.5 rounded-control px-3 text-sm font-medium text-ink-1 transition-colors duration-fast ease-std hover:bg-surface-3/90"
-                )}
-              >
-                <Camera size={15} strokeWidth={1.75} className="text-ink-3" />
+              <Button {...props} size="sm" variant="secondary" className="bg-surface-2" icon={<Camera size={16} strokeWidth={1.5} />} iconAfter={<ChevronDown size={14} strokeWidth={1.5} />}>
                 {presetLabel}
-                <ChevronDown size={14} className="text-ink-3" />
-              </button>
+              </Button>
             )}
           />
         ) : (
@@ -334,16 +324,16 @@ export function PitchViewer({
             value={preset}
             onChange={choosePreset}
             options={CAMERA_PRESETS.map((p) => ({ value: p, label: CAMERA_PRESET_LABEL[p] }))}
-            className={cx(glass, "bg-surface-1/80")}
+            className="bg-surface-2"
           />
         )}
         <IconButton
           aria-label="Reset camera"
-          variant="overlay"
+          variant="secondary"
           size="sm"
           onClick={() => setNonce((x) => x + 1)}
           className={glass}
-          icon={<RotateCcw size={15} strokeWidth={1.75} />}
+          icon={<RotateCcw size={16} strokeWidth={1.5} />}
         />
       </div>
 
@@ -363,17 +353,12 @@ export function PitchViewer({
 }
 
 function SceneChip({ children }: { children: ReactNode }) {
-  return (
-    <span className={cx(glass, "inline-flex h-8 items-center rounded-chip px-2.5 text-caption text-ink-2")}>{children}</span>
-  );
+  return <span className={cx(glass, "inline-flex h-8 items-center rounded-chip px-2.5 text-caption text-ink-2")}>{children}</span>;
 }
 
-function Dot({ colour, dashed }: { colour: string; dashed?: boolean }) {
-  return dashed ? (
-    <span aria-hidden="true" className="inline-block h-0 w-4 border-t-2 border-dashed" style={{ borderColor: colour }} />
-  ) : (
-    <span aria-hidden="true" className="inline-block h-2 w-2 rounded-full" style={{ background: colour }} />
-  );
+function Swatch({ colour, kind = "line" }: { colour: string; kind?: "line" | "dashed" | "body" }) {
+  if (kind === "body") return <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: colour }} />;
+  return <span aria-hidden="true" className={cx("inline-block h-0 w-4 border-t-2", kind === "dashed" && "border-dashed")} style={{ borderColor: colour }} />;
 }
 
 function Legend({
@@ -401,29 +386,26 @@ function Legend({
       return d != null && d > noise;
     });
   }, [diffHeat]);
-  const heatStops = useMemo(
-    () => [0, 0.5, 1].map((t) => `#${heatMix(tokens, t * HEAT_SATURATION_DEG).getHexString()}`),
-    [tokens]
-  );
+  const heatStops = useMemo(() => [0, 0.5, 1].map((t) => `#${heatMix(tokens, t * HEAT_SATURATION_DEG).getHexString()}`), [tokens]);
   const rows: ReactNode[] = [];
   if (!compact && trails) {
     rows.push(
       <span key="trails" className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
         {trails.wrist ? (
           <span className="inline-flex items-center gap-1.5">
-            <Dot colour={tokens.data.wrist} />
+            <Swatch colour={tokens.stage3d.trailArm} />
             Wrist path
           </span>
         ) : null}
         {trails.head ? (
           <span className="inline-flex items-center gap-1.5">
-            <Dot colour={tokens.data.head} />
+            <Swatch colour={tokens.stage3d.trail} />
             Head path
           </span>
         ) : null}
         {trails.com ? (
           <span className="inline-flex items-center gap-1.5">
-            <Dot colour={tokens.data.com} />
+            <Swatch colour={tokens.ink3} />
             Centre of mass
           </span>
         ) : null}
@@ -433,7 +415,7 @@ function Legend({
   if (!compact && sigma) {
     rows.push(
       <span key="sigma" className="inline-flex items-center gap-1.5">
-        <span aria-hidden="true" className="inline-block h-3 w-3 rounded-full border border-line-3 bg-ink-1/10" />
+        <span aria-hidden="true" className="inline-block h-3 w-3 rounded-full" style={{ background: tokens.stage3d.sigma, opacity: 0.35 }} />
         Spheres show each joint's likely range (1 sigma)
       </span>
     );
@@ -442,7 +424,7 @@ function Legend({
     rows.push(
       <span key="ghost" className="flex flex-col gap-0.5">
         <span className="inline-flex items-center gap-1.5">
-          <Dot colour={tokens.data.ghost} dashed />
+          <Swatch colour={ghost.tone === "green" ? tokens.data.arm : tokens.stage3d.ghost} kind={ghost.style === "outline" ? "dashed" : "body"} />
           <span className="text-ink-1">{ghost.label}</span>
           <span>{ghost.mirror ? "mirrored, " : ""}lined up at front-foot landing</span>
         </span>
@@ -462,10 +444,10 @@ function Legend({
       <span key="heat" className="flex flex-col gap-1">
         <span className="inline-flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5">
-            <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-full border border-line-2" style={{ background: tokens.mannequin }} />
+            <span aria-hidden="true" className="inline-block h-2.5 w-2.5 rounded-full shadow-card" style={{ background: tokens.stage3d.heatBase }} />
             Within noise
           </span>
-          <span aria-hidden="true" className="inline-block h-2 w-16 rounded-full" style={{ background: `linear-gradient(90deg, ${heatStops.join(",")})` }} />
+          <span aria-hidden="true" className="inline-block h-1.5 w-16 rounded-full" style={{ background: `linear-gradient(90deg, ${heatStops.join(",")})` }} />
           <span className="tabular">{HEAT_SATURATION_DEG}° beyond</span>
         </span>
         {!compact && (
@@ -480,12 +462,7 @@ function Legend({
   }
   if (rows.length === 0) return null;
   return (
-    <div
-      className={cx(
-        glass,
-        "pointer-events-none absolute bottom-3 left-3 flex max-w-[min(30rem,calc(100%-1.5rem))] flex-col gap-1.5 rounded-control px-3 py-2 text-caption text-ink-2"
-      )}
-    >
+    <div className={cx(glass, "pointer-events-none absolute bottom-3 left-3 flex max-w-[min(30rem,calc(100%-1.5rem))] flex-col gap-1.5 rounded-control px-3 py-2 text-caption text-ink-2")}>
       {rows}
     </div>
   );

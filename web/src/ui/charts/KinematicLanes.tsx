@@ -55,7 +55,7 @@ export function KinematicLanes({ ariaLabel, lanes, xDomain, events = [], playhea
     <figure aria-label={ariaLabel} className="flex flex-col gap-2">
       <div ref={ref} className="w-full">
         {width > 0 ? (
-          <svg width={width} height={h + 24} className="block" aria-hidden="true">
+          <svg width={width} height={h + 24} className="spa-chart block" aria-hidden="true">
             <g transform={`translate(${labelW},0)`}>
               {x.ticks(6).map((t) => (
                 <g key={t}>
@@ -67,7 +67,7 @@ export function KinematicLanes({ ariaLabel, lanes, xDomain, events = [], playhea
               ))}
               {events.map((ev, i) => (
                 <g key={i}>
-                  <line x1={x(ev.x)} x2={x(ev.x)} y1={0} y2={h} stroke="var(--line-3)" strokeDasharray="3 3" />
+                  <line x1={x(ev.x)} x2={x(ev.x)} y1={0} y2={h} stroke="var(--line-2)" strokeDasharray="3 3" />
                 </g>
               ))}
             </g>
@@ -98,15 +98,19 @@ export function KinematicLanes({ ariaLabel, lanes, xDomain, events = [], playhea
                       <>
                         <rect
                           x={x(l.lo_ms!)}
-                          y={laneHeight / 2 - 5}
+                          y={laneHeight / 2 - 3}
                           width={Math.max(2, x(l.hi_ms!) - x(l.lo_ms!))}
-                          height={10}
-                          rx={5}
+                          height={6}
+                          rx={3}
                           fill={colour}
-                          fillOpacity={0.3}
+                          fillOpacity={0.25}
                           stroke={colour}
                         />
-                        <circle cx={x(l.peak_ms!)} cy={laneHeight / 2} r={4.5} fill={colour} stroke="var(--bg-2)" strokeWidth={1.5} />
+                        {/* The peak is the black triangle, its tip on the range bar (spec 3.5). */}
+                        <path
+                          d={`M${x(l.peak_ms!) - 5} ${laneHeight / 2 - 12} h10 L${x(l.peak_ms!)} ${laneHeight / 2 - 3}z`}
+                          fill="var(--glyph)"
+                        />
                       </>
                     ) : (
                       <text x={4} y={laneHeight / 2} dy="0.32em" fontSize={12} fill="var(--ink-4)">
@@ -118,7 +122,7 @@ export function KinematicLanes({ ariaLabel, lanes, xDomain, events = [], playhea
               );
             })}
             {playhead !== null ? (
-              <line x1={labelW + x(playhead)} x2={labelW + x(playhead)} y1={0} y2={h} stroke="var(--accent-line)" strokeWidth={2} />
+              <line x1={labelW + x(playhead)} x2={labelW + x(playhead)} y1={0} y2={h} stroke="var(--ink-1)" strokeWidth={1.5} />
             ) : null}
             {onSeek ? (
               <rect
@@ -140,7 +144,7 @@ export function KinematicLanes({ ariaLabel, lanes, xDomain, events = [], playhea
         )}
       </div>
       <figcaption className="flex flex-wrap justify-between gap-2 text-caption text-ink-3">
-        <span>Peak rotation speed timing, ms from release. Bars show the likely range.</span>
+        <span>Peak rotation speed timing, ms from release. The triangle marks the peak; bars show the likely range.</span>
         {note ? <span className="font-medium text-ink-2">{note}</span> : null}
       </figcaption>
       <ul className="sr-only">

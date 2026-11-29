@@ -10,7 +10,7 @@ const LABEL: Record<SettingsSection, string> = {
   profile: "Profile",
   pitch: "Pitch length",
   units: "Units",
-  appearance: "Appearance",
+  appearance: "Research view",
   privacy: "Privacy",
   data: "Data",
   deleted: "Recently deleted",
@@ -28,7 +28,7 @@ const GROUPS: Array<{ title: string; items: SettingsSection[] }> = [
 export default function SettingsPage() {
   const [section, setSection] = useQueryParam<SettingsSection>("section", "profile", SETTINGS_SECTIONS);
   const { bowler, bowlerId } = useCurrentBowler();
-  usePageMeta({ title: "Settings", documentTitle: `${LABEL[section]} settings` });
+  usePageMeta({ title: "Settings", description: "Your bowler's profile, this device and your data.", documentTitle: `${LABEL[section]} settings` });
 
   return (
     <div className="grid gap-6 lg:grid-cols-[220px_minmax(0,1fr)]">
@@ -45,7 +45,7 @@ export default function SettingsPage() {
                       aria-current={section === s ? "page" : undefined}
                       className={cx(
                         "flex min-h-9 items-center rounded-control px-3 text-base transition-colors duration-fast ease-std",
-                        section === s ? "bg-surface-3 font-medium text-ink-1" : "text-ink-2 hover:bg-surface-2 hover:text-ink-1"
+                        section === s ? "bg-surface-4 text-ink-1" : "text-ink-3 hover:bg-accent-soft hover:text-ink-1"
                       )}
                     >
                       {LABEL[s]}

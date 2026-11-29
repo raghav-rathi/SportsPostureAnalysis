@@ -167,6 +167,31 @@ export const ELBOW_GUARDRAIL = [
   "Elbow assessment needs accredited 3D lab testing.",
 ];
 
+/** Legs on each side, for the far-side fade. */
+export const LEG_SIDE: Record<"l" | "r", number[]> = {
+  l: [JI.lhip, JI.lkne, JI.lank, JI.ltoe],
+  r: [JI.rhip, JI.rkne, JI.rank, JI.rtoe],
+};
+
+/**
+ * The leg farther from the camera on one frame, from the hips' 3D distance to the reconstructed camera.
+ * Null when the camera position is missing or implausible, or the hips are nearly level with the camera.
+ */
+export function farLegSide(tel: { joints3d_world_m: number[][][]; camera_position_world_m?: number[] | null; y_ground_offset_m?: number }, frame: number): "l" | "r" | null {
+  const c = tel.camera_position_world_m;
+  const P = tel.joints3d_world_m?.[frame];
+  if (!fin3(c) || !P) return null;
+  const l = P[JI.lhip], r = P[JI.rhip], pel = P[JI.pelv];
+  if (!fin3(l) || !fin3(r) || !fin3(pel)) return null;
+  const cy = c[1] - (tel.y_ground_offset_m || 0);
+  const dist = (p: number[]) => Math.hypot(p[0] - c[0], p[1] - cy, p[2] - c[2]);
+  const dp = dist(pel);
+  if (!(dp > 1.5 && dp < 90)) return null;
+  const dl = dist(l), dr = dist(r);
+  if (Math.abs(dl - dr) < 0.04) return null;
+  return dl > dr ? "l" : "r";
+}
+
 function solve4(A: number[][], b: number[]): number[] | null {
   const M = A.map((r, i) => [...r, b[i]]);
   for (let c = 0; c < 4; c++) {

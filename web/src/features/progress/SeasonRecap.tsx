@@ -51,13 +51,13 @@ export function SeasonRecap({
           icon={<MoonStar size={18} />}
           label="Rest days kept"
           value={restDays !== null ? formatCount(restDays) : "Not logged"}
-          note={restDays === null ? <a href={href.workload({ log: true })} className="underline underline-offset-2 hover:text-ink-1">Log days on Workload</a> : "Days with no bowling logged"}
+          note={restDays === null ? <a href={href.workload({ log: true })} className="underline underline-offset-2 hover:text-ink-1">Log days in Bowling load</a> : "Days with no bowling logged"}
         />
         <Stat
           icon={<Dumbbell size={18} />}
           label="Drills logged"
           value={formatCount(drillLogs.length)}
-          note={drillLogs.length ? `${formatCount(reps)} reps in total` : <a href={href.train()} className="underline underline-offset-2 hover:text-ink-1">Open Train</a>}
+          note={drillLogs.length ? `${formatCount(reps)} reps in total` : <a href={href.improve()} className="underline underline-offset-2 hover:text-ink-1">Open the plan</a>}
         />
       </dl>
     </Card>
@@ -73,7 +73,7 @@ function Stat({ icon, label, value, note }: { icon: ReactNode; label: string; va
         </span>
         {label}
       </dt>
-      <dd className="mt-2 text-display tabular text-ink-1">{value}</dd>
+      <dd className="mt-2 text-headline tabular text-ink-1">{value}</dd>
       {note ? <dd className="mt-1 text-caption text-ink-3">{note}</dd> : null}
     </div>
   );

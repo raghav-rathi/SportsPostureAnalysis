@@ -1,8 +1,8 @@
 /*
- * Studio v6 design tokens ("Floodlight"), spec section 6.
- * Themes live on :root[data-theme=...]. The same selectors also work on any element, so a subtree
- * (the report page, the dev gallery) can force a theme. web/src/ui/tokens.ts mirrors these values
- * for canvas and three.js; keep the two in sync.
+ * Studio v7 "Paper" design tokens (docs/studio_v7_design.md section 3).
+ * One theme on :root: black type on white paper. `data-theme="stage"` on a subtree flips the tokens for
+ * controls drawn over video. web/src/ui/tokens.ts mirrors these values for canvas and three.js; keep the
+ * two in sync. This file and ui/tokens.ts are the only places where colour values may appear.
  */
 @tailwind base;
 @tailwind components;
@@ -10,34 +10,36 @@
 
 /* ── Theme-independent tokens ─────────────────────────────────────────── */
 :root {
-  --font-sans: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-features: "calt" 0, "rlig", "ss11";
 
-  /* Type scale (size / line height). Body is 14 px on desktop and 15 px on phones. */
+  /* Type scale (size / line height), spec 3.3. Phones override base, headline and display below. */
+  --fs-label: 11px;
+  --lh-label: 16px;
   --fs-caption: 12px;
   --lh-caption: 16px;
-  --fs-label: 12px;
-  --lh-label: 16px;
   --fs-sm: 13px;
-  --lh-sm: 18px;
+  --lh-sm: 20px;
   --fs-base: 14px;
   --lh-base: 20px;
   --fs-lg: 16px;
   --lh-lg: 24px;
   --fs-title: 20px;
   --lh-title: 28px;
-  --fs-headline: 28px;
-  --lh-headline: 34px;
-  --fs-display: 40px;
-  --lh-display: 44px;
-  --fs-display-xl: 56px;
-  --lh-display-xl: 60px;
+  --fs-headline: 30px;
+  --lh-headline: 33px;
+  --fs-display: 56px;
+  --lh-display: 56px;
+  --fs-display-xl: 64px;
+  --lh-display-xl: 64px;
 
-  /* Shape */
+  /* Shape: 6 px on every rectangle; pills use 9999px (Tailwind `rounded-full`). */
+  --radius: 6px;
   --radius-chip: 6px;
-  --radius-control: 10px;
-  --radius-card: 14px;
-  --radius-sheet: 20px;
+  --radius-control: 6px;
+  --radius-card: 6px;
+  --radius-sheet: 6px;
 
   /* Motion */
   --dur-fast: 120ms;
@@ -46,15 +48,13 @@
   --ease-std: cubic-bezier(0.2, 0, 0, 1);
 
   /* Layout */
-  --rail-expanded: 240px;
-  --rail-collapsed: 72px;
-  --topbar-h: 56px;
+  --topbar-h: 64px;
   --phone-header-h: 52px;
   --tabbar-h: 64px;
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-top: env(safe-area-inset-top, 0px);
   --gutter: 24px;
-  --content-max: 1440px;
+  --content-max: 1280px;
 
   /* Touch target floor; raised to 44 px on coarse pointers below. */
   --target-min: 32px;
@@ -64,6 +64,12 @@
   :root {
     --fs-base: 15px;
     --lh-base: 22px;
+    --fs-headline: 26px;
+    --lh-headline: 30px;
+    --fs-display: 40px;
+    --lh-display: 42px;
+    --fs-display-xl: 44px;
+    --lh-display-xl: 46px;
     --gutter: 16px;
   }
 }
@@ -74,166 +80,129 @@
   }
 }
 
-/* ── Floodlight (dark, default) ───────────────────────────────────────── */
+/* ── Paper (the one theme) ────────────────────────────────────────────── */
 :root,
-:root[data-theme="floodlight"],
-[data-theme="floodlight"] {
+[data-theme="paper"] {
+  color-scheme: light;
+  --bg-0: #fafafa;
+  --bg-1: #fafafa;
+  --bg-2: #ffffff;
+  --bg-3: #ffffff;
+  --bg-4: #f2f2f2;
+  --line-1: #ebebeb;
+  --line-2: #c9c9c9;
+  --line-3: #a8a8a8;
+  --ink-1: #171717;
+  --ink-2: #4d4d4d;
+  --ink-3: #666666;
+  --ink-4: #8f8f8f;
+  --placeholder: #a8a8a8;
+  --accent: #171717;
+  --accent-ink: #ffffff;
+  --accent-line: #171717;
+  --accent-soft: rgba(0, 0, 0, 0.05);
+  --focus: #171717;
+  --positive: #297a3a;
+  --warning: #171717;
+  --negative: #171717;
+  --info: #171717;
+  --status-on-track: #666666;
+  --status-focus: #171717;
+  --glyph: #000000;
+
+  --data-legs: #171717;
+  --data-trunk: #171717;
+  --data-head: #171717;
+  --data-ball: #171717;
+  --data-draw: #171717;
+  --data-arm: #297a3a;
+  --data-wrist: #297a3a;
+  --data-lead: #8f8f8f;
+  --data-com: #666666;
+  --data-ghost: #a8a8a8;
+
+  /* Depth is a hairline ring, never a drop shadow (spec 3.4). */
+  --shadow-card: 0 0 0 1px rgba(0, 0, 0, 0.08);
+  --shadow-ghost: 0 0 0 1px #ebebeb;
+  --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.12), 0 0 0 4px #fafafa;
+  --shadow-hover: 0 0 0 1px rgba(0, 0, 0, 0.16);
+  --hatch: repeating-linear-gradient(135deg, #c9c9c9 0 1px, transparent 1px 4px);
+  --scrim: rgba(23, 23, 23, 0.4);
+  --video-bg: #171717;
+  --on-video: #ffffff;
+  /* Nearly opaque: at 80% a photo scrolling under the bar bled its colour into the paper. */
+  --topbar-bg: rgba(250, 250, 250, 0.94);
+}
+
+/* ── Stage: controls drawn over video (spec 3.2) ──────────────────────── */
+/* `.inverted` (the one inverted card per screen) shares the stage inks on an opaque #171717 ground. */
+[data-theme="stage"],
+.inverted {
   color-scheme: dark;
-  --bg-0: #07090c;
-  --bg-1: #0c0f13;
-  --bg-2: #12161b;
-  --bg-3: #191e25;
-  --bg-4: #222833;
-  --line-1: #1e242c;
-  --line-2: #2a313b;
-  --line-3: #39424e;
-  --ink-1: #f3f5f8;
-  --ink-2: #b4bcc8;
-  --ink-3: #828c9a;
-  --ink-4: #5a6370;
-  --accent: #d4f65a;
-  --accent-ink: #0a0d04;
-  --accent-line: #d4f65a;
-  --accent-soft: rgba(212, 246, 90, 0.12);
-  --focus: #d4f65a;
-  --info: #6cb6ff;
-  --positive: #3dd68c;
-  --warning: #f5b83d;
-  --negative: #ff6b6b;
-  --status-on-track: #8fa3bf;
-  --status-focus: #ff8a5b;
+  --bg-0: rgba(23, 23, 23, 0.78);
+  --bg-1: rgba(23, 23, 23, 0.78);
+  --bg-2: rgba(23, 23, 23, 0.78);
+  --bg-3: rgba(255, 255, 255, 0.1);
+  --bg-4: rgba(255, 255, 255, 0.16);
+  --line-1: rgba(255, 255, 255, 0.14);
+  --line-2: rgba(255, 255, 255, 0.24);
+  --line-3: rgba(255, 255, 255, 0.4);
+  --ink-1: #ffffff;
+  --ink-2: rgba(255, 255, 255, 0.8);
+  --ink-3: rgba(255, 255, 255, 0.62);
+  --ink-4: rgba(255, 255, 255, 0.42);
+  --placeholder: rgba(255, 255, 255, 0.42);
+  --accent: #ffffff;
+  --accent-ink: #171717;
+  --accent-line: #ffffff;
+  --accent-soft: rgba(255, 255, 255, 0.14);
+  --focus: #ffffff;
+  --positive: rgb(0, 255, 149);
+  --warning: #ffffff;
+  --negative: #ffffff;
+  --info: #ffffff;
+  --status-on-track: rgba(255, 255, 255, 0.62);
+  --status-focus: #ffffff;
+  --glyph: #ffffff;
 
-  --data-legs: #2dd4bf;
-  --data-trunk: #60a5fa;
-  --data-arm: #fbbf24;
-  --data-wrist: #fb7185;
-  --data-lead: #a78bfa;
-  --data-head: #e2e8f0;
-  --data-com: #f0abfc;
+  --data-legs: #ffffff;
+  --data-trunk: #ffffff;
+  --data-head: #ffffff;
   --data-ball: #ffffff;
-  --data-ball-glow: rgba(255, 255, 255, 0.45);
-  --data-ghost: #22d3ee;
-  --data-draw: #e879f9;
+  --data-draw: #ffffff;
+  --data-arm: rgb(0, 255, 149);
+  --data-wrist: rgb(0, 255, 149);
+  --data-lead: rgba(255, 255, 255, 0.6);
+  --data-com: rgba(255, 255, 255, 0.8);
+  --data-ghost: rgba(255, 255, 255, 0.45);
 
-  --card-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.03);
-  --shadow-card: none;
-  --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.45);
-  --scrim: rgba(3, 5, 8, 0.64);
-  --video-bg: #000000;
-}
-
-/* ── Daylight (light) ─────────────────────────────────────────────────── */
-:root[data-theme="daylight"],
-[data-theme="daylight"] {
-  color-scheme: light;
-  --bg-0: #f3f4f6;
-  --bg-1: #f8f9fa;
-  --bg-2: #ffffff;
-  --bg-3: #f1f3f5;
-  --bg-4: #e6e9ed;
-  --line-1: #eceef1;
-  --line-2: #dde1e6;
-  --line-3: #c3c9d1;
-  --ink-1: #0e1116;
-  --ink-2: #3c4450;
-  --ink-3: #5d6674;
-  --ink-4: #9aa2ae;
-  --accent: #d4f65a;
-  --accent-ink: #0a0d04;
-  --accent-line: #4f6b00;
-  --accent-soft: rgba(79, 107, 0, 0.1);
-  --focus: #4f6b00;
-  --info: #1d6fd1;
-  --positive: #14804a;
-  --warning: #a86400;
-  --negative: #c62828;
-  --status-on-track: #4e5f78;
-  --status-focus: #c2410c;
-
-  --data-legs: #0f9488;
-  --data-trunk: #2563eb;
-  --data-arm: #c77700;
-  --data-wrist: #e11d48;
-  --data-lead: #7c3aed;
-  --data-head: #334155;
-  --data-com: #a21caf;
-  --data-ball: #111827;
-  --data-ball-glow: rgba(17, 24, 39, 0);
-  --data-ghost: #0891b2;
-  --data-draw: #c026d3;
-
-  --card-highlight: inset 0 0 0 rgba(0, 0, 0, 0);
-  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.06);
-  --shadow-pop: 0 16px 40px rgba(16, 24, 40, 0.18);
-  --scrim: rgba(14, 17, 22, 0.4);
-  --video-bg: #000000;
-}
-
-/* ── Outdoor (high contrast) ──────────────────────────────────────────── */
-:root[data-theme="outdoor"],
-[data-theme="outdoor"] {
-  color-scheme: light;
-  --bg-0: #ffffff;
-  --bg-1: #ffffff;
-  --bg-2: #ffffff;
-  --bg-3: #f2f2f2;
-  --bg-4: #e0e0e0;
-  --line-1: #bdbdbd;
-  --line-2: #757575;
-  --line-3: #212121;
-  --ink-1: #000000;
-  --ink-2: #1a1a1a;
-  --ink-3: #333333;
-  --ink-4: #6e6e6e;
-  --accent: #c6ee2c;
-  --accent-ink: #000000;
-  --accent-line: #3b5200;
-  --accent-soft: rgba(59, 82, 0, 0.14);
-  --focus: #000000;
-  --info: #0b4fa8;
-  --positive: #0b6b38;
-  --warning: #7a4800;
-  --negative: #a00000;
-  --status-on-track: #34445c;
-  --status-focus: #9a3412;
-
-  --data-legs: #0f9488;
-  --data-trunk: #2563eb;
-  --data-arm: #c77700;
-  --data-wrist: #e11d48;
-  --data-lead: #7c3aed;
-  --data-head: #334155;
-  --data-com: #a21caf;
-  --data-ball: #111827;
-  --data-ball-glow: rgba(17, 24, 39, 0);
-  --data-ghost: #0891b2;
-  --data-draw: #c026d3;
-
-  --card-highlight: inset 0 0 0 rgba(0, 0, 0, 0);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.12);
-  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.28);
+  --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.14);
+  --shadow-ghost: 0 0 0 1px rgba(255, 255, 255, 0.24);
+  --shadow-pop: 0 0 0 1px rgba(255, 255, 255, 0.24);
+  --shadow-hover: 0 0 0 1px rgba(255, 255, 255, 0.4);
+  --hatch: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.4) 0 1px, transparent 1px 4px);
   --scrim: rgba(0, 0, 0, 0.5);
-  --video-bg: #000000;
+}
 
-  /* Outdoor raises every type step by one. */
-  --fs-caption: 13px;
-  --lh-caption: 18px;
-  --fs-label: 13px;
-  --lh-label: 18px;
-  --fs-sm: 14px;
-  --lh-sm: 20px;
-  --fs-base: 16px;
-  --lh-base: 24px;
-  --fs-lg: 18px;
-  --lh-lg: 26px;
-  --fs-title: 22px;
-  --lh-title: 30px;
-  --fs-headline: 32px;
-  --lh-headline: 38px;
-  --fs-display: 48px;
-  --lh-display: 52px;
-  --fs-display-xl: 64px;
-  --lh-display-xl: 68px;
+.inverted {
+  --bg-0: #171717;
+  --bg-1: #171717;
+  --bg-2: #171717;
+  --bg-3: rgba(255, 255, 255, 0.08);
+  --shadow-card: 0 0 0 1px #171717;
+  background: var(--bg-2);
+  color: var(--ink-1);
+}
+
+/* Translucent stage surfaces blur the video behind them. */
+[data-theme="stage"][class^="bg-surface-"],
+[data-theme="stage"][class*=" bg-surface-"],
+[data-theme="stage"] [class^="bg-surface-"],
+[data-theme="stage"] [class*=" bg-surface-"],
+[data-theme="stage"] .card-surface,
+[data-theme="stage"] .pop-surface {
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
 }
 
 /* ── Reduced motion: no tweens, no count-up (components read the media query too). ── */
@@ -266,9 +235,10 @@
     font-family: var(--font-sans);
     font-size: var(--fs-base);
     line-height: var(--lh-base);
-    font-feature-settings: "cv11";
+    font-weight: 400;
+    font-feature-settings: var(--font-features);
   }
-  /* Numbers are tabular (spec 6.2). Not set on body: Inter's tnum also widens hyphens in running text. */
+  /* Numbers are tabular (spec 3.3). */
   time,
   td,
   th,
@@ -290,6 +260,20 @@
   h1,
   h2,
   h3,
+  h4,
+  h5,
+  h6,
+  strong,
+  b,
+  th,
+  svg text[font-weight="600"],
+  svg text[font-weight="700"],
+  svg text[font-weight="bold"] {
+    font-weight: 500;
+  }
+  h1,
+  h2,
+  h3,
   h4 {
     text-wrap: balance;
   }
@@ -302,19 +286,23 @@
   pre {
     font-family: var(--font-mono);
   }
+  ::placeholder {
+    color: var(--placeholder);
+    opacity: 1;
+  }
   ::selection {
-    background: var(--accent);
-    color: var(--accent-ink);
+    background: var(--ink-1);
+    color: var(--bg-2);
   }
 
-  /* One visible focus ring everywhere, keyboard only. */
+  /* One visible focus ring everywhere, keyboard only: 2 px with a 2 px offset. */
   :focus {
     outline: none;
   }
+  /* No border-radius here: it would reshape the focused element (underline tabs would curve). */
   :focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
-    border-radius: var(--radius-chip);
   }
   [data-focus-inset]:focus-visible {
     outline-offset: -2px;
@@ -334,14 +322,21 @@
     -webkit-appearance: none;
   }
 
+  * {
+    scrollbar-color: var(--line-2) transparent;
+  }
   ::-webkit-scrollbar {
     width: 10px;
     height: 10px;
   }
   ::-webkit-scrollbar-thumb {
     background: var(--line-2);
-    border-radius: 999px;
-    border: 2px solid transparent;
+    border-radius: 9999px;
+    border: 3px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--line-3);
     background-clip: padding-box;
   }
   ::-webkit-scrollbar-track {
@@ -351,21 +346,35 @@
 
 @layer utilities {
   .text-label {
+    font-family: var(--font-mono);
     text-transform: uppercase;
   }
   .tabular {
     font-variant-numeric: tabular-nums;
   }
+  /* A white card with the hairline ring. The transparent border keeps `hover:border-*` classes working. */
   .card-surface {
     background: var(--bg-2);
-    border: 1px solid var(--line-1);
-    border-radius: var(--radius-card);
-    box-shadow: var(--card-highlight), var(--shadow-card);
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-card);
   }
+  /* Popovers, menus, dialogs and toasts: ring plus an outer paper ring that cuts the layer out. */
   .pop-surface {
     background: var(--bg-3);
-    border: 1px solid var(--line-2);
+    border-radius: var(--radius);
     box-shadow: var(--shadow-pop);
+  }
+  /* Chart text is a mono stamp: ticks, event names, lane labels (spec 3.5). CSS beats the fontSize attribute. */
+  .spa-chart text {
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  .ring-ghost {
+    box-shadow: var(--shadow-ghost);
+  }
+  .bg-hatch {
+    background-image: var(--hatch);
   }
   .tap-target {
     min-height: var(--target-min);
@@ -378,17 +387,17 @@
     display: none;
   }
   .pb-tabbar {
-    padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 16px);
+    padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 24px);
   }
   @media (min-width: 768px) {
     .pb-tabbar {
-      padding-bottom: 32px;
+      padding-bottom: 64px;
     }
   }
 }
 
 @layer components {
-  /* Range slider: accent fill up to the thumb. */
+  /* Range slider: a 2 px track, ink fill up to the thumb, a white thumb with a ring. */
   .spa-range {
     -webkit-appearance: none;
     appearance: none;
@@ -396,36 +405,38 @@
     cursor: pointer;
   }
   .spa-range::-webkit-slider-runnable-track {
-    height: 4px;
-    border-radius: 999px;
-    background: linear-gradient(to right, var(--accent-line) var(--fill, 0%), var(--bg-4) var(--fill, 0%));
+    height: 2px;
+    border-radius: 9999px;
+    background: linear-gradient(to right, var(--accent-line) var(--fill, 0%), var(--line-2) var(--fill, 0%));
   }
   .spa-range::-moz-range-track {
-    height: 4px;
-    border-radius: 999px;
-    background: var(--bg-4);
+    height: 2px;
+    border-radius: 9999px;
+    background: var(--line-2);
   }
   .spa-range::-moz-range-progress {
-    height: 4px;
-    border-radius: 999px;
+    height: 2px;
+    border-radius: 9999px;
     background: var(--accent-line);
   }
   .spa-range::-webkit-slider-thumb {
     -webkit-appearance: none;
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
     margin-top: -7px;
-    border-radius: 999px;
-    background: var(--ink-1);
-    border: 2px solid var(--bg-1);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+    border-radius: 9999px;
+    background: var(--bg-2);
+    border: 1px solid var(--line-3);
   }
   .spa-range::-moz-range-thumb {
-    width: 18px;
-    height: 18px;
-    border-radius: 999px;
-    background: var(--ink-1);
-    border: 2px solid var(--bg-1);
+    width: 16px;
+    height: 16px;
+    border-radius: 9999px;
+    background: var(--bg-2);
+    border: 1px solid var(--line-3);
+  }
+  .spa-range:hover::-webkit-slider-thumb {
+    border-color: var(--ink-1);
   }
   .spa-range:focus-visible {
     outline: none;
@@ -445,21 +456,25 @@
     -webkit-appearance: none;
     appearance: none;
     flex: none;
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
     margin: 0;
-    border: 1.5px solid var(--line-3);
-    background: var(--bg-3);
+    border: 1px solid var(--line-2);
+    background: var(--bg-2);
     display: inline-grid;
     place-content: center;
     cursor: pointer;
     transition: background-color var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std);
   }
+  .spa-check:hover,
+  .spa-radio:hover {
+    border-color: var(--ink-1);
+  }
   .spa-check {
-    border-radius: 5px;
+    border-radius: 4px;
   }
   .spa-radio {
-    border-radius: 999px;
+    border-radius: 9999px;
   }
   .spa-check:checked,
   .spa-check:indeterminate,
@@ -469,23 +484,23 @@
   }
   .spa-check:checked::after {
     content: "";
-    width: 10px;
-    height: 6px;
-    border-left: 2px solid var(--accent-ink);
-    border-bottom: 2px solid var(--accent-ink);
+    width: 9px;
+    height: 5px;
+    border-left: 1.5px solid var(--accent-ink);
+    border-bottom: 1.5px solid var(--accent-ink);
     transform: translateY(-1px) rotate(-45deg);
   }
   .spa-check:indeterminate::after {
     content: "";
-    width: 9px;
-    height: 2px;
+    width: 8px;
+    height: 1.5px;
     background: var(--accent-ink);
   }
   .spa-radio:checked::after {
     content: "";
-    width: 8px;
-    height: 8px;
-    border-radius: 999px;
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
     background: var(--accent-ink);
   }
   .spa-check:disabled,
@@ -494,7 +509,7 @@
   }
 }
 
-/* Keyboard hints are hidden on coarse pointers (spec 8.1). */
+/* Keyboard hints are hidden on coarse pointers. */
 @media (pointer: coarse) {
   .kbd-hint {
     display: none !important;
@@ -522,60 +537,31 @@
     transform: translateX(250%);
   }
 }
+@keyframes spa-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
 
-/* ── Print: reports and printed pages always use Daylight. ───────────── */
+/* ── Print: Paper on white, no rings. ──────────────────────────────────── */
 @media print {
   :root,
-  :root[data-theme],
   [data-theme] {
-    color-scheme: light;
     --bg-0: #ffffff;
     --bg-1: #ffffff;
-    --bg-2: #ffffff;
-    --bg-3: #f1f3f5;
-    --bg-4: #e6e9ed;
-    --line-1: #eceef1;
-    --line-2: #dde1e6;
-    --line-3: #c3c9d1;
-    --ink-1: #0e1116;
-    --ink-2: #3c4450;
-    --ink-3: #5d6674;
-    --ink-4: #9aa2ae;
-    --accent: #d4f65a;
-    --accent-ink: #0a0d04;
-    --accent-line: #4f6b00;
-    --accent-soft: rgba(79, 107, 0, 0.1);
-    --focus: #4f6b00;
-    --info: #1d6fd1;
-    --positive: #14804a;
-    --warning: #a86400;
-    --negative: #c62828;
-    --status-on-track: #4e5f78;
-    --status-focus: #c2410c;
-    --data-legs: #0f9488;
-    --data-trunk: #2563eb;
-    --data-arm: #c77700;
-    --data-wrist: #e11d48;
-    --data-lead: #7c3aed;
-    --data-head: #334155;
-    --data-com: #a21caf;
-    --data-ball: #111827;
-    --data-ball-glow: rgba(17, 24, 39, 0);
-    --data-ghost: #0891b2;
-    --data-draw: #c026d3;
-    --card-highlight: inset 0 0 0 rgba(0, 0, 0, 0);
-    --shadow-card: none;
     --shadow-pop: none;
   }
   html,
   body {
-    background: #fff !important;
+    background: #ffffff !important;
   }
   [data-print-hide] {
     display: none !important;
   }
   .card-surface {
     break-inside: avoid;
+    box-shadow: none;
+    border-color: #ebebeb;
   }
   @page {
     size: A4;

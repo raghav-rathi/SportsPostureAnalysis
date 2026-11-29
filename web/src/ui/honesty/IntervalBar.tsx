@@ -1,4 +1,5 @@
 import { formatInterval, formatMetric, oneSidedOf } from "../../lib/format";
+import type { VerdictStatus } from "../../lib/types";
 import { useUnits } from "../../lib/prefs";
 import { clamp } from "../../lib/stats";
 import { cx } from "../cx";
@@ -28,14 +29,16 @@ export interface IntervalBarProps {
   bound_value?: number | null;
   /** Accessible label prefix, usually the metric name. */
   label?: string;
+  /** The backend verdict: the likely-range bar is green only for Strong (spec 3.5). */
+  status?: VerdictStatus | null;
   className?: string;
 }
 
 /**
- * Track, optional reference band (source and n on hover), measured interval capsule, then the point tick.
- * Bounds outside the domain are clamped and drawn with a flat end so the clamp is visible.
+ * Spec 3.5: a 2 px track, the published range as a hatched band (source and n on hover), the likely range
+ * as a 6 px ink bar, then the value as a tick. Bounds outside the domain are clamped with a flat end.
  */
-export function IntervalBar({ value, ci_low, ci_high, unit, domain, reference, oneSided = null, bound = null, bound_value = null, label, className }: IntervalBarProps) {
+export function IntervalBar({ value, ci_low, ci_high, unit, domain, reference, oneSided = null, bound = null, bound_value = null, label, status, className }: IntervalBarProps) {
   const units = useUnits();
   const [d0, d1] = domain[0] <= domain[1] ? domain : [domain[1], domain[0]];
   const span = d1 - d0 || 1;
@@ -58,7 +61,7 @@ export function IntervalBar({ value, ci_low, ci_high, unit, domain, reference, o
 
   return (
     <div role="img" aria-label={aria} className={cx("relative h-6 w-full min-w-[96px]", className)}>
-      <div className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-surface-4" />
+      <div className="absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 rounded-full bg-line-1" />
       {reference ? (
         <Tooltip
           content={
@@ -72,7 +75,7 @@ export function IntervalBar({ value, ci_low, ci_high, unit, domain, reference, o
           <span
             tabIndex={0}
             aria-label={`Reference band ${reference.cohort}`}
-            className="absolute top-1/2 h-3 -translate-y-1/2 rounded-[3px] border border-dashed border-ink-3/60 bg-ink-3/15"
+            className="bg-hatch absolute top-1/2 h-3.5 -translate-y-1/2 rounded-[2px] border border-dashed border-line-2"
             style={{ left: `${pct(reference.lo)}%`, width: `${Math.max(0.5, pct(reference.hi) - pct(reference.lo))}%` }}
           />
         </Tooltip>
@@ -81,10 +84,11 @@ export function IntervalBar({ value, ci_low, ci_high, unit, domain, reference, o
         <span
           aria-hidden="true"
           className={cx(
-            "absolute top-1/2 h-2.5 -translate-y-1/2 border border-accent-line/70 bg-accent-line/35",
+            "absolute top-1/2 h-1.5 -translate-y-1/2",
+            status === "strong" ? "bg-positive" : "bg-ink-1",
             clippedLo || openLo ? "rounded-l-none" : "rounded-l-full",
             clippedHi || openHi ? "rounded-r-none" : "rounded-r-full",
-            os && "border-dashed bg-accent-line/15"
+            os && "opacity-40"
           )}
           style={{ left: `${pct(lo)}%`, width: `${Math.max(1, pct(hi) - pct(lo))}%` }}
         />
@@ -92,7 +96,7 @@ export function IntervalBar({ value, ci_low, ci_high, unit, domain, reference, o
       {valid && !os && value !== null && Number.isFinite(value) ? (
         <span
           aria-hidden="true"
-          className="absolute top-1/2 h-4 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-ink-1"
+          className="absolute top-1/2 h-4 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-ink-1 ring-2 ring-surface-2"
           style={{ left: `${pct(value)}%` }}
         />
       ) : null}

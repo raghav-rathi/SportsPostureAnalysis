@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Check, Film, RotateCcw, ScanSearch, X } from "lucide-react";
-import { Button, Card, EmptyState, Input, LinkButton, NumberStepper, ProgressBar, Select, Tag, cx } from "../../../ui";
+import { ArrowRight, Check, Film, RotateCcw, ScanSearch } from "lucide-react";
+import { Button, Card, EmptyState, Input, LinkButton, NumberStepper, Select, Tag, cx } from "../../../ui";
 import { href } from "../../../app/router";
 import { ApiError, api, batchJobResult, errorMessage, scanJobResult } from "../../../lib/api";
 import { useFromScan } from "../../../lib/queries";
 import type { BowlerSummary, ScanJobResult } from "../../../lib/types";
 import { PITCH_OPTIONS, bowlerPitch, formatBytes, formatClock } from "../shared/constants";
 import { DropZone } from "../shared/DropZone";
-import { FailurePanel, JobStatus } from "../shared/JobStatus";
-import { BowlerSelect, WithBowler } from "../shared/NeedBowler";
-import { useCurrentBowler } from "../../../lib/bowler";
+import { FailurePanel, JobStatus, UploadProgress } from "../shared/JobStatus";
+import { WithBowler } from "../shared/NeedBowler";
 
 const MAX_IMPORT = 30;
 
@@ -26,15 +25,17 @@ function metaNum(meta: ScanJobResult["video_meta"], key: string): number | null 
 }
 
 function NetSessionFor({ bowler }: { bowler: BowlerSummary }) {
-  const { bowlers } = useCurrentBowler();
-  const [bowlerId, setBowlerId] = useState(bowler.id);
+  // The bowler comes from "Who is bowling?" on the page; their pitch length becomes the default.
+  const bowlerId = bowler.id;
+  const pitchDefault = bowlerPitch(bowler);
   const [file, setFile] = useState<File | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "pick" });
-  const [error, setError] = useState<{ message: string; hint: string | null } | null>(null);
+  const [error, setError] = useState<{ message: string; hint: string | null; code: string | null } | null>(null);
   const [selected, setSelected] = useState<Record<number, boolean>>({});
   const [prefix, setPrefix] = useState("Net ball");
   const [fps, setFps] = useState<number | null>(null);
-  const [pitchM, setPitchM] = useState(bowlerPitch(bowler));
+  const [pitchM, setPitchM] = useState(pitchDefault);
+  useEffect(() => setPitchM(pitchDefault), [bowlerId, pitchDefault]);
   const abort = useRef<AbortController | null>(null);
   const fromScan = useFromScan(bowlerId);
 
@@ -51,7 +52,7 @@ function NetSessionFor({ bowler }: { bowler: BowlerSummary }) {
       setPhase({ kind: "scanning", jobId: res.job_id });
     } catch (err) {
       setPhase({ kind: "pick" });
-      if (!(err instanceof ApiError && err.code === "aborted")) setError({ message: err instanceof ApiError ? err.message : errorMessage(err), hint: err instanceof ApiError ? err.hint : null });
+      if (!(err instanceof ApiError && err.code === "aborted")) setError({ message: err instanceof ApiError ? err.message : errorMessage(err), hint: err instanceof ApiError ? err.hint : null, code: err instanceof ApiError ? err.code : null });
     } finally {
       abort.current = null;
     }
@@ -77,7 +78,7 @@ function NetSessionFor({ bowler }: { bowler: BowlerSummary }) {
       },
       {
         onSuccess: (res) => setPhase({ kind: "importing", jobId: res.job_id, count: chosen.length }),
-        onError: (err) => setError({ message: err instanceof ApiError ? err.message : errorMessage(err), hint: err instanceof ApiError ? err.hint : null }),
+        onError: (err) => setError({ message: err instanceof ApiError ? err.message : errorMessage(err), hint: err instanceof ApiError ? err.hint : null, code: err instanceof ApiError ? err.code : null }),
       }
     );
   };
@@ -90,48 +91,28 @@ function NetSessionFor({ bowler }: { bowler: BowlerSummary }) {
 
   if (phase.kind === "pick" || phase.kind === "uploading") {
     return (
-      <div className="space-y-6">
-        <div className="max-w-[72ch] space-y-1">
-          <h2 className="text-title text-ink-1">Find the balls in a long net video</h2>
-          <p className="text-base text-ink-2">Film a whole net session from one spot, then upload it here. The studio finds each ball, shows you a picture of each, and analyses the ones you pick.</p>
-        </div>
+      <div className="space-y-5">
+        <p className="max-w-[72ch] text-base text-ink-2">Film a whole net session from one spot, then upload it. The studio finds each ball, shows you a picture of each, and analyses the ones you pick.</p>
         {file ? (
           <Card className="space-y-5">
             <div className="flex flex-wrap items-start gap-3">
-              <Film size={20} strokeWidth={1.75} className="mt-0.5 text-ink-3" aria-hidden />
+              <Film size={18} strokeWidth={1.5} className="mt-0.5 text-ink-3" aria-hidden />
               <div className="min-w-0 flex-1">
-                <p className="truncate text-lg text-ink-1">{file.name}</p>
-                <p className="tabular text-sm text-ink-3">{formatBytes(file.size)}</p>
+                <p className="truncate text-base font-medium text-ink-1">{file.name}</p>
+                <p className="tabular text-sm text-ink-3">
+                  {formatBytes(file.size)}, for {bowler.name}
+                </p>
               </div>
               {phase.kind === "pick" ? <Button variant="ghost" onClick={() => setFile(null)}>Choose another</Button> : null}
             </div>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <BowlerSelect
-                value={bowlerId}
-                disabled={phase.kind !== "pick"}
-                onChange={(id) => {
-                  setBowlerId(id);
-                  setPitchM(bowlerPitch(bowlers.find((b) => b.id === id)));
-                }}
-              />
-            </div>
             {phase.kind === "uploading" ? (
-              <div className="space-y-2" aria-live="polite">
-                <div className="flex items-baseline justify-between">
-                  <p className="text-lg text-ink-1">Uploading</p>
-                  <p className="tabular text-sm text-ink-3">{Math.round(phase.progress * 100)}%</p>
-                </div>
-                <ProgressBar value={phase.progress} label={`Upload progress ${Math.round(phase.progress * 100)}%`} />
-                <Button size="sm" variant="ghost" icon={<X size={14} strokeWidth={1.75} />} onClick={() => abort.current?.abort()}>
-                  Cancel
-                </Button>
-              </div>
+              <UploadProgress inset progress={phase.progress} label="Uploading the video" steps={["scanning"]} onCancel={() => abort.current?.abort()} />
             ) : (
-              <Button variant="primary" size="lg" icon={<ScanSearch size={18} strokeWidth={1.75} />} onClick={scan}>
+              <Button variant="primary" size="lg" icon={<ScanSearch size={16} strokeWidth={1.5} />} onClick={scan}>
                 Scan for balls
               </Button>
             )}
-            {error ? <FailurePanel title="The scan did not start" message={error.message} hint={error.hint} /> : null}
+            {error ? <FailurePanel title="The scan did not start" message={error.message} hint={error.hint} code={error.code} /> : null}
           </Card>
         ) : (
           <DropZone
@@ -148,9 +129,11 @@ function NetSessionFor({ bowler }: { bowler: BowlerSummary }) {
   if (phase.kind === "scanning") {
     return (
       <Card className="space-y-4">
-        <h2 className="text-title text-ink-1">Scanning {file?.name}</h2>
+        <h3 className="text-title text-ink-1">Scanning {file?.name}</h3>
         <JobStatus
+          inset
           jobId={phase.jobId}
+          uploaded
           onRetry={reset}
           onSettled={(job) => {
             const r = scanJobResult(job);
@@ -174,11 +157,11 @@ function NetSessionFor({ bowler }: { bowler: BowlerSummary }) {
       return (
         <Card>
           <EmptyState
-            icon={<ScanSearch size={24} strokeWidth={1.75} />}
+            icon={<ScanSearch size={20} strokeWidth={1.5} />}
             title="No balls found in this video"
-            body="The scan looks for bursts of movement from a fixed camera. If the phone moved or the bowler is small in the frame, it can miss them. Try trimming the video into single clips and use Upload clips."
+            body="The scan looks for bursts of movement from a fixed camera. If the phone moved or the bowler is small in the frame, it can miss them. Cut the video into single clips and upload those instead."
             action={
-              <Button variant="secondary" icon={<RotateCcw size={16} strokeWidth={1.75} />} onClick={reset}>
+              <Button variant="secondary" icon={<RotateCcw size={16} strokeWidth={1.5} />} onClick={reset}>
                 Scan another video
               </Button>
             }
@@ -190,9 +173,9 @@ function NetSessionFor({ bowler }: { bowler: BowlerSummary }) {
       <div className="space-y-6">
         <div className="flex flex-wrap items-end gap-4">
           <div className="min-w-0 flex-1">
-            <h2 className="text-title text-ink-1">
+            <h3 className="text-title text-ink-1">
               Found <span className="tabular">{s.candidates.length}</span> possible {s.candidates.length === 1 ? "ball" : "balls"}
-            </h2>
+            </h3>
             <p className="mt-1 text-base text-ink-2">
               Untick anything that is not a ball.{dur ? ` Video ${formatClock(dur)} long` : ""}
               {containerFps ? `, plays at ${Math.round(containerFps)} fps` : ""}. The scan is kept for {s.expires_in_hours} hours.
@@ -212,27 +195,23 @@ function NetSessionFor({ bowler }: { bowler: BowlerSummary }) {
                   aria-pressed={on}
                   onClick={() => setSelected((p) => ({ ...p, [c.candidate_id]: !on }))}
                   className={cx(
-                    "group relative block w-full overflow-hidden rounded-card border-2 text-left transition-colors duration-fast ease-std",
-                    on ? "border-accent-line" : "border-line-1 opacity-70 hover:opacity-100"
+                    "group relative block w-full overflow-hidden rounded-card border bg-surface-2 text-left transition-[opacity,box-shadow] duration-fast ease-std",
+                    on ? "border-ink-1 shadow-[0_0_0_1px_var(--ink-1)]" : "border-line-1 opacity-60 hover:opacity-100"
                   )}
                 >
                   {c.thumbnail_b64 ? (
                     <img src={`data:image/jpeg;base64,${c.thumbnail_b64}`} alt={`Possible ball ${i + 1} at ${formatClock(c.start_s)}`} className="aspect-video w-full bg-video object-cover" />
                   ) : (
-                    <div className="flex aspect-video w-full items-center justify-center bg-surface-3 text-sm text-ink-3">No picture</div>
+                    <div className="flex aspect-video w-full items-center justify-center bg-surface-4 text-sm text-ink-3">No picture</div>
                   )}
-                  <span
-                    className={cx(
-                      "absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full border-2",
-                      on ? "border-accent bg-accent text-accent-ink" : "border-ink-1 bg-scrim text-transparent"
-                    )}
-                    aria-hidden
-                  >
-                    <Check size={14} strokeWidth={3} />
+                  <span data-theme="stage" className="absolute right-2 top-2" aria-hidden>
+                    <span className={cx("flex h-6 w-6 items-center justify-center rounded-full border", on ? "border-accent bg-accent text-accent-ink" : "border-ink-2 bg-surface-1 text-transparent")}>
+                      <Check size={14} strokeWidth={2} />
+                    </span>
                   </span>
-                  <span className="block bg-surface-2 px-3 py-2">
+                  <span className="block border-t border-line-1 px-3 py-2">
                     <span className="block text-base text-ink-1">Ball {i + 1}</span>
-                    <span className="tabular block text-caption text-ink-3">
+                    <span className="tabular block font-mono text-[12px] text-ink-3">
                       {formatClock(c.start_s)} to {formatClock(c.end_s)}
                     </span>
                   </span>
@@ -257,8 +236,8 @@ function NetSessionFor({ bowler }: { bowler: BowlerSummary }) {
               hint={slomo && fps ? "Read from the file, which says it was filmed in slow motion. Change it if that is wrong." : "Leave empty to use the file's rate. Type the real rate if slow motion was saved as a normal video."}
             />
           </div>
-          {chosen.length > MAX_IMPORT ? <p className="text-sm text-warning">Pick up to {MAX_IMPORT} balls per import. Import these, then come back for the rest while the scan is kept.</p> : null}
-          {error ? <FailurePanel title="The import did not start" message={error.message} hint={error.hint} /> : null}
+          {chosen.length > MAX_IMPORT ? <p className="text-sm text-ink-2">Pick up to {MAX_IMPORT} balls per import. Import these, then come back for the rest while the scan is kept.</p> : null}
+          {error ? <FailurePanel title="The import did not start" message={error.message} hint={error.hint} code={error.code} /> : null}
           <div className="flex flex-wrap items-center gap-3">
             <Button variant="primary" size="lg" disabled={chosen.length === 0 || chosen.length > MAX_IMPORT} loading={fromScan.isPending} onClick={() => startImport(s)}>
               {chosen.length === 1 ? "Analyse 1 ball" : `Analyse ${chosen.length} balls`}
@@ -274,20 +253,20 @@ function NetSessionFor({ bowler }: { bowler: BowlerSummary }) {
 
   return (
     <Card className="space-y-4">
-      <h2 className="text-title text-ink-1">
+      <h3 className="text-title text-ink-1">
         Analysing <span className="tabular">{phase.count}</span> {phase.count === 1 ? "ball" : "balls"}
-      </h2>
-      <JobStatus jobId={phase.jobId} onRetry={reset}>
+      </h3>
+      <JobStatus inset jobId={phase.jobId} onRetry={reset}>
         {(job) => {
           const r = batchJobResult(job);
           return (
             <div className="space-y-4">
               <p className="text-lg text-ink-1">{job.message}</p>
               {r?.deliveries.length ? (
-                <ul className="divide-y divide-line-1 rounded-card border border-line-1">
+                <ul className="divide-y divide-line-1 border-y border-line-1">
                   {r.deliveries.map((d) => (
-                    <li key={d.delivery_id} className="flex items-center gap-3 px-4 py-2">
-                      <img src={api.deliveries.thumbUrl(d.delivery_id)} alt="" className="h-12 w-12 rounded-chip bg-surface-3 object-cover" loading="lazy" />
+                    <li key={d.delivery_id} className="flex items-center gap-3 py-2">
+                      <img src={api.deliveries.thumbUrl(d.delivery_id)} alt="" className="h-12 w-12 rounded-chip bg-surface-4 object-cover" loading="lazy" />
                       <span className="min-w-0 flex-1 truncate text-base text-ink-1">{d.label}</span>
                       {d.warnings.length ? <Tag tone="warning">{d.warnings.length === 1 ? "1 note" : `${d.warnings.length} notes`}</Tag> : null}
                       <LinkButton size="sm" variant="secondary" href={href.ball(d.delivery_id)}>
@@ -301,18 +280,18 @@ function NetSessionFor({ bowler }: { bowler: BowlerSummary }) {
                 typeof f.error === "string" ? (
                   <FailurePanel key={f.label} title={f.label} message={f.error} />
                 ) : (
-                  <FailurePanel key={f.label} title={f.label} message={f.error.message} hint={f.error.hint} />
+                  <FailurePanel key={f.label} title={f.label} message={f.error.message} hint={f.error.hint} code={f.error.code} />
                 )
               )}
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
                 {job.session_id ? (
-                  <LinkButton variant="primary" href={href.session(job.session_id)} iconAfter={<ArrowRight size={16} strokeWidth={1.75} />}>
+                  <LinkButton variant="primary" href={href.session(job.session_id)} iconAfter={<ArrowRight size={16} strokeWidth={1.5} />}>
                     Open the session
                   </LinkButton>
                 ) : null}
-                <Button variant="ghost" onClick={reset}>
+                <button type="button" onClick={reset} className="min-h-target text-base text-ink-2 underline decoration-line-3 underline-offset-4 hover:text-ink-1 hover:decoration-ink-1">
                   Scan another video
-                </Button>
+                </button>
               </div>
             </div>
           );

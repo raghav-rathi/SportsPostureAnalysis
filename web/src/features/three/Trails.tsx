@@ -1,6 +1,7 @@
 /**
  * Overlays that follow the playhead: 3D trails (wrist, head, centre of mass) revealed up to the current
- * frame, 1-sigma joint uncertainty spheres, contact shadows under the feet, and event markers.
+ * frame as ink lines (the bowling wrist in green), 1-sigma joint uncertainty spheres in translucent grey,
+ * and contact shadows under the feet.
  */
 import { type MutableRefObject, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
@@ -16,7 +17,7 @@ import {
 } from "three";
 import type { BowlingArm, TelemetryV2, TrailJoint } from "../../lib/types";
 import type { ThemeTokens } from "../../ui/tokens";
-import { J, type JointName, type Pose, SMPL24_JOINTS, clamp, finite3, sides } from "./skeleton";
+import { J, type JointName, type Pose, clamp, finite3, sides } from "./skeleton";
 import { noRaycast, useDisposable } from "./util";
 
 // ── Trails ──────────────────────────────────────────────────────────────────
@@ -137,10 +138,10 @@ function TrailRibbon({
   return (
     <group>
       <mesh geometry={full} raycast={noRaycast} renderOrder={1}>
-        <meshBasicMaterial color={color} transparent opacity={0.16} depthWrite={false} toneMapped={false} />
+        <meshBasicMaterial color={color} transparent opacity={0.14} depthWrite={false} toneMapped={false} />
       </mesh>
       <mesh ref={revealRef} geometry={part} raycast={noRaycast} renderOrder={1}>
-        <meshStandardMaterial color={color} roughness={0.4} emissive={color} emissiveIntensity={0.45} />
+        <meshBasicMaterial color={color} toneMapped={false} />
       </mesh>
     </group>
   );
@@ -177,40 +178,25 @@ export function TrailLayer({
 }) {
   return (
     <group>
-      {trails.wrist && <TrailRibbon series={trails.wrist} color={tokens.data.wrist} radius={0.009} frameRef={frameRef} reveal={reveal} />}
-      {trails.head && <TrailRibbon series={trails.head} color={tokens.data.head} radius={0.006} frameRef={frameRef} reveal={reveal} />}
-      {trails.com && <TrailRibbon series={trails.com} color={tokens.data.com} radius={0.008} frameRef={frameRef} reveal={reveal} />}
+      {trails.wrist && <TrailRibbon series={trails.wrist} color={tokens.stage3d.trailArm} radius={0.008} frameRef={frameRef} reveal={reveal} />}
+      {trails.head && <TrailRibbon series={trails.head} color={tokens.stage3d.trail} radius={0.005} frameRef={frameRef} reveal={reveal} />}
+      {trails.com && <TrailRibbon series={trails.com} color={tokens.ink3} radius={0.006} frameRef={frameRef} reveal={reveal} />}
     </group>
   );
 }
 
 // ── Sigma spheres ───────────────────────────────────────────────────────────
 
-/** Data colour per joint (legs, trunk, bowling arm, bowling wrist, front arm, head). */
-export function jointColour(idx: number, arm: BowlingArm, tokens: ThemeTokens): string {
-  const s = sides(arm);
-  const n = SMPL24_JOINTS[idx];
-  if (/^(pelv|[lr](hip|kne|ank|toe))$/.test(n)) return tokens.data.legs;
-  if (n === "head") return tokens.data.head;
-  if (n === `${s.bowl}wri` || n === `${s.bowl}han`) return tokens.data.wrist;
-  if (n === `${s.bowl}elb` || n === `${s.bowl}sho`) return tokens.data.arm;
-  if (/(elb|wri|han)$/.test(n) || n === `${s.lead}sho`) return tokens.data.lead;
-  return tokens.data.trunk;
-}
-
 export function SigmaSpheres({
   getPose,
   getSigma,
-  arm,
   tokens,
 }: {
   getPose: () => Pose | null;
   getSigma: () => ArrayLike<number> | null;
-  arm: BowlingArm;
   tokens: ThemeTokens;
 }) {
   const refs = useRef<Array<Mesh | null>>([]);
-  const colours = useMemo(() => Array.from({ length: 24 }, (_, i) => jointColour(i, arm, tokens)), [arm, tokens]);
   useFrame(() => {
     const P = getPose();
     const S = getSigma();
@@ -230,7 +216,7 @@ export function SigmaSpheres({
   });
   return (
     <group>
-      {colours.map((c, i) => (
+      {Array.from({ length: 24 }, (_, i) => (
         <mesh
           key={i}
           ref={(el) => {
@@ -240,7 +226,7 @@ export function SigmaSpheres({
           renderOrder={3}
         >
           <sphereGeometry args={[1, 20, 14]} />
-          <meshBasicMaterial color={c} transparent opacity={0.2} depthWrite={false} toneMapped={false} />
+          <meshBasicMaterial color={tokens.stage3d.sigma} transparent opacity={0.18} depthWrite={false} toneMapped={false} />
         </mesh>
       ))}
     </group>

@@ -6,7 +6,7 @@ import type { BowlerSummary } from "../../lib/types";
 import { Button, EmptyState, ErrorState, Skeleton } from "../../ui";
 
 /**
- * Bowler-scoped pages (Progress, Train, Workload) render through this gate: a skeleton while the bowler
+ * Bowler-scoped pages (Progress, Improve, Bowling load) render through this gate: a skeleton while the bowler
  * list loads, a plain error with retry, and an "Add a bowler" empty state when there is none yet.
  */
 export function BowlerGate({ children, what }: { children: (bowler: BowlerSummary) => ReactNode; what: string }) {

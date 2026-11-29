@@ -73,7 +73,7 @@ export function DrillSchematic({ id, className, compact, playing }: { id: string
           aria-label={paused ? "Play the drill animation" : "Pause the drill animation"}
           icon={paused ? <Play size={14} /> : <Pause size={14} />}
           size="sm"
-          variant="overlay"
+          variant="secondary"
           onClick={() => setPaused((v) => !v)}
           className={cx("absolute", compact ? "right-1.5 top-1.5" : "right-2 top-2")}
         />
@@ -195,7 +195,7 @@ function PropShape({ prop: p, t }: { prop: Prop; t: number }) {
         <g transform="translate(14 14)">
           <path d="M0 18 A18 18 0 0 1 36 18" fill="none" stroke="var(--line-3)" strokeWidth={4} strokeLinecap="round" />
           <path d="M0 18 A18 18 0 0 1 30.6 5.4" fill="none" stroke="var(--data-legs)" strokeWidth={4} strokeLinecap="round" />
-          <text x={18} y={17} textAnchor="middle" fontSize={8} fontWeight={600} fill="var(--ink-1)" style={{ fontFamily: "var(--font-sans)" }}>
+          <text x={18} y={17} textAnchor="middle" fontSize={8} fontWeight={500} fill="var(--ink-1)" style={{ fontFamily: "var(--font-sans)" }}>
             {p.label}
           </text>
         </g>

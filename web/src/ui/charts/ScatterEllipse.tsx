@@ -94,7 +94,7 @@ export function ScatterEllipse({ ariaLabel, points, group, height = 280, xLabel,
   return (
     <div ref={ref} className="relative w-full">
       {width > 0 ? (
-        <svg width={width} height={height} role="img" aria-label={ariaLabel} className="block">
+        <svg width={width} height={height} role="img" aria-label={ariaLabel} className="spa-chart block">
           <g transform={`translate(${m.left},${m.top})`}>
             <g aria-hidden="true">
               {sy.ticks(4).map((t) => (
@@ -151,7 +151,7 @@ export function ScatterEllipse({ ariaLabel, points, group, height = 280, xLabel,
       {xLabel ? <div className="text-right text-caption text-ink-3">{xLabel}</div> : null}
       {hover ? (
         <div
-          className="pointer-events-none absolute z-10 w-max rounded-chip border border-line-2 bg-surface-4 px-2.5 py-1.5 text-caption text-ink-1 shadow-pop"
+          className="pop-surface pointer-events-none absolute z-10 w-max px-2.5 py-1.5 text-caption text-ink-1"
           style={{ left: Math.min(width - 160, m.left + sx(hover.x) + 10), top: m.top + sy(hover.y) - 34 }}
         >
           {hover.label ? <div className="text-ink-3">{hover.label}</div> : null}

@@ -1,5 +1,5 @@
 /**
- * Printable ball report (spec 7.11), always in Daylight on A4: header, capture, key numbers with ranges, the
+ * Printable ball report (spec 7.11), Paper on A4: header, capture, key numbers with ranges, the
  * moments strip, focus and drill, a plain metric table, notes and the guardrail notices once.
  */
 import { useMemo } from "react";
@@ -8,6 +8,7 @@ import { usePageMeta } from "../../app/pageMeta";
 import { href, useRoute } from "../../app/router";
 import { api } from "../../lib/api";
 import { formatDateLong, formatMetric } from "../../lib/format";
+import { dropSuperseded } from "../../lib/metrics";
 import { useUnits } from "../../lib/prefs";
 import { useBowler, useDelivery, useDictionary, useDrills } from "../../lib/queries";
 import type { DeliveryDetail, MetricDictionaryEntry } from "../../lib/types";
@@ -25,7 +26,7 @@ export default function ReportPage() {
   usePageMeta({ title: label ? `Report: ${label}` : "Report", back: id ? { label: "Ball", href: href.ball(id) } : null });
 
   return (
-    <div className="min-h-dvh bg-surface-0 py-6 print:bg-white print:py-0">
+    <div className="min-h-dvh bg-surface-0 py-6 print:bg-surface-2 print:py-0">
       {q.isLoading ? (
         <div className="mx-auto flex w-full max-w-[210mm] flex-col gap-4 bg-surface-2 p-10">
           <Skeleton height={36} width="60%" />
@@ -62,8 +63,11 @@ function Report({ detail }: { detail: DeliveryDetail }) {
   const events = useMemo(() => eventFramesOf(detail), [detail]);
   const cap = useMemo(() => captureSummary(detail), [detail]);
   const focus = useMemo(() => focusOf(detail), [detail]);
-  const keys = useMemo(() => keyMetrics(detail, focus?.metricKey ?? null, 6), [detail, focus]);
-  const groups = useMemo(() => groupByPhase(mergedMetrics(detail), dict), [detail, dict]);
+  const keys = useMemo(() => keyMetrics(detail, focus?.metricKey ?? null, 6, dictQ.data), [detail, focus, dictQ.data]);
+  const groups = useMemo(
+    () => groupByPhase(dropSuperseded(mergedMetrics(detail), dictQ.data, (m) => m.key, isMeasured), dict),
+    [detail, dict, dictQ.data]
+  );
   const tiles = useMemo(() => momentTiles(events), [events]);
   const usable = fs.usable !== false && fs.events?.is_complete_delivery !== false;
   const drill =
@@ -106,7 +110,7 @@ function Report({ detail }: { detail: DeliveryDetail }) {
             </h3>
             <p className="text-base text-ink-2">
               {[cap.viewLabel, cap.fpsLabel, `${GRADE_LABEL[cap.grade]} view`].filter(Boolean).join(" · ")}. This view measures{" "}
-              <span className="tabular font-semibold text-ink-1">
+              <span className="tabular font-medium text-ink-1">
                 {cap.check.measured} of {cap.check.total}
               </span>{" "}
               checks.
@@ -160,8 +164,8 @@ function Report({ detail }: { detail: DeliveryDetail }) {
                 <ol className="grid grid-cols-5 gap-2">
                   {tiles.map((t) => (
                     <li key={t.frame} className="flex flex-col gap-1">
-                      <img src={api.deliveries.thumbUrl(id, t.keys[0])} alt="" className="aspect-[3/4] w-full rounded-control bg-surface-3 object-cover" />
-                      <span className="text-caption font-semibold text-ink-1">{t.keys.map((k, i) => eventLabel(k, false, i === 0)).join(" and ")}</span>
+                      <img src={api.deliveries.thumbUrl(id, t.keys[0])} alt="" className="aspect-[3/4] w-full rounded-control bg-surface-3 object-cover object-[50%_12%]" />
+                      <span className="text-caption font-medium text-ink-1">{t.keys.map((k, i) => eventLabel(k, false, i === 0)).join(" and ")}</span>
                       <span className="tabular text-caption text-ink-3">{relLabel(detail.telemetry, events, t.frame)}</span>
                     </li>
                   ))}
@@ -201,7 +205,8 @@ function Report({ detail }: { detail: DeliveryDetail }) {
               <h3 id="r-table" className="text-title">
                 All measurements
               </h3>
-              <table className="w-full table-fixed border-collapse text-left text-sm">
+              <div className="-mx-6 overflow-x-auto px-6 sm:mx-0 sm:px-0 print:mx-0 print:overflow-visible print:px-0">
+              <table className="w-full min-w-[600px] table-fixed border-collapse text-left text-sm print:min-w-0">
                 <colgroup>
                   <col className="w-[34%]" />
                   <col className="w-[13%]" />
@@ -210,20 +215,20 @@ function Report({ detail }: { detail: DeliveryDetail }) {
                   <col className="w-[24%]" />
                 </colgroup>
                 <thead>
-                  <tr className="border-b border-line-3 text-caption text-ink-3">
-                    <th scope="col" className="py-2 pr-3 font-semibold">
+                  <tr className="border-b border-line-3 text-label text-ink-3">
+                    <th scope="col" className="py-2 pr-3 font-normal">
                       Measure
                     </th>
-                    <th scope="col" className="py-2 pr-3 font-semibold">
+                    <th scope="col" className="py-2 pr-3 font-normal">
                       Value
                     </th>
-                    <th scope="col" className="py-2 pr-3 font-semibold">
+                    <th scope="col" className="py-2 pr-3 font-normal">
                       Likely range
                     </th>
-                    <th scope="col" className="py-2 pr-3 font-semibold">
+                    <th scope="col" className="py-2 pr-3 font-normal">
                       View
                     </th>
-                    <th scope="col" className="py-2 font-semibold">
+                    <th scope="col" className="py-2 font-normal">
                       Status
                     </th>
                   </tr>
@@ -242,7 +247,7 @@ function Report({ detail }: { detail: DeliveryDetail }) {
                           <td className="py-1.5 pr-3 text-ink-1">{plainLabel(m, dict)}</td>
                           {t ? (
                             <>
-                              <td className="tabular py-1.5 pr-3 font-semibold text-ink-1">{t.primary}</td>
+                              <td className="tabular py-1.5 pr-3 font-book text-ink-1">{t.primary}</td>
                               <td className="tabular py-1.5 pr-3 text-ink-2">{t.secondary.replace(/^likely /, "")}</td>
                             </>
                           ) : (
@@ -258,6 +263,7 @@ function Report({ detail }: { detail: DeliveryDetail }) {
                   </tbody>
                 ))}
               </table>
+              </div>
             </section>
           </>
         )}

@@ -9,14 +9,14 @@ import { formatDate, formatMetric } from "../../lib/format";
 import { unitsStore } from "../../lib/prefs";
 import type { DeliveryDetail, MetricEstimate } from "../../lib/types";
 import { ICC_ELBOW_SENTENCE } from "../../lib/vocabulary";
-import { THEME_TOKENS, toast } from "../../ui";
+import { THEME_TOKENS, TYPE, toast } from "../../ui";
 import { eventFramesOf } from "../workbench/WorkbenchContext";
 import { drawCropped, frameImageUrl, loadImage } from "../workbench/inspector/frames";
 import { bowlerBox, focusOf, isMeasured, keyMetrics } from "../workbench/inspector/model";
 
 export type ShareFormat = "card" | "story";
 
-const FONT = '"Inter Variable", Inter, system-ui, sans-serif';
+const FONT = TYPE.sans;
 
 function wrap(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
   const words = text.split(/\s+/).filter(Boolean);
@@ -33,7 +33,7 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): st
   return lines;
 }
 
-/** "#07090C" plus alpha as an rgba() string, so gradients stay on the theme tokens. */
+/** A token colour plus alpha as an rgba() string, so gradients stay on the theme tokens. */
 function withAlpha(hex: string, alpha: number): string {
   const h = hex.replace("#", "");
   const n = parseInt(h.length === 3 ? h.replace(/./g, "$&$&") : h.slice(0, 6), 16);
@@ -71,7 +71,7 @@ export interface ShareCardInput {
 
 /** Draw the share image and return it as a PNG blob. */
 export async function renderShareImage({ detail, format, name }: ShareCardInput): Promise<Blob> {
-  const t = THEME_TOKENS.floodlight;
+  const t = THEME_TOKENS.paper;
   const units = unitsStore.get();
   const W = 1080;
   const H = format === "card" ? 1350 : 1920;
@@ -79,7 +79,7 @@ export async function renderShareImage({ detail, format, name }: ShareCardInput)
   const safeBottom = format === "card" ? safeTop + 1080 : 1670;
   const M = 72;
 
-  await Promise.all([document.fonts.load(`600 48px ${FONT}`), document.fonts.load(`500 28px ${FONT}`)]).catch(() => undefined);
+  await Promise.all([document.fonts.load(`500 48px ${FONT}`), document.fonts.load(`400 28px ${FONT}`)]).catch(() => undefined);
 
   const c = document.createElement("canvas");
   c.width = W;
@@ -97,16 +97,20 @@ export async function renderShareImage({ detail, format, name }: ShareCardInput)
   const speed = ball && ball.status === "measured" && isMeasured(ball.speed_kmh) ? ball.speed_kmh : null;
   const numbers = keyMetrics(detail, focus?.metricKey ?? null, speed ? 2 : 4);
 
-  // Header (decorative, may sit outside the safe area).
-  ctx.fillStyle = t.accent;
-  roundRect(ctx, M, 52, 14, 40, 4);
+  // Header (decorative, may sit outside the safe area): the triangle mark and the studio name.
+  ctx.fillStyle = t.glyph;
+  ctx.beginPath();
+  ctx.moveTo(M, 90);
+  ctx.lineTo(M + 40, 90);
+  ctx.lineTo(M + 20, 56);
+  ctx.closePath();
   ctx.fill();
   ctx.fillStyle = t.ink1;
-  ctx.font = `650 30px ${FONT}`;
+  ctx.font = `500 30px ${FONT}`;
   ctx.textBaseline = "middle";
-  ctx.fillText("Bowling analysis", M + 30, 73);
+  ctx.fillText("SportsPosture", M + 56, 73);
   ctx.fillStyle = t.ink3;
-  ctx.font = `500 26px ${FONT}`;
+  ctx.font = `400 26px ${TYPE.mono}`;
   ctx.textAlign = "right";
   ctx.fillText(dateText, W - M, 73);
   ctx.textAlign = "left";
@@ -117,7 +121,7 @@ export async function renderShareImage({ detail, format, name }: ShareCardInput)
   const heroH = format === "card" ? 420 : 700;
   const heroFrame = events.br ?? events.ffc;
   ctx.save();
-  roundRect(ctx, M, y, W - 2 * M, heroH, 28);
+  roundRect(ctx, M, y, W - 2 * M, heroH, t.overlay.labelRadius);
   ctx.clip();
   ctx.fillStyle = t.bg2;
   ctx.fillRect(M, y, W - 2 * M, heroH);
@@ -139,7 +143,7 @@ export async function renderShareImage({ detail, format, name }: ShareCardInput)
   ctx.restore();
 
   ctx.fillStyle = t.ink1;
-  ctx.font = `650 40px ${FONT}`;
+  ctx.font = `500 40px ${FONT}`;
   const title = name ? `${name}${detail.delivery.label ? ` · ${detail.delivery.label}` : ""}` : "Ball analysis";
   const titleLines = wrap(ctx, title, W - 2 * M - 48).slice(0, 2);
   titleLines.forEach((l, i) => ctx.fillText(l, M + 28, y + heroH - 28 - (titleLines.length - 1 - i) * 46));
@@ -149,13 +153,13 @@ export async function renderShareImage({ detail, format, name }: ShareCardInput)
   if (speed) {
     const s = formatMetric(speed, units)!;
     ctx.fillStyle = t.ink3;
-    ctx.font = `500 28px ${FONT}`;
+    ctx.font = `400 28px ${FONT}`;
     ctx.fillText("Release speed", M, y);
     ctx.fillStyle = t.ink1;
-    ctx.font = `700 96px ${FONT}`;
+    ctx.font = `450 96px ${FONT}`;
     ctx.fillText(s.primary, M, y + 92);
     ctx.fillStyle = t.ink2;
-    ctx.font = `500 34px ${FONT}`;
+    ctx.font = `400 34px ${FONT}`;
     ctx.fillText(s.secondary, M, y + 140);
     y += 190;
   }
@@ -163,7 +167,7 @@ export async function renderShareImage({ detail, format, name }: ShareCardInput)
   // Key numbers with ranges, two columns; labels may take two lines.
   const colW = (W - 2 * M - 24) / 2;
   const rows: MetricEstimate[] = numbers.filter((m) => formatMetric(m, units));
-  ctx.font = `500 24px ${FONT}`;
+  ctx.font = `400 24px ${FONT}`;
   const labelLines = rows.map((m) => wrap(ctx, m.plain_label || m.label, colW - 48).slice(0, 2));
   for (let r = 0; r * 2 < rows.length; r++) {
     const lines = Math.max(...labelLines.slice(r * 2, r * 2 + 2).map((l) => l.length));
@@ -175,20 +179,20 @@ export async function renderShareImage({ detail, format, name }: ShareCardInput)
       const s = formatMetric(m, units)!;
       const x = M + col * (colW + 24);
       ctx.fillStyle = t.bg2;
-      roundRect(ctx, x, y, colW, tileH, 22);
+      roundRect(ctx, x, y, colW, tileH, t.overlay.labelRadius);
       ctx.fill();
       ctx.strokeStyle = t.line1;
       ctx.lineWidth = 2;
       ctx.stroke();
       ctx.fillStyle = t.ink3;
-      ctx.font = `500 24px ${FONT}`;
+      ctx.font = `400 24px ${FONT}`;
       labelLines[i].forEach((l, k) => ctx.fillText(l, x + 24, y + 40 + k * 30));
       const base = y + 40 + (lines - 1) * 30;
       ctx.fillStyle = t.ink1;
-      ctx.font = `650 50px ${FONT}`;
+      ctx.font = `450 50px ${FONT}`;
       ctx.fillText(s.primary, x + 24, base + 56);
       ctx.fillStyle = t.ink2;
-      ctx.font = `500 26px ${FONT}`;
+      ctx.font = `400 26px ${FONT}`;
       ctx.fillText(s.secondary, x + 24, base + 92);
     }
     y += tileH + 16;
@@ -204,7 +208,7 @@ export async function renderShareImage({ detail, format, name }: ShareCardInput)
   y += 30 + focusLines.length * 40 + 16;
 
   // Caveats, kept above the safe bottom edge.
-  ctx.font = `500 22px ${FONT}`;
+  ctx.font = `400 22px ${FONT}`;
   ctx.fillStyle = t.ink3;
   const caveat = `Ranges show where the true value likely sits. Measured from phone video, not a medical assessment. ${ICC_ELBOW_SENTENCE}`;
   const caveatLines = wrap(ctx, caveat, W - 2 * M);

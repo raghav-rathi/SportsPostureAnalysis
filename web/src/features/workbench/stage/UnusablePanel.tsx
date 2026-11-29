@@ -26,17 +26,7 @@ export function unusableReason(detail: DeliveryDetail): string {
   return "The capture check marked this clip as unusable.";
 }
 
-export function UnusablePanel({
-  detail,
-  onRetrack,
-  className,
-  compact,
-}: {
-  detail: DeliveryDetail;
-  onRetrack?: () => void;
-  className?: string;
-  compact?: boolean;
-}) {
+export function UnusablePanel({ detail, onRetrack, className }: { detail: DeliveryDetail; onRetrack?: () => void; className?: string }) {
   const reason = unusableReason(detail);
   const refusal = detail.fact_sheet?.metadata?.refusal ?? null;
   // A cause-specific refusal carries its own fix; the generic check list would only repeat it less precisely.
@@ -46,10 +36,10 @@ export function UnusablePanel({
   return (
     <section
       aria-labelledby="unusable-title"
-      className={cx("rounded-card border border-line-2 bg-surface-2/95 shadow-pop backdrop-blur-md", compact ? "p-4" : "p-5", className)}
+      className={cx("flex flex-col", className)}
     >
       <div className="flex items-start gap-3">
-        <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-warning/15 text-warning">
+        <span className="mt-1 inline-flex shrink-0 text-ink-1">
           <CircleAlert size={18} strokeWidth={1.75} aria-hidden />
         </span>
         <div className="min-w-0">

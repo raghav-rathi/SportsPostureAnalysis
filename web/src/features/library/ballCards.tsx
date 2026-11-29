@@ -1,15 +1,14 @@
 /**
- * Ball card pieces shared by Library, Session and Home: the cropped release thumbnail, the headline
- * numbers with their ranges, and the selectable card itself.
+ * Ball card pieces shared by Balls, Session and Home: the cropped release thumbnail, the headline numbers
+ * with their ranges (Home), and the ball card itself: thumbnail, title, stamp line, view quality, one headline.
  */
-import { useCallback, useMemo, useState, type ReactNode } from "react";
-import { Gauge, ImageOff } from "lucide-react";
+import { useCallback, useId, useMemo, useState, type ReactNode } from "react";
+import { ImageOff } from "lucide-react";
 import { href } from "../../app/router";
-import { formatDateTime, useFormat } from "../../lib/format";
+import { formatDate, formatTime, useFormat } from "../../lib/format";
 import { useDictionary } from "../../lib/queries";
-import type { BallCard, HeadlineMetric } from "../../lib/types";
-import { VIEW_LABEL } from "../../lib/vocabulary";
-import { Checkbox, Tag, ViewQuality, cx } from "../../ui";
+import type { BallCard, BallView, HeadlineMetric } from "../../lib/types";
+import { Tag, ViewQuality, cx } from "../../ui";
 
 /** Plain metric names from the dictionary, falling back to the server label. */
 export function useMetricNames(): (key: string, fallback?: string) => string {
@@ -27,11 +26,24 @@ export const DELIVERY_TYPE_LABEL: Record<string, string> = {
 };
 export const CONTEXT_LABEL: Record<string, string> = { nets: "Nets", match: "Match" };
 
-/** The bowler-cropped frame at release, with a quiet fallback when the frame cannot be drawn. */
+/** Short camera words for mono stamp lines. */
+export const VIEW_STAMP: Record<BallView, string> = {
+  side_on: "Side-on",
+  behind: "Behind",
+  front_on: "Front-on",
+  oblique: "Angled",
+  fused: "Two phones",
+  unknown: "Unknown view",
+};
+
+/**
+ * The bowler-cropped frame at release, with a quiet fallback when the frame cannot be drawn. The source is a
+ * portrait crop, so a wide tile keeps the upper part: the raised arm, the head and the trunk.
+ */
 export function BallThumb({ src, alt, className, eager }: { src: string | null | undefined; alt: string; className?: string; eager?: boolean }) {
   const [state, setState] = useState<"loading" | "ok" | "error">(src ? "loading" : "error");
   return (
-    <div className={cx("relative overflow-hidden bg-surface-3", className)}>
+    <div className={cx("relative overflow-hidden bg-surface-4", className)}>
       {src && state !== "error" ? (
         <img
           src={src}
@@ -40,12 +52,12 @@ export function BallThumb({ src, alt, className, eager }: { src: string | null |
           decoding="async"
           onLoad={() => setState("ok")}
           onError={() => setState("error")}
-          className={cx("h-full w-full object-cover transition-opacity duration-base ease-std", state === "ok" ? "opacity-100" : "opacity-0")}
+          className={cx("h-full w-full object-cover object-[50%_12%] transition-opacity duration-base ease-std", state === "ok" ? "opacity-100" : "opacity-0")}
         />
       ) : null}
       {state === "error" ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-ink-4">
-          <ImageOff size={20} strokeWidth={1.75} aria-hidden />
+          <ImageOff size={20} strokeWidth={1.5} aria-hidden />
           <span className="text-caption">No frame</span>
         </div>
       ) : null}
@@ -64,7 +76,7 @@ export function HeadlineRow({ metric, name, dense }: { metric: HeadlineMetric; n
       </div>
       {text ? (
         <div className={cx("flex flex-wrap items-baseline gap-x-1.5 tabular", dense ? "text-sm" : "text-base")}>
-          <span className="font-semibold text-ink-1">{text.primary}</span>
+          <span className="font-book text-ink-1">{text.primary}</span>
           {text.secondary ? <span className="text-caption text-ink-2">{text.secondary}</span> : null}
         </div>
       ) : (
@@ -74,105 +86,84 @@ export function HeadlineRow({ metric, name, dense }: { metric: HeadlineMetric; n
   );
 }
 
-/** Measured ball speed with its range (only when the ball analysis measured it). */
-export function SpeedChip({ speed, className }: { speed: NonNullable<BallCard["speed_kmh"]>; className?: string }) {
-  const fmt = useFormat();
-  const text = fmt.metric({ ...speed, unit: "km/h" });
-  if (!text) return null;
-  return (
-    <span className={cx("inline-flex items-center gap-1 rounded-full bg-surface-0/80 px-2 py-0.5 text-caption text-ink-1 backdrop-blur tabular", className)} title={text.sentence}>
-      <Gauge size={12} strokeWidth={2} aria-hidden />
-      <span className="font-semibold">{text.primary}</span>
-      {text.secondary ? <span className="text-ink-2">{text.secondary}</span> : null}
-    </span>
-  );
-}
-
-export function BallTagChips({ card }: { card: BallCard }) {
-  const chips: ReactNode[] = [];
-  if (card.is_sample) chips.push(<Tag key="s" tone="sample">Sample</Tag>);
-  if (card.tags?.delivery_type) chips.push(<Tag key="t">{DELIVERY_TYPE_LABEL[card.tags.delivery_type]}</Tag>);
-  if (card.tags?.context) chips.push(<Tag key="c">{CONTEXT_LABEL[card.tags.context]}</Tag>);
-  if (!chips.length) return null;
-  return <div className="flex flex-wrap gap-1">{chips}</div>;
+/** The one sentence a card shows: the backend's top takeaway, or why the clip could not be used. */
+export function ballHeadline(card: BallCard): string {
+  if (!card.usable) return card.refusal?.message || card.unusable_reason || card.top_takeaway_title || "This clip could not be analysed.";
+  return card.top_takeaway_title || "Open the ball to see what the camera could measure.";
 }
 
 export interface BallCardViewProps {
   card: BallCard;
-  selectable?: boolean;
+  /** Select mode: the card toggles its tick box instead of opening the ball. */
+  selecting?: boolean;
   selected?: boolean;
   onSelectedChange?: (selected: boolean) => void;
-  /** Leading label such as "Ball 3" in a session grid. */
+  /** Leading label such as "Ball 3" in a session. */
   order?: number;
   eager?: boolean;
-  /** Some card is selected: keep every checkbox visible. */
-  selectionActive?: boolean;
+  className?: string;
 }
 
 /**
- * Library card: real release frame, label, time, tags, the view quality glyph with its legend, two key
- * numbers with ranges and speed when measured. The whole card opens the ball; the checkbox selects it.
+ * Ball card: release frame (16:9), title on one line, one mono stamp line, the view-quality bars and one
+ * headline. The whole card opens the ball; in select mode it toggles the tick box.
  */
-export function BallCardView({ card, selectable, selected = false, onSelectedChange, order, eager, selectionActive }: BallCardViewProps) {
-  const names = useMetricNames();
+export function BallCardView({ card, selecting = false, selected = false, onSelectedChange, order, eager, className }: BallCardViewProps) {
+  const id = useId();
   const title = order ? `Ball ${order}` : card.label;
-  const headline = card.usable ? card.headline.slice(0, 2) : [];
+  // Inside a session every ball shares the day, so the stamp shows the time instead.
+  const stampDate = order ? formatTime(card.created_at) : formatDate(card.created_at);
+  const stampView = [VIEW_STAMP[card.view] ?? card.view, card.fps ? `${Math.round(card.fps)} fps` : null].filter(Boolean).join(" · ");
+  const overlay = "outline-none after:absolute after:inset-0 after:z-10 after:rounded-card after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-focus";
   return (
-    <article
-      className={cx(
-        "card-surface group relative flex min-w-0 flex-col overflow-hidden transition-[border-color,box-shadow] duration-fast ease-std",
-        selected ? "border-accent-line ring-1 ring-accent-line" : "hover:border-line-3 focus-within:border-line-3"
-      )}
-    >
-      <div className="relative">
-        <BallThumb src={card.thumbnail_url} alt={`${card.label}, frame at release`} className="aspect-[4/5] w-full" eager={eager} />
-        <div className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/55 to-transparent" aria-hidden />
-        <div className="absolute right-2 top-2 z-20 rounded-full bg-surface-0/80 px-2 py-1 backdrop-blur">
-          <ViewQuality grade={card.grade} legend />
-        </div>
-        {card.speed_kmh ? <SpeedChip speed={card.speed_kmh} className="absolute bottom-2 left-2 z-10" /> : null}
-        {selectable ? (
-          <div
+    <article className={cx("group relative flex min-w-0 flex-col gap-3", className)}>
+      <div className={cx("relative overflow-hidden rounded-card transition-shadow duration-fast ease-std", selected ? "ring-2 ring-ink-1" : "shadow-card group-hover:shadow-hover")}>
+        <BallThumb src={card.thumbnail_url} alt={`${card.label}, frame at release`} className="aspect-video w-full" eager={eager} />
+        {card.is_sample ? (
+          <Tag tone="sample" className="absolute right-2 top-2 bg-surface-2">
+            Sample
+          </Tag>
+        ) : null}
+        {selecting ? (
+          <span
+            aria-hidden
             className={cx(
-              "absolute left-1.5 top-0.5 z-20 rounded-control px-1.5 transition-opacity duration-fast",
-              selected || selectionActive
-                ? "opacity-100"
-                : "[@media(pointer:fine)]:opacity-0 [@media(pointer:fine)]:group-hover:opacity-100 [@media(pointer:fine)]:group-focus-within:opacity-100"
+              "absolute left-2 top-2 flex h-5 w-5 items-center justify-center rounded-[4px] border",
+              selected ? "border-ink-1 bg-ink-1 text-accent-ink" : "border-line-3 bg-surface-2"
             )}
           >
-            <Checkbox label={`Select ${card.label}`} hideLabel checked={selected} onChange={(v) => onSelectedChange?.(v)} />
-          </div>
+            {selected ? (
+              <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.75">
+                <path d="M2.5 6.2l2.3 2.3 4.7-5" />
+              </svg>
+            ) : null}
+          </span>
         ) : null}
       </div>
-      <div className="flex flex-1 flex-col gap-2 p-3">
-        <div className="min-w-0">
-          <h3 className="line-clamp-2 text-base font-medium text-ink-1">
-            <a href={href.ball(card.id)} className="outline-none after:absolute after:inset-0 after:z-10 after:rounded-card focus-visible:after:ring-2 focus-visible:after:ring-focus">
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <h3 className="truncate text-base font-medium text-ink-1" title={order ? `${title}: ${card.label}` : card.label}>
+          {selecting ? (
+            <label htmlFor={id} className={cx("cursor-pointer", overlay)}>
+              {title}
+            </label>
+          ) : (
+            <a href={href.ball(card.id)} className={overlay}>
               {title}
             </a>
-          </h3>
-          <p className="mt-0.5 truncate text-caption text-ink-3">
-            {order ? `${card.label} · ` : ""}
-            {formatDateTime(card.created_at)} · {VIEW_LABEL[card.view] ?? card.view}
-          </p>
+          )}
+        </h3>
+        {selecting ? (
+          <input id={id} type="checkbox" className="sr-only" checked={selected} onChange={(e) => onSelectedChange?.(e.target.checked)} aria-label={`Select ${card.label}`} />
+        ) : null}
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <span className="truncate text-label text-ink-3" title={`${stampDate} · ${stampView}`}>
+            {/* On a phone the two-column card drops the date first so the camera and frame rate stay readable. */}
+            <span className="hidden sm:inline">{stampDate} · </span>
+            {stampView}
+          </span>
+          <ViewQuality grade={card.grade} showWord={false} className="relative z-20 shrink-0" legend />
         </div>
-        <BallTagChips card={card} />
-        {card.usable ? (
-          headline.length ? (
-            <div className="mt-auto grid gap-2 border-t border-line-1 pt-2">
-              {headline.map((h) => (
-                <HeadlineRow key={h.key} metric={h} name={names(h.key, h.label)} dense />
-              ))}
-            </div>
-          ) : (
-            <p className="mt-auto border-t border-line-1 pt-2 text-caption text-ink-3">No numbers this view can measure yet.</p>
-          )
-        ) : (
-          <div className="mt-auto border-t border-line-1 pt-2 text-caption">
-            <p className="text-ink-2">{card.refusal?.message || card.unusable_reason || "Clip not usable, so no numbers are shown."}</p>
-            {card.refusal?.hint ? <p className="mt-1 text-ink-3">{card.refusal.hint}</p> : null}
-          </div>
-        )}
+        <p className={cx("line-clamp-2 text-sm", card.usable ? "text-ink-2" : "text-ink-3")}>{ballHeadline(card)}</p>
       </div>
     </article>
   );
@@ -180,18 +171,24 @@ export function BallCardView({ card, selectable, selected = false, onSelectedCha
 
 /** Grid that fits as many cards as there is room for (two on a phone). */
 export function BallGrid({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cx("grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(208px,1fr))] sm:gap-4", className)}>{children}</div>;
+  return <div className={cx("grid grid-cols-2 gap-x-4 gap-y-8 sm:grid-cols-[repeat(auto-fill,minmax(232px,1fr))] sm:gap-x-6", className)}>{children}</div>;
+}
+
+/** One row of cards that scrolls sideways (a session's balls). */
+export function BallRow({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <div className={cx("-mx-gutter overflow-x-auto px-gutter pb-2 scrollbar-none md:mx-0 md:px-0", className)}>
+      <div className="grid auto-cols-[208px] grid-flow-col gap-x-4 sm:auto-cols-[248px] sm:gap-x-6">{children}</div>
+    </div>
+  );
 }
 
 export function BallCardSkeleton() {
   return (
-    <div className="card-surface overflow-hidden" aria-hidden>
-      <div className="aspect-[4/5] w-full bg-surface-3" />
-      <div className="flex flex-col gap-2 p-3">
-        <span className="block h-4 w-3/4 rounded-chip bg-surface-3" />
-        <span className="block h-3 w-1/2 rounded-chip bg-surface-3" />
-        <span className="mt-2 block h-8 w-full rounded-chip bg-surface-3" />
-      </div>
+    <div className="flex flex-col gap-3" aria-hidden>
+      <div className="aspect-video w-full rounded-card bg-surface-4" />
+      <span className="block h-4 w-3/4 rounded-chip bg-surface-4" />
+      <span className="block h-3 w-1/2 rounded-chip bg-surface-4" />
     </div>
   );
 }

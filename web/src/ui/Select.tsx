@@ -1,7 +1,7 @@
 import { forwardRef, useId, type ReactNode, type SelectHTMLAttributes } from "react";
 import { ChevronDown } from "lucide-react";
 import { cx } from "./cx";
-import { FieldShell, controlClass, describedBy } from "./Field";
+import { FieldShell, controlClass, describedBy, type LabelStyle } from "./Field";
 
 export interface SelectOption {
   value: string;
@@ -12,6 +12,8 @@ export interface SelectOption {
 export interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement>, "children"> {
   label: ReactNode;
   hideLabel?: boolean;
+  /** Force the label style (mono eyebrow or sentence); by default it follows the label's length. */
+  labelStyle?: LabelStyle;
   hint?: ReactNode;
   error?: ReactNode;
   options: SelectOption[];
@@ -22,13 +24,13 @@ export interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement
 
 /** Native select, styled. Native keeps phone pickers and screen readers working. */
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(function Select(
-  { label, hideLabel, hint, error, options, placeholder, id, className, containerClassName, required, ...rest },
+  { label, hideLabel, labelStyle, hint, error, options, placeholder, id, className, containerClassName, required, ...rest },
   ref
 ) {
   const auto = useId();
   const fid = id ?? auto;
   return (
-    <FieldShell id={fid} label={label} hideLabel={hideLabel} hint={hint} error={error} required={required} className={containerClassName}>
+    <FieldShell id={fid} label={label} hideLabel={hideLabel} labelStyle={labelStyle} hint={hint} error={error} required={required} className={containerClassName}>
       <div className="relative">
         <select
           ref={ref}

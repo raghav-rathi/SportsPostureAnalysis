@@ -4,22 +4,26 @@ import { useKeymap } from "../../lib/keymap";
 import { openKeymapOverlay } from "../../lib/KeymapOverlay";
 import { PlaybackProvider, PLAYBACK_RATES, usePlayback, usePlaybackKeys, type PlaybackRate } from "../../lib/playback";
 import { formatSignedMs } from "../../lib/format";
-import { setResearchView, setTheme, useResearchView, useTheme, type ThemeName } from "../../lib/prefs";
+import { setResearchView, useResearchView } from "../../lib/prefs";
 import { eventChip } from "../../lib/vocabulary";
 import {
   Accordion,
+  Disclosure,
+  Eyebrow,
+  PageHeader,
+  PageTabs,
+  Steps,
+  Terminal,
+  Triangle,
   ArmBadge,
   Avatar,
   Button,
-  ButtonGroup,
   Card,
-  CardBody,
   CardHeader,
   ChangeBadge,
   Checkbox,
   Combobox,
   Dialog,
-  Divider,
   EmptyState,
   ErrorState,
   IconButton,
@@ -32,7 +36,6 @@ import {
   Menu,
   MetricValue,
   NumberStepper,
-  Panel,
   PitchMap,
   Popover,
   ProgressBar,
@@ -46,7 +49,6 @@ import {
   Skeleton,
   Slider,
   SmallMultiples,
-  Sparkline,
   Spinner,
   StackedPhaseBar,
   StatusBadge,
@@ -93,7 +95,7 @@ const STATUSES: VerdictStatus[] = ["strong", "on_track", "watch", "focus", "no_r
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-2 border-b border-line-1 py-4 last:border-0 md:flex-row md:items-start md:gap-6">
-      <div className="w-40 shrink-0 pt-2 text-caption text-ink-3">{label}</div>
+      <div className="w-40 shrink-0 pt-2 text-label text-ink-3">{label}</div>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">{children}</div>
     </div>
   );
@@ -102,38 +104,58 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 function Swatch({ name, cssVar }: { name: string; cssVar: string }) {
   return (
     <div className="flex w-28 flex-col gap-1.5">
-      <span className="h-12 rounded-[10px] border border-line-2" style={{ background: `var(${cssVar})` }} />
-      <span className="text-caption text-ink-2">{name}</span>
+      <span className="h-12 rounded-card shadow-card" style={{ background: `var(${cssVar})` }} />
+      <span className="font-mono text-[11px] text-ink-3">{name}</span>
     </div>
   );
 }
 
-function ThemeStrip({ theme }: { theme: ThemeName }) {
+/** The stage scope over a dark photo-like ground: what controls and drawings over video look like (spec 3.2). */
+function StageStrip() {
   return (
-    <ThemeScope theme={theme} className="flex min-w-0 flex-1 flex-col gap-4 rounded-card border border-line-2 bg-surface-1 p-4">
-      <div className="text-label text-ink-3">{theme}</div>
-      <div className="flex flex-wrap gap-2">
-        <Button variant="primary" size="sm">
-          Primary
-        </Button>
-        <Button size="sm">Secondary</Button>
-        <Button variant="ghost" size="sm">
-          Ghost
-        </Button>
-      </div>
-      <MetricValue metric={metricKnee} variant="tile" countUp={false} />
-      <IntervalBar value={158} ci_low={149} ci_high={167} unit="deg" domain={[120, 185]} reference={{ lo: 150, hi: 185, cohort: "Illustrative band" }} label="Front knee" />
-      <div className="flex flex-wrap gap-2">
-        <StatusBadge status="strong" size="sm" />
-        <StatusBadge status="watch" size="sm" />
-        <StatusBadge status="uncertain" size="sm" />
-      </div>
-      <div className="flex gap-3">
-        {(["legs", "trunk", "arm", "wrist", "lead", "head", "com", "ghost", "draw"] as SeriesColour[]).map((c) => (
-          <span key={c} title={c} className="h-4 w-4 rounded-full" style={{ background: `var(--data-${c})` }} />
-        ))}
-      </div>
-    </ThemeScope>
+    <div
+      className="relative overflow-hidden rounded-card bg-video p-6"
+      style={{
+        backgroundImage:
+          "radial-gradient(ellipse at 25% 15%, color-mix(in srgb, var(--on-video) 22%, transparent), transparent 55%), radial-gradient(ellipse at 80% 90%, color-mix(in srgb, var(--on-video) 10%, transparent), transparent 50%)",
+      }}
+    >
+      <ThemeScope theme="stage" className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center gap-2 rounded-control bg-surface-0 p-1.5">
+          <Segmented size="sm" label="Stage mode" value="video" onChange={() => undefined} options={[{ value: "video", label: "Video" }, { value: "3d", label: "3D" }, { value: "both", label: "Both" }]} />
+          <Toggle size="sm" pressed onPressedChange={() => undefined}>
+            Skeleton
+          </Toggle>
+          <Toggle size="sm" pressed={false} onPressedChange={() => undefined}>
+            Trails
+          </Toggle>
+          <Button size="sm" variant="ghost">
+            Draw
+          </Button>
+          <IconButton size="sm" aria-label="Pause" icon={<Pause size={16} strokeWidth={1.5} />} />
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="primary" size="sm">
+            Primary on video
+          </Button>
+          <Button size="sm">Secondary</Button>
+          <StatusBadge status="strong" />
+          <StatusBadge status="on_track" />
+          <StatusBadge status="uncertain" />
+          <Triangle size={12} direction="down" label="Playhead" />
+        </div>
+        <div className="flex flex-wrap items-center gap-4 text-sm">
+          <span className="text-ink-1">Ink 1</span>
+          <span className="text-ink-2">Ink 2</span>
+          <span className="text-ink-3">Ink 3</span>
+          <span className="text-ink-4">Ink 4</span>
+          <span className="text-positive">Bowling arm</span>
+          {(["legs", "arm", "lead", "ghost"] as SeriesColour[]).map((c) => (
+            <span key={c} title={c} className="h-4 w-4 rounded-full" style={{ background: `var(--data-${c})` }} />
+          ))}
+        </div>
+      </ThemeScope>
+    </div>
   );
 }
 
@@ -196,7 +218,7 @@ function PlaybackDemo() {
   return (
     <PlaybackProvider numFrames={90} fps={240} events={{ bfc: 10, ffc: 30, uah: 44, br: 55, ft: 80 }}>
       <RegionKeys region={region} />
-      <div ref={region} className="rounded-card border border-line-2 bg-surface-2 p-4 outline-none focus-visible:ring-2 focus-visible:ring-focus">
+      <div ref={region} className="card-surface p-4 outline-none focus-visible:ring-2 focus-visible:ring-focus">
         <p className="mb-3 text-sm text-ink-3">
           Click inside this box, then use Space, the arrow keys, J K L, [ ] or Alt+1 to Alt+5. Keys never fire while a button or field has focus.
         </p>
@@ -212,9 +234,13 @@ function RegionKeys({ region }: { region: RefObject<HTMLDivElement> }) {
 }
 
 export default function DevGalleryPage() {
-  usePageMeta({ title: "UI gallery" });
-  const theme = useTheme();
+  usePageMeta({
+    title: "UI gallery",
+    eyebrow: "Studio v7 Paper",
+    description: "Every primitive and chart with sample data, in one paper column. For QA only; not linked from the navigation.",
+  });
   const research = useResearchView();
+  const [stepAt, setStepAt] = useState(1);
   const [seg, setSeg] = useState<"video" | "split" | "3d">("video");
   const [pressed, setPressed] = useState(true);
   const [sw, setSw] = useState(false);
@@ -231,39 +257,104 @@ export default function DevGalleryPage() {
   useKeymap([{ keys: "g", run: () => toast({ title: "G pressed (page binding)" }), description: "Gallery test key", group: "UI gallery" }]);
 
   return (
-    <div className="flex flex-col gap-10">
-      <Card>
-        <CardHeader
-          title="Studio v6 design system"
-          subtitle="Every primitive and chart with sample data. For QA only; not linked from the navigation."
-          actions={
-            <>
-              <Segmented
-                label="Theme"
-                value={theme}
-                onChange={setTheme}
-                options={[
-                  { value: "floodlight", label: "Floodlight" },
-                  { value: "daylight", label: "Daylight" },
-                  { value: "outdoor", label: "Outdoor" },
+    <div className="flex flex-col gap-16">
+      <div className="flex flex-wrap items-center gap-4">
+        <Switch label="Research view" checked={research} onChange={setResearchView} className="w-72" />
+        <Button variant="ghost" onClick={openKeymapOverlay} iconAfter={<Kbd keys="?" />}>
+          Keyboard shortcuts
+        </Button>
+      </div>
+
+      <Section title="Stage scope" eyebrow="Over video" description="data-theme=stage flips the tokens for controls drawn on a dark photo.">
+        <StageStrip />
+      </Section>
+
+      <Section title="Page structure" eyebrow="New in v7">
+        <div className="flex flex-col gap-6">
+          <Card>
+            <PageHeader
+              level={2}
+              eyebrow="Learn the action"
+              title="The fast-bowling action, one moment at a time"
+              description="Five moments, each with what to look for and a drill. Your own frame sits beside the reference figure."
+              actions={<Button>Open the lesson</Button>}
+            />
+            <PageTabs
+              className="mt-8"
+              label="Gallery tabs"
+              items={[
+                { id: "plan", label: "Plan", href: "#/dev/ui", current: true },
+                { id: "learn", label: "Learn the action", href: "#/dev/ui", current: false },
+                { id: "drills", label: "Drills", href: "#/dev/ui", current: false },
+              ]}
+            />
+          </Card>
+          <Card inverted>
+            <Steps
+              label="Your next step"
+              current={["film", "review", "practise", "retest"][stepAt]}
+              steps={[
+                { id: "film", label: "Film", done: stepAt > 0 },
+                { id: "review", label: "Review", done: stepAt > 1 },
+                { id: "practise", label: "Practise", done: stepAt > 2 },
+                { id: "retest", label: "Retest" },
+              ]}
+            />
+            <div className="mt-6 flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h3 className="text-title text-ink-1">Review your latest ball</h3>
+                <p className="mt-1 text-base text-ink-2">The inverted card holds the single most important thing on a screen.</p>
+              </div>
+              <Button variant="primary" onClick={() => setStepAt((s) => (s + 1) % 4)}>
+                Next stage
+              </Button>
+            </div>
+          </Card>
+          <Card>
+            <Row label="Eyebrow, triangle">
+              <Eyebrow>Sunday 29 Nov · Asha</Eyebrow>
+              <Eyebrow strong>Above a page title</Eyebrow>
+              <Triangle size={8} />
+              <Triangle size={12} direction="right" />
+              <Triangle size={18} direction="down" />
+              <Triangle size={24} direction={30} label="Rotated triangle" />
+            </Row>
+            <Row label="Steps">
+              <Steps
+                label="Analysis steps"
+                current="review"
+                steps={[
+                  { id: "film", label: "Film", done: true },
+                  { id: "review", label: "Review" },
+                  { id: "improve", label: "Improve" },
                 ]}
               />
-            </>
-          }
-        />
-        <div className="flex flex-wrap items-center gap-4">
-          <Switch label="Research view" checked={research} onChange={setResearchView} className="w-72" />
-          <Button variant="ghost" onClick={openKeymapOverlay} iconAfter={<Kbd keys="?" />}>
-            Keyboard shortcuts
-          </Button>
-        </div>
-      </Card>
-
-      <Section title="Themes side by side" description="The same primitives under each theme scope.">
-        <div className="flex flex-col gap-4 lg:flex-row">
-          <ThemeStrip theme="floodlight" />
-          <ThemeStrip theme="daylight" />
-          <ThemeStrip theme="outdoor" />
+            </Row>
+            <Row label="Disclosure">
+              <div className="flex flex-col gap-1">
+                <Disclosure label="Evidence">
+                  Worthington et al. (2013) measured 20 elite male bowlers. The range is wide, so a single ball rarely settles a verdict.
+                </Disclosure>
+                <Disclosure label="How this is measured" defaultOpen>
+                  The knee angle at front-foot landing, from the side-on camera, with the frame-timing error added to the range.
+                </Disclosure>
+              </div>
+            </Row>
+            <Row label="Terminal">
+              <Terminal
+                className="w-full max-w-lg"
+                label="Analysis progress"
+                title="Analysis"
+                lines={[
+                  { id: "1", text: "Clip received, 240 fps, 3.1 s", state: "done", meta: "0.4 s" },
+                  { id: "2", text: "Finding the bowler", state: "done", meta: "2.1 s" },
+                  { id: "3", text: "Tracking 744 frames", state: "running", meta: "61%" },
+                  { id: "4", text: "Finding the key moments", state: "pending" },
+                  { id: "5", text: "Ball tracking failed: no ball visible", state: "failed" },
+                ]}
+              />
+            </Row>
+          </Card>
         </div>
       </Section>
 
@@ -309,16 +400,19 @@ export default function DevGalleryPage() {
       <Section title="Actions">
         <Card>
           <Row label="Button variants">
-            <Button variant="primary" icon={<Plus size={16} strokeWidth={2} />}>
-              New analysis
+            <Button variant="primary" icon={<Plus size={16} strokeWidth={1.5} />}>
+              Analyse a ball
             </Button>
             <Button>Secondary</Button>
             <Button variant="ghost">Ghost</Button>
-            <Button variant="danger" icon={<Trash2 size={16} strokeWidth={1.75} />}>
+            <Button variant="danger" icon={<Trash2 size={16} strokeWidth={1.5} />}>
               Delete
             </Button>
             <LinkButton href={href.capture()} variant="secondary">
               Link button
+            </LinkButton>
+            <LinkButton href={href.capture()} variant="primary" size="sm" pill>
+              Pill
             </LinkButton>
           </Row>
           <Row label="Sizes and states">
@@ -337,12 +431,7 @@ export default function DevGalleryPage() {
             <IconButton aria-label="Notifications" aria-pressed icon={<Bell size={18} strokeWidth={1.75} />} />
             <IconButton aria-label="Loading" loading icon={<Bell size={18} />} />
           </Row>
-          <Row label="Group, segmented">
-            <ButtonGroup label="Export" attached>
-              <Button size="sm">CSV</Button>
-              <Button size="sm">JSON</Button>
-              <Button size="sm">PNG</Button>
-            </ButtonGroup>
+          <Row label="Segmented">
             <Segmented label="Stage mode" value={seg} onChange={setSeg} options={[{ value: "video", label: "Video" }, { value: "split", label: "Video + 3D" }, { value: "3d", label: "3D" }]} />
           </Row>
           <Row label="Toggle, switch">
@@ -408,11 +497,7 @@ export default function DevGalleryPage() {
         <div className="grid gap-4 md:grid-cols-2">
           <Card>
             <CardHeader eyebrow="This week" title="Balls against the guideline" subtitle="Under 15 · ECB 2025" actions={<Button size="sm" variant="ghost">Open</Button>} />
-            <CardBody>Cards use bg-2 with a hairline border. One eyebrow at most per card.</CardBody>
-            <Divider className="my-4" />
-            <Panel>A raised panel inside a card.</Panel>
-            <Divider label="or" className="my-4" />
-            <Panel tone="sunken">A sunken well.</Panel>
+            <p className="text-base text-ink-2">Cards are white with a hairline ring. One eyebrow at most per card; no card inside a card.</p>
           </Card>
           <Card>
             <Tabs
@@ -520,7 +605,7 @@ export default function DevGalleryPage() {
         </Card>
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           <Card>
-            <EmptyState compact icon={<Video size={20} strokeWidth={1.75} />} title="No balls yet" body="Film a few balls at the nets, then upload them here." action={<Button variant="primary">New analysis</Button>} />
+            <EmptyState compact icon={<Video size={20} strokeWidth={1.5} />} title="No balls yet" body="Film a few balls at the nets, then add them here." action={<Button variant="primary">Analyse a ball</Button>} />
           </Card>
           <Card>
             <ErrorState compact error={new ApiError(503, { code: "engine_unavailable", message: "The analysis engine is not available right now.", hint: "Start the GPU worker and try again." })} onRetry={() => undefined} />
@@ -709,13 +794,11 @@ export default function DevGalleryPage() {
             </div>
           </Card>
           <Card className="xl:col-span-2">
-            <CardHeader title="SmallMultiples and Sparkline" subtitle="Tooltip only, no axes" />
+            <CardHeader title="SmallMultiples" subtitle="Equal panels for comparing numbers side by side" />
             <SmallMultiples
               panels={[
-                { id: "s1", title: "Ball speed", subtitle: "km/h", aside: <ChangeBadge size="sm" unit="km/h" change={{ delta: 3, ci_low: 0.5, ci_high: 5.5, verdict: "changed_up" }} />, content: <Sparkline ariaLabel="Ball speed by session, sample" values={sparkValues} colour="ball" format={(v, i) => `Session ${i + 1}: ${v} km/h`} /> },
-                { id: "s2", title: "Front knee at release", subtitle: "degrees", aside: <ChangeBadge size="sm" unit="deg" change={{ delta: -1, ci_low: -6, ci_high: 4, verdict: "no_change" }} />, content: <Sparkline ariaLabel="Front knee by session, sample" values={[158, 160, 157, 161, 159, 162, 158]} colour="legs" format={(v) => `${v}°`} /> },
-                { id: "s3", title: "Stride length", subtitle: "% of height", content: <Sparkline ariaLabel="Stride length by session, sample" values={[82, 84, 83, 86, 85]} lows={[79, 81, 80, 83, 82]} highs={[85, 87, 86, 89, 88]} colour="trunk" format={(v) => `${v}% of height`} /> },
-                { id: "s4", title: "Run-up speed", subtitle: "m/s", content: <Sparkline ariaLabel="Run-up speed by session, sample" values={[5.4, 5.6, 5.5, 5.8]} colour="arm" format={(v) => `${v} m/s`} /> },
+                { id: "s1", title: "Ball speed", subtitle: "km/h", aside: <ChangeBadge size="sm" unit="km/h" change={{ delta: 3, ci_low: 0.5, ci_high: 5.5, verdict: "changed_up" }} />, content: <TimeSeries ariaLabel="Ball speed by session, sample" height={110} legend={false} unit=" km/h" series={[{ id: "speed", label: "Ball speed", colour: "ink", points: sparkValues.map((y, i) => ({ x: i + 1, y })) }]} /> },
+                { id: "s2", title: "Front knee at release", subtitle: "degrees", aside: <ChangeBadge size="sm" unit="deg" change={{ delta: -1, ci_low: -6, ci_high: 4, verdict: "no_change" }} />, content: <TimeSeries ariaLabel="Front knee by session, sample" height={110} legend={false} unit="°" series={[{ id: "knee", label: "Front knee", colour: "ink", points: [158, 160, 157, 161, 159, 162, 158].map((y, i) => ({ x: i + 1, y, sigma: 4 })) }]} /> },
               ]}
             />
           </Card>

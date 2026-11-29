@@ -87,7 +87,7 @@ function SharedBallView({ ball }: { ball: SharedBall }) {
       <header className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-label text-ink-3">Shared ball, read only</p>
-          {ball.delivery.is_sample ? <Tag>Sample</Tag> : null}
+          {ball.delivery.is_sample ? <Tag tone="sample">Sample</Tag> : null}
         </div>
         <h2 className="text-headline text-ink-1">{ball.delivery.label || "Ball"}</h2>
         <p className="text-base text-ink-2">{meta.join(" · ")}</p>
@@ -108,7 +108,7 @@ function SharedBallView({ ball }: { ball: SharedBall }) {
           {cap ? (
             <p className="text-sm text-ink-2">
               {[cap.viewLabel, cap.fpsLabel, `${GRADE_LABEL[cap.grade]} view`].filter(Boolean).join(" · ")}. This view measures{" "}
-              <span className="tabular font-semibold text-ink-1">
+              <span className="tabular font-medium text-ink-1">
                 {cap.check.measured} of {cap.check.total}
               </span>{" "}
               checks.

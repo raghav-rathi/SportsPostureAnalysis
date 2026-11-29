@@ -1,7 +1,7 @@
 /** Per-bowler settings: profile, default pitch length and share privacy (PATCH /api/bowlers/{id}). */
 import { useEffect, useState, type FormEvent } from "react";
 import { Check } from "lucide-react";
-import { href } from "../../app/router";
+import { AddBowlerDialog } from "../../app/AddBowlerDialog";
 import { errorMessage } from "../../lib/api";
 import { useBowler, useUpdateBowler } from "../../lib/queries";
 import { setJuniorBests, useJuniorBests } from "../../lib/prefs";
@@ -11,10 +11,13 @@ import { Button, ErrorState, Input, RadioGroup, Select, Skeleton, Switch, cx, to
 import { SettingsCard } from "./SettingsCard";
 
 function NeedBowler() {
+  const [adding, setAdding] = useState(false);
   return (
-    <p className="text-base text-ink-2">
-      Add a bowler first. <a className="text-accent-line hover:underline" href={href.home()}>Go to Home</a>
-    </p>
+    <div className="flex flex-col items-start gap-3">
+      <p className="text-base text-ink-2">Add a bowler first. Their profile, pitch and privacy choices show here.</p>
+      <Button onClick={() => setAdding(true)}>Add a bowler</Button>
+      <AddBowlerDialog open={adding} onClose={() => setAdding(false)} />
+    </div>
   );
 }
 
@@ -74,7 +77,7 @@ function ProfileForm({ profile }: { profile: BowlerProfile }) {
   return (
     <form onSubmit={save} className="grid gap-4 sm:grid-cols-2">
       <Input label="Name" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} error={!name.trim() ? "A name is needed." : undefined} />
-      <Select label="Age band" value={ageBand} onChange={(e) => setAgeBand(e.target.value)} options={bandOptions} hint="Picks the ECB and Cricket Australia junior rules." />
+      <Select label="Age band" value={ageBand} onChange={(e) => setAgeBand(e.target.value)} options={bandOptions} hint="Picks the junior bowling guidance for this age group." />
       <RadioGroup
         label="Bowling arm"
         inline
@@ -99,7 +102,7 @@ function ProfileForm({ profile }: { profile: BowlerProfile }) {
           checked={growth}
           onChange={setGrowth}
           label="Growing fast right now"
-          description="During a growth spurt, workload uses the guidance for the age band below, as the ECB advises."
+          description="During a growth spurt, bowling load uses the guidance for the age group below, as the England and Wales Cricket Board advises."
         />
       </div>
       {error ? <p className="text-sm text-negative sm:col-span-2">{error}</p> : null}

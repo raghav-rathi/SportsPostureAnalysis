@@ -14,7 +14,7 @@ export function Kbd({ keys, className }: KbdProps) {
       {keyCaps(keys).map((cap, i) => (
         <kbd
           key={i}
-          className="inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] border border-line-2 bg-surface-3 px-1 font-mono text-[12px] leading-none text-ink-2"
+          className="inline-flex h-5 min-w-5 items-center justify-center rounded-chip border border-line-1 bg-surface-2 px-1 font-mono text-[11px] leading-none text-ink-3"
         >
           {cap}
         </kbd>

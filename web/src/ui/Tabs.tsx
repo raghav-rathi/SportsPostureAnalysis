@@ -51,7 +51,7 @@ export function Tabs<T extends string>({ label, value, onChange, items, children
 
   return (
     <div className={className}>
-      <div role="tablist" aria-label={label} className={cx("flex gap-1 overflow-x-auto border-b border-line-1 scrollbar-none", fill && "w-full")}>
+      <div role="tablist" aria-label={label} className={cx("flex overflow-x-auto border-b border-line-1 scrollbar-none", fill ? "w-full" : "gap-5")}>
         {items.map((t, i) => {
           const selected = t.value === value;
           return (
@@ -71,15 +71,15 @@ export function Tabs<T extends string>({ label, value, onChange, items, children
               onClick={() => onChange(t.value)}
               onKeyDown={(e) => onKeyDown(e, i)}
               className={cx(
-                "relative -mb-px inline-flex min-h-target items-center justify-center gap-1.5 whitespace-nowrap px-3 py-2.5 text-base font-medium",
+                "relative -mb-px inline-flex min-h-target items-center justify-center gap-1.5 whitespace-nowrap px-0.5 pb-3 pt-2 text-base coarse:min-w-target",
                 "border-b-2 transition-colors duration-base ease-std disabled:opacity-40",
                 fill && "flex-1",
-                selected ? "border-accent-line text-ink-1" : "border-transparent text-ink-3 hover:text-ink-1"
+                selected ? "border-ink-1 text-ink-1" : "border-transparent text-ink-3 hover:text-ink-1"
               )}
             >
               {t.icon}
               {t.label}
-              {t.count !== undefined ? <span className="rounded-full bg-surface-4 px-1.5 text-caption text-ink-2">{t.count}</span> : null}
+              {t.count !== undefined ? <span className="rounded-full bg-surface-4 px-1.5 text-label text-ink-2">{t.count}</span> : null}
             </button>
           );
         })}

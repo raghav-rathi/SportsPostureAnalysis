@@ -1,208 +1,237 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, Download, FilePlus2, MoreHorizontal, Pencil, SearchX, Trash2, X } from "lucide-react";
+import { Download, FilePlus2, ListChecks, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { usePageMeta } from "../../app/pageMeta";
 import { href, navigate, useRoute } from "../../app/router";
 import { api, errorMessage } from "../../lib/api";
 import { setCurrentBowlerId } from "../../lib/bowler";
 import { formatDate, formatDateLong, isoLocalDate } from "../../lib/format";
 import { qk, useDeleteSession, useDeleteWorkload, useLogWorkload, usePatchSession, useSessionSummary, useWorkload } from "../../lib/queries";
-import type { SessionSummaryResponse } from "../../lib/types";
+import type { BallView, SessionSummaryResponse } from "../../lib/types";
 import { VIEW_LABEL } from "../../lib/vocabulary";
-import { Button, Dialog, EmptyState, ErrorState, IconButton, Input, LinkButton, Menu, Section, Skeleton, toast } from "../../ui";
+import { Button, Dialog, Disclosure, ErrorState, IconButton, Input, LinkButton, Menu, Skeleton, toast } from "../../ui";
 import { SelectionBar, useBallSelection } from "../library/BallActions";
 import { BallCardView, BallGrid } from "../library/ballCards";
-import { ConsistencyHero, DriftMultiples, ballOrder } from "./sessionCharts";
+import { CreaseCard, DriftMultiples, PitchCard, ReleaseCard, SpeedCard, ballOrder } from "./sessionCharts";
+
+const plural = (n: number, word = "ball") => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** "Asha bowled 8 balls, filmed side-on at 240 fps on Tue 29 Nov 2026. 7 could be measured." */
+function summarySentence(data: SessionSummaryResponse): string {
+  const s = data.session;
+  const n = data.balls.length;
+  if (n === 0) return `No balls in this session yet, ${formatDateLong(s.created_at)}.`;
+  const view = typeof data.view === "string" ? (data.view.replace(/_(right|left)$/, "") as BallView) : null;
+  const filmed = [view && VIEW_LABEL[view] ? `filmed ${VIEW_LABEL[view]}` : "filmed", data.fps ? `at ${Math.round(data.fps)} fps` : null, `on ${formatDateLong(s.created_at)}`]
+    .filter(Boolean)
+    .join(" ");
+  const usable = data.balls.filter((b) => b.usable).length;
+  const who = s.bowler_name ? `${s.bowler_name} bowled` : "This session has";
+  const measured = usable === n ? (n === 1 ? " It could be measured." : " All of them could be measured.") : ` ${usable} of ${n} could be measured.`;
+  return `${who} ${plural(n)}, ${filmed}.${measured}`;
+}
 
 export default function SessionPage() {
   const { params } = useRoute();
   const id = params.id ?? "";
   const q = useSessionSummary(id);
+  const [renaming, setRenaming] = useState(false);
   const title = q.data?.session.title || "Session";
+  const notFound = (q.error as { status?: number } | null)?.status === 404;
+  const actions = useMemo(() => (q.data ? <SessionActions data={q.data} onRename={() => setRenaming(true)} /> : undefined), [q.data]);
   usePageMeta({
-    title,
-    crumbs: [{ label: "Library", href: href.library() }],
+    title: notFound ? "Session not found" : title,
+    eyebrow: "Session",
+    description: q.data ? summarySentence(q.data) : undefined,
+    actions,
+    crumbs: [{ label: "Balls", href: href.library() }],
     // `session.date` is the UTC day; the local day comes from `created_at`.
     documentTitle: q.data ? `${title}, ${formatDate(q.data.session.created_at)}` : "Session",
   });
 
   if (q.isLoading) return <SessionSkeleton />;
   if (q.isError || !q.data) {
-    const notFound = (q.error as { status?: number } | null)?.status === 404;
     return notFound ? (
-      <EmptyState
-        icon={<SearchX size={24} strokeWidth={1.75} />}
-        title="This session is not here"
-        body="It may have been deleted. Deleted sessions stay in Recently deleted for 30 days."
-        action={<LinkButton href={href.settings("deleted")}>Open Recently deleted</LinkButton>}
-      />
+      <div className="flex flex-col items-start gap-4 py-8">
+        <p className="text-lg text-ink-2">This session may have been deleted. Deleted sessions stay in Recently deleted for 30 days.</p>
+        <LinkButton href={href.settings("deleted")}>Open Recently deleted</LinkButton>
+      </div>
     ) : (
       <ErrorState error={q.error} onRetry={() => q.refetch()} retrying={q.isFetching} />
     );
   }
-  return <SessionView data={q.data} />;
+  return (
+    <>
+      <SessionView data={q.data} />
+      <RenameDialog key={q.data.session.title} open={renaming} onClose={() => setRenaming(false)} id={q.data.session.id} title={q.data.session.title} />
+    </>
+  );
 }
 
 function SessionView({ data }: { data: SessionSummaryResponse }) {
   const s = data.session;
   const order = useMemo(() => ballOrder(data.balls), [data.balls]);
   const balls = useMemo(() => [...data.balls].sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)), [data.balls, order]);
+  const [selecting, setSelecting] = useState(false);
   const selection = useBallSelection(balls.map((b) => b.id));
   const selected = balls.filter((b) => selection.has(b.id));
-  const view = typeof data.view === "string" ? (data.view.replace(/_(right|left)$/, "") as keyof typeof VIEW_LABEL) : null;
-  const meta = [
-    formatDateLong(s.created_at),
-    s.bowler_name,
-    `${s.balls} ${s.balls === 1 ? "ball" : "balls"}`,
-    view ? VIEW_LABEL[view] ?? data.view : null,
-    data.fps ? `${Math.round(data.fps)} fps` : null,
-  ].filter(Boolean);
+  const stopSelecting = () => {
+    selection.clear();
+    setSelecting(false);
+  };
+
+  if (balls.length === 0) {
+    return (
+      <div className="flex flex-col items-start gap-4 py-8">
+        <p className="text-lg text-ink-2">Add clips to this session and the charts fill in as each ball is analysed.</p>
+        <LinkButton href={href.capture({ mode: "upload" })} variant="primary" onClick={() => setCurrentBowlerId(s.bowler_id)}>
+          Add balls
+        </LinkButton>
+      </div>
+    );
+  }
 
   return (
-    <div className="flex flex-col gap-8">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <EditableTitle id={s.id} title={s.title} />
-          <p className="mt-1 text-base text-ink-3 tabular">{meta.join(" · ")}</p>
+    <div className="flex flex-col gap-12">
+      <section aria-labelledby="charts-title" className="flex flex-col gap-6">
+        <h2 id="charts-title" className="sr-only">
+          Charts
+        </h2>
+        <ReleaseCard data={data} order={order} />
+
+        <div className="flex flex-col gap-4">
+          <div>
+            <h3 className="text-title text-ink-1">Drift through the session</h3>
+            <p className="mt-1 max-w-[64ch] text-sm text-ink-3">Each number in ball order. It counts as real drift only when the trend is bigger than the measurement noise.</p>
+          </div>
+          {data.drift.length ? (
+            <DriftMultiples drift={data.drift} order={order} />
+          ) : (
+            <p className="text-base text-ink-3">Drift needs at least four usable balls from the same camera view. Film a longer spell from one spot.</p>
+          )}
         </div>
-        <SessionActions data={data} />
-      </header>
 
-      {balls.length === 0 ? (
-        <EmptyState
-          title="No balls in this session yet"
-          body="Upload clips into this session and the consistency panel fills in as each ball is analysed."
-          action={
-            <LinkButton href={href.capture({ mode: "upload" })} variant="primary" onClick={() => setCurrentBowlerId(s.bowler_id)}>
-              Add balls
-            </LinkButton>
-          }
-        />
-      ) : (
-        <>
-          <ConsistencyHero data={data} order={order} />
+        <div className="grid gap-6 lg:grid-cols-2">
+          <SpeedCard data={data} order={order} />
+          <CreaseCard data={data} order={order} />
+        </div>
+        <PitchCard data={data} order={order} />
 
-          {data.excluded.length ? (
-            <details className="card-surface group px-5 py-3">
-              <summary className="flex min-h-target cursor-pointer items-center text-base text-ink-2">
-                {data.excluded.length} {data.excluded.length === 1 ? "ball was" : "balls were"} left out of the session numbers
-              </summary>
-              <ul className="mt-2 flex flex-col gap-1.5 pb-2 text-sm text-ink-3">
-                {data.excluded.map((e) => (
-                  <li key={e.delivery_id}>
-                    <a className="text-ink-2 hover:underline" href={href.ball(e.delivery_id)}>
-                      {e.label}
-                    </a>
-                    : {e.reason_plain}
-                  </li>
-                ))}
-              </ul>
-              <p className="pb-2 text-caption text-ink-3">Balls are only compared within one camera view, so numbers from different setups are never pooled.</p>
-            </details>
-          ) : null}
-          {data.notes.length ? (
-            <ul className="flex flex-col gap-1 text-sm text-ink-3">
-              {data.notes.map((n) => (
-                <li key={n}>{n}</li>
-              ))}
-            </ul>
-          ) : null}
+        {data.excluded.length || data.notes.length ? (
+          <Disclosure label="Evidence">
+            <div className="flex flex-col gap-3 text-sm">
+              {data.excluded.length ? (
+                <div>
+                  <p className="text-ink-1">
+                    {data.excluded.length} {data.excluded.length === 1 ? "ball was" : "balls were"} left out of the session numbers:
+                  </p>
+                  <ul className="mt-1 flex flex-col gap-1 text-ink-3">
+                    {data.excluded.map((e) => (
+                      <li key={e.delivery_id}>
+                        <a className="text-ink-2 underline-offset-2 hover:underline" href={href.ball(e.delivery_id)}>
+                          {e.label}
+                        </a>
+                        : {e.reason_plain}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {data.notes.length ? (
+                <ul className="flex flex-col gap-1 text-ink-3">
+                  {data.notes.map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              ) : null}
+              <p className="text-ink-3">Balls are only compared within one camera view, so numbers from different setups are never pooled.</p>
+            </div>
+          </Disclosure>
+        ) : null}
+      </section>
 
-          <Section
-            id="drift"
-            title="Spell drift"
-            description="Each metric in ball order. It reads real drift only when the trend's range excludes zero."
+      <WorkloadPrompt data={data} />
+
+      <section aria-labelledby="balls-title" className="flex flex-col gap-5">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 id="balls-title" className="text-title text-ink-1">
+              The balls
+            </h2>
+            <p className="mt-1 text-sm text-ink-3">Open a ball for its review, every number and the notes.</p>
+          </div>
+          <Button
+            variant={selecting ? "secondary" : "ghost"}
+            aria-pressed={selecting}
+            icon={<ListChecks size={16} strokeWidth={1.5} />}
+            onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
           >
-            {data.drift.length ? (
-              <DriftMultiples drift={data.drift} order={order} />
-            ) : (
-              <p className="text-base text-ink-3">Drift needs at least four usable balls from the same camera view.</p>
-            )}
-          </Section>
-
-          <WorkloadPrompt data={data} />
-
-          <Section id="balls" title="Balls" description="Open a ball to see every number, the moments and the notes.">
-            <BallGrid>
-              {balls.map((b, i) => (
-                <BallCardView
-                  key={b.id}
-                  card={b}
-                  order={order.get(b.id)}
-                  eager={i < 8}
-                  selectable
-                  selectionActive={selection.ids.length > 0}
-                  selected={selection.has(b.id)}
-                  onSelectedChange={(on) => selection.toggle(b.id, on)}
-                />
-              ))}
-            </BallGrid>
-            <SelectionBar selected={selected} onClear={selection.clear} />
-          </Section>
-        </>
-      )}
+            {selecting ? "Cancel" : "Select"}
+          </Button>
+        </div>
+        <BallGrid>
+          {balls.map((b, i) => (
+            <BallCardView
+              key={b.id}
+              card={b}
+              order={order.get(b.id)}
+              eager={i < 8}
+              selecting={selecting}
+              selected={selection.has(b.id)}
+              onSelectedChange={(on) => selection.toggle(b.id, on)}
+            />
+          ))}
+        </BallGrid>
+        {selecting ? <SelectionBar selected={selected} onClear={selection.clear} onDone={stopSelecting} /> : null}
+      </section>
     </div>
   );
 }
 
-function EditableTitle({ id, title }: { id: string; title: string }) {
-  const [editing, setEditing] = useState(false);
+function RenameDialog({ open, onClose, id, title }: { open: boolean; onClose: () => void; id: string; title: string }) {
   const [draft, setDraft] = useState(title);
   const [error, setError] = useState<string | null>(null);
   const patch = usePatchSession(id);
-  const editRef = useRef<HTMLButtonElement>(null);
 
-  const save = async (e: FormEvent) => {
-    e.preventDefault();
+  const save = async (e?: FormEvent) => {
+    e?.preventDefault();
     const next = draft.trim();
     if (!next) return setError("Give the session a name.");
-    if (next === title) return setEditing(false);
+    if (next === title) return onClose();
     try {
       await patch.mutateAsync({ title: next });
-      setEditing(false);
+      onClose();
       toast({ title: "Session renamed", tone: "success" });
     } catch (err) {
       setError(errorMessage(err));
     }
   };
 
-  if (!editing) {
-    return (
-      <div className="flex min-w-0 items-center gap-2">
-        <h2 className="min-w-0 truncate text-headline text-ink-1">{title || "Session"}</h2>
-        <IconButton
-          ref={editRef}
-          aria-label="Rename session"
-          size="sm"
-          icon={<Pencil size={16} strokeWidth={1.75} />}
-          onClick={() => {
-            setDraft(title);
-            setError(null);
-            setEditing(true);
-          }}
-        />
-      </div>
-    );
-  }
   return (
-    <form onSubmit={save} className="flex max-w-xl items-start gap-2" onKeyDown={(e) => e.key === "Escape" && setEditing(false)}>
-      <Input
-        label="Session name"
-        hideLabel
-        autoFocus
-        value={draft}
-        maxLength={160}
-        onChange={(e) => setDraft(e.target.value)}
-        error={error}
-        containerClassName="flex-1"
-      />
-      <IconButton type="submit" aria-label="Save name" variant="primary" loading={patch.isPending} icon={<Check size={16} strokeWidth={2} />} />
-      <IconButton aria-label="Cancel" icon={<X size={16} strokeWidth={2} />} onClick={() => setEditing(false)} />
-    </form>
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title="Rename the session"
+      size="sm"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={patch.isPending} onClick={() => void save()}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form onSubmit={save}>
+        <Input label="Session name" autoFocus value={draft} maxLength={160} onChange={(e) => setDraft(e.target.value)} error={error} />
+      </form>
+    </Dialog>
   );
 }
 
-function SessionActions({ data }: { data: SessionSummaryResponse }) {
+function SessionActions({ data, onRename }: { data: SessionSummaryResponse; onRename: () => void }) {
   const s = data.session;
   const qc = useQueryClient();
   const remove = useDeleteSession();
@@ -215,7 +244,7 @@ function SessionActions({ data }: { data: SessionSummaryResponse }) {
       navigate(href.library());
       toast({
         title: "Session moved to Recently deleted",
-        description: `${s.balls} ${s.balls === 1 ? "ball" : "balls"} went with it. Kept for 30 days.`,
+        description: `${plural(s.balls)} went with it. Kept for 30 days.`,
         action: {
           label: "Undo",
           onClick: async () => {
@@ -236,19 +265,21 @@ function SessionActions({ data }: { data: SessionSummaryResponse }) {
 
   return (
     <div className="flex items-center gap-2">
-      <LinkButton href={href.capture({ mode: "upload" })} onClick={() => setCurrentBowlerId(s.bowler_id)} icon={<FilePlus2 size={16} strokeWidth={1.75} />}>
+      <LinkButton href={href.capture({ mode: "upload" })} onClick={() => setCurrentBowlerId(s.bowler_id)} icon={<FilePlus2 size={16} strokeWidth={1.5} />}>
         Add balls
       </LinkButton>
       <Menu
         label="Session actions"
         items={[
-          { type: "label", id: "l", label: "Export session table" },
-          { id: "csv", label: "CSV with ranges", icon: <Download size={16} strokeWidth={1.75} />, href: api.sessions.exportUrl(s.id, "csv"), download: true },
-          { id: "json", label: "JSON with ranges", icon: <Download size={16} strokeWidth={1.75} />, href: api.sessions.exportUrl(s.id, "json"), download: true },
+          { id: "rename", label: "Rename", icon: <Pencil size={16} strokeWidth={1.5} />, onSelect: onRename },
+          { type: "separator", id: "s0" },
+          { type: "label", id: "l", label: "Export the session table" },
+          { id: "csv", label: "CSV with ranges", icon: <Download size={16} strokeWidth={1.5} />, href: api.sessions.exportUrl(s.id, "csv"), download: true },
+          { id: "json", label: "JSON with ranges", icon: <Download size={16} strokeWidth={1.5} />, href: api.sessions.exportUrl(s.id, "json"), download: true },
           { type: "separator", id: "s" },
-          { id: "del", label: "Delete session", icon: <Trash2 size={16} strokeWidth={1.75} />, danger: true, onSelect: () => setConfirm(true) },
+          { id: "del", label: "Delete session", icon: <Trash2 size={16} strokeWidth={1.5} />, danger: true, onSelect: () => setConfirm(true) },
         ]}
-        trigger={(p) => <IconButton {...p} aria-label="More session actions" variant="secondary" icon={<MoreHorizontal size={18} strokeWidth={1.75} />} />}
+        trigger={(p) => <IconButton {...p} aria-label="More session actions" variant="secondary" icon={<MoreHorizontal size={16} strokeWidth={1.5} />} />}
       />
       <Dialog
         open={confirm}
@@ -271,7 +302,7 @@ function SessionActions({ data }: { data: SessionSummaryResponse }) {
   );
 }
 
-/** "Count these N balls toward this week?": logs workload on the session's day, with Undo. */
+/** "Count these N balls toward this week?": logs bowling load on the session's day, with Undo. */
 function WorkloadPrompt({ data }: { data: SessionSummaryResponse }) {
   const s = data.session;
   const workload = useWorkload(s.bowler_id);
@@ -293,7 +324,7 @@ function WorkloadPrompt({ data }: { data: SessionSummaryResponse }) {
       });
       const logId = res.entry?.id ?? res.log?.id;
       toast({
-        title: `${n} ${n === 1 ? "ball" : "balls"} counted toward ${formatDate(day)}`,
+        title: `${plural(n)} counted toward ${formatDate(day)}`,
         tone: "success",
         action: logId
           ? {
@@ -308,21 +339,21 @@ function WorkloadPrompt({ data }: { data: SessionSummaryResponse }) {
   };
 
   return (
-    <section aria-labelledby="wl-title" className="card-surface flex flex-wrap items-center justify-between gap-4 p-5">
+    <section aria-labelledby="wl-title" className="flex flex-wrap items-center justify-between gap-4 border-y border-line-1 py-5">
       <div className="min-w-0">
         <h2 id="wl-title" className="text-lg text-ink-1">
-          {existing ? "Counted toward the week" : `Count these ${n} ${n === 1 ? "ball" : "balls"} toward this week?`}
+          {existing ? "Counted toward the week" : `Count these ${plural(n)} toward this week?`}
         </h2>
         <p className="mt-0.5 text-sm text-ink-3">
           {existing
-            ? `${existing.deliveries_count} balls logged for ${formatDate(existing.log_date)}. Workload checks them against the age-group guidance.`
-            : `Logs them for ${formatDate(day)} so workload can check the week against the age-group guidance.`}
+            ? `${existing.deliveries_count} balls logged for ${formatDate(existing.log_date)}. Bowling load checks them against the age-group guidance.`
+            : `Logs them for ${formatDate(day)} so Bowling load can check the week against the age-group guidance.`}
         </p>
       </div>
       {existing ? (
         <div className="flex items-center gap-2">
           <LinkButton href={href.workload()} variant="ghost">
-            Open workload
+            Open bowling load
           </LinkButton>
           <Button
             loading={undo.isPending}
@@ -337,8 +368,8 @@ function WorkloadPrompt({ data }: { data: SessionSummaryResponse }) {
           </Button>
         </div>
       ) : (
-        <Button variant="primary" loading={log.isPending} disabled={workload.isLoading || n === 0} onClick={count}>
-          Count {n} {n === 1 ? "ball" : "balls"}
+        <Button loading={log.isPending} disabled={workload.isLoading || n === 0} onClick={count}>
+          Count {plural(n)}
         </Button>
       )}
     </section>
@@ -347,17 +378,11 @@ function WorkloadPrompt({ data }: { data: SessionSummaryResponse }) {
 
 function SessionSkeleton() {
   return (
-    <div className="flex flex-col gap-8" aria-busy="true" aria-label="Loading session">
-      <div className="flex flex-col gap-2">
-        <Skeleton width={320} height={32} />
-        <Skeleton width={240} height={16} />
-      </div>
-      <div className="grid gap-4 xl:grid-cols-[3fr_2fr]">
-        <Skeleton height={420} className="rounded-card" />
-        <div className="flex flex-col gap-4">
-          <Skeleton height={200} className="rounded-card" />
-          <Skeleton height={200} className="rounded-card" />
-        </div>
+    <div className="flex flex-col gap-6" aria-busy="true" aria-label="Loading session">
+      <Skeleton height={380} className="rounded-card" />
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Skeleton height={220} className="rounded-card" />
+        <Skeleton height={220} className="rounded-card" />
       </div>
     </div>
   );

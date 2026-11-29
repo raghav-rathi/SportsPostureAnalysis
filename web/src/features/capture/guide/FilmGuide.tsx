@@ -49,11 +49,11 @@ function Legend({ items }: { items: Array<{ title: string; body: string }> }) {
     <ol className="grid gap-x-8 gap-y-4 md:grid-cols-2 xl:grid-cols-3">
       {items.map((it, i) => (
         <li key={it.title} className="flex gap-3">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent text-caption font-bold text-accent-ink" aria-hidden>
+          <span className="tabular flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-accent font-mono text-[12px] text-accent-ink" aria-hidden>
             {i + 1}
           </span>
           <div>
-            <p className="text-base font-semibold text-ink-1">{it.title}</p>
+            <p className="text-base font-medium text-ink-1">{it.title}</p>
             <p className="mt-0.5 text-base text-ink-2">{it.body}</p>
           </div>
         </li>
@@ -79,9 +79,9 @@ const BEHIND_LEGEND = [
 
 const CHECKLIST: Array<{ id: string; label: string; detail: string }> = [
   { id: "steady", label: "The phone is on a tripod or something solid", detail: "It must not pan, zoom or wobble during the ball." },
-  { id: "level", label: "Landscape and level", detail: "The level gauge in Live camera helps when your phone reports its tilt." },
+  { id: "level", label: "Landscape and level", detail: "The level gauge in Record now helps when your phone reports its tilt." },
   { id: "fps", label: "Slow motion is on", detail: "120 or 240 fps for the side-on phone, 60 fps or more for the behind phone." },
-  { id: "lens", label: "Main 1x lens, focus and exposure locked", detail: "On iPhone, press and hold on the crease until AE/AF LOCK shows." },
+  { id: "lens", label: "Main 1x lens, focus and exposure locked", detail: "On iPhone, press and hold on the crease until the lock label shows at the top." },
   { id: "frame", label: "The whole action is in frame", detail: "From the last two strides to the follow-through, feet to raised hand." },
   { id: "marks", label: "Stumps and creases are visible", detail: "Or cones at measured distances; see No stumps below." },
   { id: "light", label: "The light is behind you or overhead", detail: "Do not film into the sun or a bright window; the bowler turns into a silhouette." },
@@ -156,16 +156,16 @@ function UnlockTable({ entries }: { entries: MetricDictionaryEntry[] }) {
     <div className="overflow-x-auto rounded-card border border-line-1">
       <table className="w-full min-w-[560px] border-collapse text-left">
         <thead>
-          <tr className="border-b border-line-1 bg-surface-3">
-            <th scope="col" className="px-4 py-3 text-caption text-ink-3">
+          <tr className="border-b border-line-1 bg-surface-1">
+            <th scope="col" className="px-4 py-3 text-label text-ink-3">
               Measurement
             </th>
             {SETUP_COLUMNS.map((c) => (
-              <th key={c.label} scope="col" className="px-3 py-3 text-center text-caption text-ink-3">
+              <th key={c.label} scope="col" className="px-3 py-3 text-center text-label text-ink-3">
                 {c.label}
               </th>
             ))}
-            <th scope="col" className="px-4 py-3 text-caption text-ink-3">
+            <th scope="col" className="px-4 py-3 text-label text-ink-3">
               Also needs
             </th>
           </tr>
@@ -174,7 +174,7 @@ function UnlockTable({ entries }: { entries: MetricDictionaryEntry[] }) {
           {entries.map((e) => (
             <tr key={e.key} className="border-b border-line-1 last:border-0">
               <th scope="row" className="px-4 py-2.5 text-base font-normal text-ink-1">
-                <a href={href.metric(e.key)} className="hover:text-accent-line hover:underline">
+                <a href={href.metric(e.key)} className="underline decoration-line-3 underline-offset-4 hover:decoration-ink-1">
                   {e.plain_label}
                 </a>
               </th>
@@ -362,11 +362,11 @@ export function FilmGuide() {
           <div className="overflow-hidden rounded-card border border-line-1">
             <table className="w-full border-collapse text-left">
               <thead>
-                <tr className="border-b border-line-1 bg-surface-3">
-                  <th scope="col" className="px-4 py-3 text-caption text-ink-3">
+                <tr className="border-b border-line-1 bg-surface-1">
+                  <th scope="col" className="px-4 py-3 text-label text-ink-3">
                     Age group
                   </th>
-                  <th scope="col" className="px-4 py-3 text-caption text-ink-3">
+                  <th scope="col" className="px-4 py-3 text-label text-ink-3">
                     Pitch length
                   </th>
                 </tr>
@@ -388,11 +388,11 @@ export function FilmGuide() {
           </div>
           <div className="space-y-3 text-base text-ink-2">
             <p>
-              These are the ECB recommended lengths for junior cricket in England and Wales, from December 2018. Other boards publish their own; use the length you actually bowl on.
+              These are the lengths the England and Wales Cricket Board recommends for junior cricket, from December 2018. Other boards publish their own; use the length you actually bowl on.
             </p>
             <p>The studio accepts 16 to 22 yards. A full pitch is 22 yards (20.12 m) from stumps to stumps.</p>
-            <a href={ECB_JUNIOR_URL} target="_blank" rel="noreferrer" className="inline-flex min-h-target items-center gap-1.5 text-accent-line hover:underline">
-              ECB recommended junior formats (PDF) <ExternalLink size={14} strokeWidth={1.75} aria-hidden />
+            <a href={ECB_JUNIOR_URL} target="_blank" rel="noreferrer" className="inline-flex min-h-target items-center gap-1.5 text-ink-1 underline decoration-line-3 underline-offset-4 hover:decoration-ink-1">
+              Recommended junior formats (PDF) <ExternalLink size={14} strokeWidth={1.5} aria-hidden />
             </a>
             <div>
               <LinkButton href={href.settings("pitch")} variant="secondary">

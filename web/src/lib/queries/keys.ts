@@ -1,11 +1,22 @@
 /**
  * Query keys for every resource. Prefix keys (`qk.deliveries.all`) invalidate a whole family.
  */
-import type { LibraryQuery } from "../types";
+import type { BowlingArm, LibraryQuery } from "../types";
 
 export const qk = {
   health: ["health"] as const,
   overview: ["overview"] as const,
+  /**
+   * Studio v7 learn data (guide, ball review, next step), nested under the overview prefix on purpose: every
+   * mutation that refreshes the overview (a new or deleted ball, a recompute, a plan change) also refreshes these.
+   * `qk.learn.all` refreshes all three after a self-check or a finished review.
+   */
+  learn: {
+    all: ["overview", "learn"] as const,
+    guide: (bowlerId: string | null, arm: BowlingArm | null) => ["overview", "learn", "guide", bowlerId, arm] as const,
+    review: (deliveryId: string) => ["overview", "learn", "review", deliveryId] as const,
+    nextStep: (bowlerId: string) => ["overview", "learn", "next-step", bowlerId] as const,
+  },
   bowlers: {
     all: ["bowlers"] as const,
     list: () => ["bowlers", "list"] as const,

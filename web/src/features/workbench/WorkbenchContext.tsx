@@ -3,9 +3,9 @@
  * The clock is `usePlayback()` from lib/playback; this context carries everything else the stage,
  * inspector, charts and 3D share: layers, focus, mode, inspector tab, ghost, ball overlay and refresh.
  */
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { BALL_MODES, BALL_TABS, useQueryParam } from "../../app/router";
+import { BALL_MODES, ballTabOf, setQuery, useLocation, useQueryParam, type BallTab } from "../../app/router";
 import { useArchetypes, useDelivery, qk } from "../../lib/queries";
 import { usePlaybackControls } from "../../lib/playback";
 import { useResearchView, useUnits } from "../../lib/prefs";
@@ -30,7 +30,7 @@ export interface WorkbenchFocus {
   metricKey?: string;
 }
 export type StageMode = "video" | "split" | "3d" | "moments";
-export type InspectorTab = "summary" | "metrics" | "moments" | "ball" | "notes";
+export type InspectorTab = BallTab;
 export type GhostSelection = { kind: "none" } | { kind: "delivery"; id: string } | { kind: "archetype"; id: string };
 export interface GhostData {
   joints: number[][][];
@@ -76,8 +76,8 @@ export interface WorkbenchContextValue {
 export const DEFAULT_LAYERS: WorkbenchLayers = {
   skeleton: true,
   segments: { legs: true, trunk: true, arm: true, lead: true },
-  trails: { wrist: true, head: false, com: false },
-  angleChips: true,
+  trails: { wrist: false, head: false, com: false },
+  angleChips: false,
   drawings: true,
   calibration: false,
   ball: true,
@@ -99,8 +99,11 @@ function parseLayers(raw: string): WorkbenchLayers {
   }
 }
 
-/** Layer choices persist per install so the stage opens the way the coach left it. */
-export const layersStore = persistedStore<WorkbenchLayers>("spa.v6.wb.layers", DEFAULT_LAYERS, parseLayers, (v) => JSON.stringify(v));
+/**
+ * Layer choices persist per install so the stage opens the way the coach left it. v7 starts quiet (no angle
+ * labels, trails or pitch lines) under a new key; the review turns on what each step needs through the focus.
+ */
+export const layersStore = persistedStore<WorkbenchLayers>("spa.v7.wb.layers", DEFAULT_LAYERS, parseLayers, (v) => JSON.stringify(v));
 
 const WorkbenchCtx = createContext<WorkbenchContextValue | null>(null);
 
@@ -172,7 +175,15 @@ export function WorkbenchProvider({ id, detail: initial, children }: WorkbenchPr
   );
 
   const [modeParam, setModeParam] = useQueryParam<StageMode>("mode", "video", BALL_MODES);
-  const [tabParam, setTabParam] = useQueryParam<InspectorTab>("tab", "summary", BALL_TABS);
+  // `tab` accepts the v6 names too: summary opens review, metrics numbers, ball flight, moments the Moments view.
+  const location = useLocation();
+  const rawTab = location.query.get("tab");
+  const tabParam: InspectorTab = ballTabOf(rawTab) ?? "review";
+  useEffect(() => {
+    if (rawTab === null || rawTab === tabParam) return;
+    const known = ballTabOf(rawTab);
+    setQuery({ tab: known && known !== "review" ? known : null, ...(rawTab === "moments" ? { mode: "moments" } : {}) });
+  }, [rawTab, tabParam]);
   const [focus, setFocus] = useState<WorkbenchFocus | null>(null);
   const [ghost, setGhost] = useState<GhostSelection>({ kind: "none" });
   const [stageTapHandler, setTapState] = useState<StageTapHandler | null>(null);
@@ -201,7 +212,7 @@ export function WorkbenchProvider({ id, detail: initial, children }: WorkbenchPr
 
   const setStageTapHandler = useCallback((h: StageTapHandler | null) => setTapState(() => h), []);
   const setMode = useCallback((m: StageMode) => setModeParam(m), [setModeParam]);
-  const setInspectorTab = useCallback((t: InspectorTab) => setTabParam(t), [setTabParam]);
+  const setInspectorTab = useCallback((t: InspectorTab) => setQuery({ tab: t === "review" ? null : t }), []);
 
   const refresh = useCallback(async () => {
     await qc.invalidateQueries({ queryKey: qk.deliveries.detail(id) });

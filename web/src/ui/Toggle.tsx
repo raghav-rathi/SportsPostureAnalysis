@@ -17,11 +17,11 @@ export function Toggle({ pressed, onPressedChange, icon, size = "md", className,
       aria-pressed={pressed}
       onClick={() => onPressedChange(!pressed)}
       className={cx(
-        "inline-flex min-h-target items-center gap-1.5 rounded-control border font-medium transition-colors duration-fast ease-std",
+        "inline-flex min-h-target items-center gap-1.5 rounded-control border transition-colors duration-fast ease-std",
         size === "sm" ? "h-8 px-2.5 text-sm" : "h-10 px-3.5 text-base",
         pressed
-          ? "border-accent-line/50 bg-accent-soft text-accent-line"
-          : "border-line-2 bg-surface-3 text-ink-2 hover:bg-surface-4 hover:text-ink-1",
+          ? "border-ink-1 bg-accent-soft text-ink-1"
+          : "border-line-1 bg-transparent text-ink-2 hover:bg-surface-4 hover:text-ink-1",
         className
       )}
       {...rest}

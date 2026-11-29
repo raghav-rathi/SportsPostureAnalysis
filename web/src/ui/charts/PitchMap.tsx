@@ -75,16 +75,16 @@ export function PitchMap({ ariaLabel, points, pitchLength = PITCH.length, range 
   return (
     <div ref={ref} className="relative w-full">
       {width > 0 ? (
-        <svg width={w} height={h} role="img" aria-label={ariaLabel} className="mx-auto block">
-          {/* Pitch strip */}
-          <rect x={X(-halfW)} y={Y(yMin)} width={PITCH.width * k} height={h} fill="var(--data-legs)" fillOpacity={0.07} stroke="var(--line-2)" />
+        <svg width={w} height={h} role="img" aria-label={ariaLabel} className="spa-chart mx-auto block">
+          {/* Pitch strip: white paper with a hairline edge */}
+          <rect x={X(-halfW)} y={Y(yMin)} width={PITCH.width * k} height={h} fill="var(--bg-2)" stroke="var(--line-2)" />
           {showZones
             ? zones.map((z, i) => {
                 const y0 = Math.max(z.from_m, 0);
                 const y1 = Math.min(z.to_m, yMax);
                 return (
                   <g key={z.id}>
-                    <rect x={X(-halfW)} y={Y(y0)} width={PITCH.width * k} height={(y1 - y0) * k} fill="var(--ink-3)" fillOpacity={i % 2 === 0 ? 0.07 : 0.02} />
+                    <rect x={X(-halfW)} y={Y(y0)} width={PITCH.width * k} height={(y1 - y0) * k} fill="var(--bg-4)" fillOpacity={i % 2 === 0 ? 1 : 0.4} />
                     <line x1={X(-halfW)} x2={X(halfW)} y1={Y(y0)} y2={Y(y0)} stroke="var(--line-2)" strokeDasharray="2 3" />
                     <text x={gutter - 8} y={Y((y0 + y1) / 2)} dy="0.32em" textAnchor="end" fontSize={12} fill="var(--ink-3)">
                       {z.label}
@@ -110,7 +110,7 @@ export function PitchMap({ ariaLabel, points, pitchLength = PITCH.length, range 
                     cx={X((s * (PITCH.wicketWidth - 0.035)) / 2)}
                     cy={Y(end)}
                     r={Math.max(1.6, 0.0175 * k)}
-                    fill="var(--data-arm)"
+                    fill="var(--ink-1)"
                     stroke="none"
                   />
                 ))}
@@ -138,7 +138,6 @@ export function PitchMap({ ariaLabel, points, pitchLength = PITCH.length, range 
                   fill={outside ? "none" : "var(--data-ball)"}
                   stroke={outside ? "var(--data-ball)" : "var(--bg-1)"}
                   strokeWidth={1.5}
-                  style={{ filter: "drop-shadow(0 0 3px var(--data-ball-glow))" }}
                 />
                 <circle cx={cx} cy={cy} r={12} fill="transparent" />
               </g>
@@ -157,7 +156,7 @@ export function PitchMap({ ariaLabel, points, pitchLength = PITCH.length, range 
       )}
       {showZones ? <p className="mt-2 text-center text-caption text-ink-3">{LENGTH_ZONE_NOTE}</p> : null}
       {hover ? (
-        <div className="pointer-events-none absolute left-1/2 top-2 z-10 w-max -translate-x-1/2 rounded-chip border border-line-2 bg-surface-4 px-2.5 py-1.5 text-caption text-ink-1 shadow-pop">
+        <div className="pop-surface pointer-events-none absolute left-1/2 top-2 z-10 w-max -translate-x-1/2 px-2.5 py-1.5 text-caption text-ink-1">
           {hover.label ? <span className="text-ink-3">{hover.label}: </span> : null}
           {hover.length_m.toFixed(1)} m from the stumps
           {hover.length_ci ? ` (likely ${hover.length_ci[0].toFixed(1)} to ${hover.length_ci[1].toFixed(1)} m)` : ""}, {Math.abs(hover.line_m).toFixed(2)} m{" "}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Grid2x2, Pause, Play, Square } from "lucide-react";
-import { Button, Card, Segmented, Slider, Switch, cx } from "../../../ui";
+import { Button, Card, Segmented, Slider, Switch, THEME_TOKENS, cx } from "../../../ui";
 import { CameraPicker, CameraStart } from "../shared/CameraControls";
 import { formatClock } from "../shared/constants";
 import { useCamera } from "../shared/useCamera";
@@ -103,7 +103,9 @@ function DelayTile({ buffer, delay, now, label, big }: { buffer: RingBuffer; del
   return (
     <div className="relative overflow-hidden rounded-card bg-video" style={{ aspectRatio: `${FRAME_W} / ${FRAME_H}` }}>
       <canvas ref={setCanvas} width={FRAME_W} height={FRAME_H} className="absolute inset-0 h-full w-full" aria-label={label} role="img" />
-      <span className={cx("tabular absolute left-2 top-2 rounded-full bg-scrim px-2.5 py-1 text-ink-1", big ? "text-sm" : "text-caption")}>{label}</span>
+      <span data-theme="stage" className="absolute left-2 top-2">
+        <span className={cx("tabular block rounded-full bg-surface-1 px-2.5 py-1 font-mono text-ink-1", big ? "text-[13px]" : "text-[12px]")}>{label}</span>
+      </span>
     </div>
   );
 }
@@ -145,7 +147,7 @@ export default function DelayMode() {
       const s = Math.min(FRAME_W / vw, FRAME_H / vh);
       const dw = vw * s;
       const dh = vh * s;
-      ctx.fillStyle = "black";
+      ctx.fillStyle = THEME_TOKENS.stage.videoBg;
       ctx.fillRect(0, 0, FRAME_W, FRAME_H);
       ctx.drawImage(video, (FRAME_W - dw) / 2, (FRAME_H - dh) / 2, dw, dh);
       const t = performance.now() / 1000;
@@ -200,22 +202,20 @@ export default function DelayMode() {
   return (
     <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
       <div className="min-w-0 space-y-4">
-        {/* Kept in layout but invisible: some browsers stop decoding a display:none camera video. */}
-        <video ref={videoRef} autoPlay muted playsInline className="pointer-events-none fixed left-0 top-0 h-px w-px opacity-0" aria-hidden />
         {!live ? (
           <CameraStart
             status={cam.status}
             failure={cam.failure}
             onStart={cam.start}
             title={`Watch yourself ${delay} seconds later`}
-            body="Point the camera at the crease, bowl, then turn and watch your last ball on this screen. Nothing is recorded or uploaded; frames stay in memory and are dropped as they age."
+            body="Point the camera at the crease, bowl, then turn and watch your last ball here. Nothing is recorded or uploaded; frames stay in memory and are dropped as they age."
           />
         ) : paused ? (
           <div className="space-y-3">
             <div className="relative overflow-hidden rounded-sheet bg-video" style={{ aspectRatio: `${FRAME_W} / ${FRAME_H}` }}>
               <canvas ref={setScrubCanvas} width={FRAME_W} height={FRAME_H} className="absolute inset-0 h-full w-full" role="img" aria-label="Paused frame" />
-              <span className="tabular absolute left-3 top-3 rounded-full bg-scrim px-3 py-1 text-sm text-ink-1">
-                Paused, {formatClock(Math.max(0, pausedAt.current - scrub))} before the pause
+              <span data-theme="stage" className="absolute left-3 top-3">
+                <span className="tabular block rounded-full bg-surface-1 px-3 py-1 text-sm text-ink-1">Paused, {formatClock(Math.max(0, pausedAt.current - scrub))} before the pause</span>
               </span>
             </div>
             <Slider
@@ -238,7 +238,7 @@ export default function DelayMode() {
           <div className="relative">
             <DelayTile buffer={buffer.current} delay={delay} now={now} label={`${delay} s ago`} big />
             {warming ? (
-              <div className="absolute inset-0 flex items-center justify-center rounded-card bg-scrim">
+              <div data-theme="stage" className="absolute inset-0 flex items-center justify-center rounded-card bg-surface-1">
                 <p className="tabular text-title text-ink-1">Delayed view in {Math.max(1, Math.ceil(delay - stats.spanS))} s</p>
               </div>
             ) : null}
@@ -246,18 +246,20 @@ export default function DelayMode() {
         )}
         {live ? (
           <div className="flex flex-wrap items-center justify-center gap-3">
-            <Button variant={paused ? "primary" : "secondary"} size="lg" icon={paused ? <Play size={18} strokeWidth={1.75} /> : <Pause size={18} strokeWidth={1.75} />} onClick={togglePause} disabled={stats.frames < 2}>
+            <Button variant={paused ? "primary" : "secondary"} size="lg" icon={paused ? <Play size={16} strokeWidth={1.5} /> : <Pause size={16} strokeWidth={1.5} />} onClick={togglePause} disabled={stats.frames < 2}>
               {paused ? "Resume" : "Pause"}
             </Button>
-            <Button variant="ghost" size="lg" icon={<Square size={16} strokeWidth={1.75} />} onClick={() => { setPaused(false); cam.stop(); }}>
+            <Button variant="ghost" size="lg" icon={<Square size={16} strokeWidth={1.5} />} onClick={() => { setPaused(false); cam.stop(); }}>
               Stop camera
             </Button>
           </div>
         ) : null}
+        {/* Kept in layout but invisible: some browsers stop decoding a display:none camera video. */}
+        <video ref={videoRef} autoPlay muted playsInline className="pointer-events-none fixed left-0 top-0 h-px w-px opacity-0" aria-hidden />
       </div>
 
-      <aside className="space-y-4" aria-label="Delay settings">
-        <Card className="space-y-4">
+      <aside aria-label="Delay settings">
+        <Card className="space-y-5">
           <Segmented<`${Delay}`>
             label="Delay"
             block
@@ -270,24 +272,22 @@ export default function DelayMode() {
             onChange={setQuad}
             label={
               <span className="inline-flex items-center gap-1.5">
-                <Grid2x2 size={14} strokeWidth={1.75} aria-hidden /> Quad view
+                <Grid2x2 size={14} strokeWidth={1.5} aria-hidden /> Four views
               </span>
             }
             description={`Now plus ${quadDelays(delay).slice(1).join(", ")} seconds ago, side by side.`}
           />
           <CameraPicker devices={cam.devices} deviceId={cam.deviceId} onChange={cam.switchTo} />
+          {live ? (
+            <div className="space-y-1.5 border-t border-line-1 pt-4">
+              <p className="text-label text-ink-3">Memory</p>
+              <p className="tabular text-base text-ink-1">
+                {formatClock(stats.spanS)} kept, {mb} MB of {MEMORY_CAP_BYTES / 1024 / 1024} MB
+              </p>
+              <p className="text-sm text-ink-3">The oldest frames go first when it is full. {paused ? "Capture is paused so you can scrub back." : ""}</p>
+            </div>
+          ) : null}
         </Card>
-        {live ? (
-          <Card className="space-y-1.5">
-            <p className="text-label uppercase text-ink-3">Buffer</p>
-            <p className="tabular text-base text-ink-1">
-              {formatClock(stats.spanS)} kept, {mb} MB of {MEMORY_CAP_BYTES / 1024 / 1024} MB
-            </p>
-            <p className="text-sm text-ink-3">
-              640 by 360 frames at up to {CAPTURE_FPS} fps. The oldest go first when the buffer is full. {paused ? "Capture is paused so you can scrub." : ""}
-            </p>
-          </Card>
-        ) : null}
       </aside>
     </div>
   );

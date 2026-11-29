@@ -10,6 +10,13 @@
  * - Long work (upload, scan, from-scan, fuse-dual, live session) returns 202 `{job_id}`; poll with `api.jobs.get`.
  */
 import type {
+  ActionGuide,
+  BallReview,
+  NextStep,
+  ReviewDoneResponse,
+  SelfCheckAnswer,
+  SelfCheckClearResponse,
+  SelfCheckResponse,
   ArchetypesResponse,
   BallMarkRequest,
   BallAnalysis,
@@ -455,6 +462,8 @@ export const api = {
     spellAnalytics: (id: string, sessionId: string) =>
       request<SpellAnalyticsResponse>(`/api/bowlers/${enc(id)}/spell-analytics`, { query: { session_id: sessionId } }),
     exportUrl: (id: string, includeVideo = false) => withQuery(`/api/export/bowler/${enc(id)}`, { include_video: includeVideo }),
+    /** The one next step for Home (v7 spec 6.4). Samples never count as the bowler's own balls. */
+    nextStep: (id: string) => request<NextStep>(`/api/bowlers/${enc(id)}/next-step`),
   },
 
   workload: {
@@ -515,6 +524,15 @@ export const api = {
     ballSuggest: (id: string) => request<BallSuggestResponse>(`/api/deliveries/${enc(id)}/ball/suggest`),
     markBall: (id: string, body: BallMarkRequest) => post<BallAnalysis>(`/api/deliveries/${enc(id)}/ball`, body),
     clearBall: (id: string) => del<{ cleared: boolean }>(`/api/deliveries/${enc(id)}/ball`),
+    /** The guided review: the action guide joined to this ball, steps in time order (v7 spec 6.2). */
+    review: (id: string) => request<BallReview>(`/api/deliveries/${enc(id)}/review`),
+    /** Stamp the ball as reviewed (moves the next step on). */
+    reviewDone: (id: string) => post<ReviewDoneResponse>(`/api/deliveries/${enc(id)}/review/done`),
+    /** Your eye: the user's own observation for one checkpoint. Never a measurement, never used for a verdict. */
+    setCheck: (id: string, checkpointId: string, answer: SelfCheckAnswer) =>
+      request<SelfCheckResponse>(`/api/deliveries/${enc(id)}/checks/${enc(checkpointId)}`, { method: "PUT", json: { answer } }),
+    clearCheck: (id: string, checkpointId: string) =>
+      del<SelfCheckClearResponse>(`/api/deliveries/${enc(id)}/checks/${enc(checkpointId)}`),
     annotations: (id: string) => request<{ delivery_id: string; annotations: TelestratorShape[] }>(`/api/deliveries/${enc(id)}/annotations`),
     saveAnnotations: (id: string, annotations: TelestratorShape[]) =>
       request<{ delivery_id: string; annotations: TelestratorShape[] }>(`/api/deliveries/${enc(id)}/annotations`, {
@@ -605,6 +623,12 @@ export const api = {
   },
 
   compare: (a: string, b: string) => request<CompareResponse>("/api/compare", { query: { a, b } }),
+  learn: {
+    /** The action guide (v7 spec 6.1). With a bowler, `latest` holds their newest measurement per checkpoint;
+     *  the arm defaults to the bowler's, else right. */
+    guide: (query: { bowler_id?: string | null; arm?: BowlingArm | null } = {}) =>
+      request<ActionGuide>("/api/learn/guide", { query: { ...query } }),
+  },
   archetypes: (arm: BowlingArm = "right") => request<ArchetypesResponse>("/api/archetypes", { query: { arm } }),
   dictionary: () => request<MetricDictionaryEntry[]>("/api/metrics/dictionary"),
   drills: () => request<Drill[]>("/api/drills"),

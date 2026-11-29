@@ -146,12 +146,12 @@ export function CheckEvents({ region, onClose, className }: CheckEventsProps) {
     <div
       ref={panelRef}
       role="region"
-      aria-label="Check events"
-      className={cx("w-full max-w-[560px] rounded-card border border-line-2 bg-surface-3/95 p-4 shadow-pop backdrop-blur-md", className)}
+      aria-label="Check the moments"
+      className={cx("pop-surface w-full max-w-[560px] p-4", className)}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-label uppercase text-ink-3">{reviewing ? `Check events · ${step + 1} of ${EVENT_ORDER.length}` : "Check events · review"}</p>
+          <p className="text-label text-ink-3">{reviewing ? `Check the moments · ${step + 1} of ${EVENT_ORDER.length}` : "Check the moments · review"}</p>
           <h2 className="mt-1 text-lg text-ink-1">
             {reviewing ? `Is this ${eventLabel(key, research)}?` : changeCount ? `Save ${changeCount} event ${changeCount === 1 ? "edit" : "edits"}?` : "No changes to save"}
           </h2>
@@ -166,7 +166,7 @@ export function CheckEvents({ region, onClose, className }: CheckEventsProps) {
               onClick={() => setShowHistory((s) => !s)}
             />
           ) : null}
-          <IconButton aria-label="Cancel checking events" size="sm" icon={<X size={16} strokeWidth={1.75} />} onClick={onClose} />
+          <IconButton aria-label="Stop checking the moments" size="sm" icon={<X size={16} strokeWidth={1.5} />} onClick={onClose} />
         </div>
       </div>
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { Check } from "lucide-react";
 import { cx } from "../cx";
 import { useLayer, usePresence } from "./layers";
 import { useAnchoredPosition, type Placement } from "./position";
@@ -115,7 +116,7 @@ export function Menu({ trigger, items, label, placement = "bottom-end", classNam
               style={style}
               onKeyDown={onKeyDown}
               className={cx(
-                "pop-surface z-layer flex min-w-[200px] max-w-[min(320px,calc(100vw-16px))] flex-col overflow-hidden rounded-[12px] text-base",
+                "pop-surface z-layer flex min-w-[200px] max-w-[min(320px,calc(100vw-16px))] flex-col overflow-hidden rounded-control text-base",
                 "transition-[opacity,transform] duration-base ease-std",
                 visible ? "scale-100 opacity-100" : "scale-[0.98] opacity-0",
                 className
@@ -127,12 +128,12 @@ export function Menu({ trigger, items, label, placement = "bottom-end", classNam
                   if (item.type === "separator") return <div key={item.id} role="separator" className="my-1 h-px bg-line-1" />;
                   if (item.type === "label")
                     return (
-                      <div key={item.id} role="presentation" className="px-3 pb-1 pt-2 text-caption text-ink-3">
+                      <div key={item.id} role="presentation" className="px-3 pb-1 pt-2 text-label text-ink-4">
                         {item.label}
                       </div>
                     );
                   const cls = cx(
-                    "flex min-h-target w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-left outline-none",
+                    "flex min-h-target w-full items-center gap-2.5 rounded-chip px-3 py-2 text-left outline-none",
                     "focus-visible:bg-surface-4 hover:bg-surface-4",
                     item.danger ? "text-negative" : "text-ink-1",
                     item.disabled && "pointer-events-none opacity-40"
@@ -141,8 +142,8 @@ export function Menu({ trigger, items, label, placement = "bottom-end", classNam
                     <>
                       <span className="flex w-4 shrink-0 justify-center text-ink-3">{item.icon}</span>
                       <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                      {item.hint ? <span className="shrink-0 text-caption text-ink-3">{item.hint}</span> : null}
-                      {item.checked ? <span className="shrink-0 text-accent-line">✓</span> : null}
+                      {item.hint ? <span className="shrink-0 font-mono text-[12px] text-ink-3">{item.hint}</span> : null}
+                      {item.checked ? <Check size={16} strokeWidth={1.5} className="shrink-0 text-ink-1" aria-hidden /> : null}
                     </>
                   );
                   const role = item.checked !== undefined ? "menuitemradio" : "menuitem";

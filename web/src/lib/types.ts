@@ -170,6 +170,8 @@ export interface BallCard {
   is_sample: boolean;
   /** Up to 3. */
   headline: HeadlineMetric[];
+  /** One plain line on what the ball shows (the story's top takeaway). */
+  top_takeaway_title?: string | null;
   speed_kmh: { value: number; ci_low: number; ci_high: number } | null;
   /** Unusable balls only: the cause-specific message and fix. */
   refusal?: RefusalInfo | null;
@@ -1237,6 +1239,8 @@ export interface MetricDictionaryEntry {
   reference: ReferenceBand | null;
   citations: string[];
   phone_note: string | null;
+  /** Set on the older of two keys that measure the same thing under one plain label: the key lists should show. */
+  superseded_by?: string | null;
 }
 
 export type DrillBodyArea = string;
@@ -1254,6 +1258,8 @@ export interface Drill {
   /** Schematic id or inline SVG description used by the animated drill card. */
   schematic: string;
   evidence: string;
+  /** The safety line shown with the drill (pain means stop). */
+  caution: string;
   /** True for general warm-ups, which sit in their own labelled group. */
   general: boolean;
 }
@@ -1264,6 +1270,10 @@ export interface PlanFocus {
   frame: number | null;
   set_at: string;
   retest_due: string | null;
+  /** Where the focus came from: a measurement, the user's own eye, or a coach (v7). */
+  source: FocusSource;
+  /** The action guide checkpoint this focus belongs to, when chosen from the guide or a review (v7). */
+  checkpoint_id: string | null;
 }
 
 export interface PlanLogEntry {
@@ -1283,7 +1293,19 @@ export interface PlanResponse {
 
 /** POST /api/bowlers/{id}/plan: send only the parts to change; `focus: null` clears it. */
 export interface PlanUpdateRequest {
-  focus?: { metric_key: string; delivery_id?: string | null; frame?: number | null; retest_due?: string | null } | null;
+  /** `metric_key` may be left out when `checkpoint_id` is sent: the checkpoint's main measurement is used.
+   *  `source` defaults to "measured" with a ball and "coach" without. */
+  focus?: {
+    metric_key?: string;
+    checkpoint_id?: string | null;
+    source?: FocusSource;
+    delivery_id?: string | null;
+    frame?: number | null;
+    retest_due?: string | null;
+    /** Restoring a cleared focus (Undo): send the focus's original `set_at` so balls filmed since still count
+     *  as retests. Must not be in the future. Left out, the focus starts now. */
+    set_at?: string | null;
+  } | null;
   /** Replaces the assigned drills (at most 12). */
   drill_ids?: string[];
   assigned_by?: "coach" | "bowler";
@@ -1866,4 +1888,201 @@ export interface CoachingStory {
   action_style: { code: string; label: string; plain_summary: string } | null;
   v5_detail_rows?: StoryMetricRow[];
   stroboscopic_url?: string | null;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Studio v7: action guide, ball review, Your eye, next step (v7 spec 6)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export type FocusSource = "measured" | "self" | "coach";
+export type GuidePhaseId = "runup" | "back_foot" | "front_foot" | "release" | "follow_through" | "rhythm";
+/** The moment a phase or checkpoint is seen at. "runup" is a frame shortly before back-foot landing. */
+export type GuideEvent = "runup" | "bfc" | "ffc" | "br" | "ft";
+export type EvidenceStrength = "strong" | "mixed" | "limited" | "convention";
+export type SelfCheckAnswer = "looks_right" | "needs_work" | "unsure";
+/** Film guide sections an unlock can point to (a subset of the router's FilmGuideSection). */
+export type GuideFilmSection = "side_on" | "behind" | "front_on" | "dual" | "fps" | "calibration" | "framing";
+/** [x0, y0, x1, y1] as fractions of the video frame. */
+export type FocusBox = [number, number, number, number];
+
+/** A 2D line figure of the side-on reference model: joints in a 0..1 box with y down (SMPL-24 order). */
+export interface GuideFigure {
+  joints2d: Array<[number, number]>;
+  bones: Array<[number, number]>;
+  ground_y: number;
+}
+
+export interface GuidePhase {
+  id: GuidePhaseId;
+  order: number;
+  title: string;
+  summary: string;
+  event: GuideEvent;
+  figure: GuideFigure;
+  checkpoint_ids: string[];
+}
+
+export interface GuideCheckpoint {
+  id: string;
+  phase_id: GuidePhaseId;
+  event: GuideEvent;
+  title: string;
+  one_liner: string;
+  look_for: string[];
+  common_faults: Array<{ title: string; looks_like: string }>;
+  self_check_question: string;
+  why: string;
+  /** `convention` is coaching practice with no study behind it (then `sources` may be empty). */
+  evidence: { strength: EvidenceStrength; summary: string; sources: string[] };
+  metric_keys: string[];
+  best_views: BallView[];
+  /** Indices into the figure's joint list, resolved for the bowling arm. */
+  highlight_joints: number[];
+  drill_ids: string[];
+}
+
+export interface GuideUnlock {
+  text: string;
+  film_guide_section: GuideFilmSection;
+}
+
+/** Your eye: the user's own observation, never a measurement and never used for a verdict. */
+export interface SelfCheck {
+  answer: SelfCheckAnswer;
+  updated_at: string;
+}
+
+export interface GuideLatest {
+  /** `no_balls` only when there is no ball at all to show (own or sample). */
+  state: "measured" | "not_visible" | "no_balls";
+  delivery_id: string | null;
+  delivery_label: string | null;
+  created_at: string | null;
+  /** True when the bowler has no balls of their own and a sample is shown instead. */
+  is_sample: boolean;
+  frame_idx: number | null;
+  frame_url: string | null;
+  focus_box: FocusBox | null;
+  metric: MetricEstimate | null;
+  /** The backend verdict of the shown metric; null for `no_balls`. */
+  status: VerdictStatus | null;
+  sentence: string | null;
+  unlock: GuideUnlock | null;
+  /** The newest Your eye answer for this checkpoint, on whichever ball it was given. */
+  self_check: (SelfCheck & { delivery_id: string }) | null;
+}
+
+/** GET /api/learn/guide?bowler_id=&arm= */
+export interface ActionGuide {
+  schema_version: "action_guide/1";
+  arm: BowlingArm;
+  phases: GuidePhase[];
+  checkpoints: GuideCheckpoint[];
+  /** Keyed by checkpoint id; empty without `bowler_id`. */
+  latest: Record<string, GuideLatest>;
+  /** The ICC sentence and the not-medical sentence. */
+  notices: string[];
+}
+
+export interface ReviewSupportingItem {
+  key: string;
+  label: string;
+  state: "measured" | "not_visible";
+  status: VerdictStatus;
+  value_text: string | null;
+  range_text: string | null;
+  sentence: string | null;
+}
+
+export interface ReviewStep {
+  checkpoint: GuideCheckpoint;
+  phase: { id: GuidePhaseId; title: string };
+  moment: { event: GuideEvent; label: string; frame_idx: number | null };
+  state: "measured" | "not_visible";
+  status: VerdictStatus;
+  /** The checkpoint's first measured metric; null when nothing was measured. */
+  metric: MetricEstimate | null;
+  supporting: ReviewSupportingItem[];
+  /** Short and plain: the value, the range and what the verdict means (or why it was not measured). */
+  sentence: string;
+  /** The long reason with the cohort and citation, for the "Evidence" disclosure. */
+  detail: string;
+  unlock: GuideUnlock | null;
+  frame_url: string | null;
+  focus_box: FocusBox | null;
+  drills: Array<{ id: string; title: string; level: number; body_area: string }>;
+  self_check: SelfCheck | null;
+}
+
+export type ReviewNextKind = "set_focus" | "practise" | "retest" | "refilm";
+
+export interface ReviewNext {
+  kind: ReviewNextKind;
+  title: string;
+  body: string;
+  checkpoint_id: string | null;
+  drill_id: string | null;
+}
+
+/** GET /api/deliveries/{id}/review */
+export interface BallReview {
+  delivery_id: string;
+  usable: boolean;
+  refusal: RefusalInfo | null;
+  reviewed_at: string | null;
+  summary: {
+    headline: string;
+    /** How the ball was filmed, in plain words, plus one clause when timing is edited or the frame rate unconfirmed. */
+    capture_line: string;
+    counts: Record<VerdictStatus, number>;
+    counts_line: string;
+    /** One plain opening sentence built only from the counts (no digits). */
+    lead: string;
+  };
+  /** In time order; empty for an unusable ball. */
+  steps: ReviewStep[];
+  next: ReviewNext;
+}
+
+export interface ReviewDoneResponse {
+  delivery_id: string;
+  reviewed_at: string;
+}
+
+export interface SelfCheckResponse {
+  delivery_id: string;
+  checkpoint_id: string;
+  self_check: SelfCheck;
+}
+
+export interface SelfCheckClearResponse {
+  delivery_id: string;
+  checkpoint_id: string;
+  cleared: boolean;
+}
+
+export type NextStepStage = "film" | "review" | "practise" | "retest";
+/** `refilm`: the latest own ball could not be analysed, so it is filmed again before anything else. */
+export type NextStepKind = "rest" | "film_first" | "refilm" | "review_latest" | "pick_focus" | "practise" | "see_change";
+
+/** A link to an app route (names from the router) with its params. */
+export interface NextStepAction {
+  label: string;
+  route: "capture" | "ball" | "improve" | "learn" | "compare" | "workload";
+  params: Record<string, string>;
+}
+
+/** GET /api/bowlers/{id}/next-step */
+export interface NextStep {
+  stage: NextStepStage;
+  stages: Array<{ id: NextStepStage; label: string; done: boolean }>;
+  kind: NextStepKind;
+  title: string;
+  body: string;
+  cta: NextStepAction;
+  secondary: NextStepAction | null;
+  /** The checkpoint the step names (a suggested or current focus), if any. */
+  checkpoint_id: string | null;
+  /** This week's drill, if the step suggests one. Never set while pain is reported. */
+  drill_id: string | null;
 }

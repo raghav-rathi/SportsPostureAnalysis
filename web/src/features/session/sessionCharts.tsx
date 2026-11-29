@@ -1,27 +1,19 @@
 /**
- * The session hero (release cloud, spread, pitch map, speed strip, crease margins) and the drift
- * small multiples. Every number carries its range; missing panels say why and how to unlock them.
+ * Session charts: the release-point cloud with its spread, the drift small multiples, ball speed, the front
+ * foot and the crease, and the pitch map. Every number carries its range; missing charts say why and how to
+ * unlock them.
  */
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { href } from "../../app/router";
 import { displayUnit, formatNumber, useFormat } from "../../lib/format";
 import type { BallCard, SessionDrift, SessionSummaryResponse } from "../../lib/types";
 import { LENGTH_ZONE_NOTE } from "../../lib/vocabulary";
-import {
-  IntervalDots,
-  MetricValue,
-  PitchMap,
-  Refusal,
-  ScatterEllipse,
-  SmallMultiples,
-  Tag,
-  type IntervalDot,
-  type SmallMultiplePanel,
-} from "../../ui";
+import { Card, IntervalDots, MetricValue, PitchMap, Refusal, ScatterEllipse, SmallMultiples, Tag, type IntervalDot, type SmallMultiplePanel } from "../../ui";
 import { useMetricNames } from "../library/ballCards";
 
 const TIGHT_UNITS: Record<string, true> = { "°": true, "%": true, "°/s": true };
 const unitSuffix = (u: string) => (!u ? "" : TIGHT_UNITS[u] ? u : ` ${u}`);
+const ballFormat = (v: number) => (Number.isInteger(v) ? `Ball ${v}` : "");
 
 /** Interval dots converted to the user's units. */
 function useDots() {
@@ -43,26 +35,40 @@ function useDots() {
   };
 }
 
-export function ConsistencyHero({ data, order }: { data: SessionSummaryResponse; order: Map<string, number> }) {
+function ChartCard({ id, title, description, aside, children, className }: { id: string; title: string; description?: ReactNode; aside?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <Card as="section" aria-labelledby={`${id}-title`} className={className}>
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <h3 id={`${id}-title`} className="text-title text-ink-1">
+            {title}
+          </h3>
+          {description ? <p className="mt-1 max-w-[60ch] text-sm text-ink-3">{description}</p> : null}
+        </div>
+        {aside}
+      </div>
+      {children}
+    </Card>
+  );
+}
+
+/** Where the bowling hand let go, ball to ball, with the session spread. */
+export function ReleaseCard({ data, order }: { data: SessionSummaryResponse; order: Map<string, number> }) {
   const fmt = useFormat();
-  const dots = useDots();
   const rc = data.release_cloud;
   // A one-sided bound that rounds to zero would read as perfect (spec 9.4), so it reads "below measurement noise".
   const belowNoise = !!rc.spread_cm?.one_sided && !(rc.spread_cm.ci_high !== null && rc.spread_cm.ci_high >= 0.5);
-  const lenFmt = (v: number) => formatNumber(displayUnit("m", fmt.units).convert(v), 2);
-  const label = (id: string) => `Ball ${order.get(id) ?? "?"}`;
-
+  const lenUnit = displayUnit("m", fmt.units);
   const scatter = useMemo(
     () =>
       rc.points.map((p) => ({
         id: p.delivery_id,
         x: p.side_m,
         y: p.height_m,
-        label: label(p.delivery_id),
+        label: `Ball ${order.get(p.delivery_id) ?? "?"}`,
         href: href.ball(p.delivery_id),
         ellipse: p.ellipse95 ? { semi_major: p.ellipse95.semi_major_m, semi_minor: p.ellipse95.semi_minor_m, angle_deg: p.ellipse95.angle_deg } : null,
       })),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [rc.points, order]
   );
   const centre = rc.centroid ?? (rc.points.length ? { side_m: mean(rc.points.map((p) => p.side_m)), height_m: mean(rc.points.map((p) => p.height_m)) } : null);
@@ -76,129 +82,112 @@ export function ConsistencyHero({ data, order }: { data: SessionSummaryResponse;
         }
       : null;
 
-  const speed = dots(
-    data.speeds.map((s) => ({ id: s.delivery_id, order: order.get(s.delivery_id) ?? 0, value: s.value, ci_low: s.ci_low, ci_high: s.ci_high, label: label(s.delivery_id) })),
-    "km/h"
-  );
-  const crease = dots(
-    data.crease.map((c) => ({ id: c.delivery_id, order: order.get(c.delivery_id) ?? 0, value: c.margin_cm, ci_low: c.ci_low, ci_high: c.ci_high, label: label(c.delivery_id) })),
-    "cm"
-  );
-  const ballFormat = (v: number) => (Number.isInteger(v) ? `Ball ${v}` : "");
+  const spread =
+    rc.spread_cm && belowNoise ? (
+      <div className="flex flex-col gap-1">
+        <span className="text-label text-ink-3">Release spread</span>
+        <span className="text-title text-ink-1">Below measurement noise</span>
+        <span className="max-w-[28ch] text-caption text-ink-3">The points sat closer together than this setup can measure.</span>
+      </div>
+    ) : rc.spread_cm ? (
+      <MetricValue
+        variant="tile"
+        label="Release spread"
+        metric={{ value: rc.spread_cm.value, ci_low: rc.spread_cm.ci_low, ci_high: rc.spread_cm.ci_high, unit: "cm" }}
+        oneSided={rc.spread_cm.one_sided ? "upper" : null}
+        footer={rc.spread_cm.one_sided ? <p className="text-caption text-ink-3">Within measurement noise, so only an upper bound is honest.</p> : null}
+      />
+    ) : null;
 
   return (
-    <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-      <section className="card-surface flex min-w-0 flex-col gap-4 p-5" aria-labelledby="cloud-title">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="text-label text-ink-3">Consistency</div>
-            <h2 id="cloud-title" className="mt-1 text-title text-ink-1">
-              Release point, ball to ball
-            </h2>
-            <p className="mt-1 max-w-[52ch] text-sm text-ink-3">
-              Where the bowling hand let go, seen from the camera. Each ellipse is that ball&apos;s likely range; tap a point to open the ball.
-            </p>
-          </div>
-          {rc.spread_cm && belowNoise ? (
-            <div className="flex flex-col gap-1">
-              <div className="text-sm text-ink-3">Release spread</div>
-              <div className="text-title text-ink-1">Below measurement noise</div>
-              <p className="max-w-[28ch] text-caption text-ink-3">The release points sat closer together than this setup can resolve, so no size is given.</p>
-            </div>
-          ) : rc.spread_cm ? (
-            <MetricValue
-              variant="hero"
-              label="Release spread"
-              metric={{ value: rc.spread_cm.value, ci_low: rc.spread_cm.ci_low, ci_high: rc.spread_cm.ci_high, unit: "cm" }}
-              oneSided={rc.spread_cm.one_sided ? "upper" : null}
-              footer={rc.spread_cm.one_sided ? <p className="text-caption text-ink-3">Within measurement noise, so only an upper bound is honest.</p> : null}
-            />
-          ) : null}
-        </div>
-        {scatter.length >= 1 ? (
-          <ScatterEllipse
-            ariaLabel={`Release points for ${scatter.length} balls, side offset against height`}
-            points={scatter}
-            group={group}
-            height={320}
-            xLabel={`Side offset (${displayUnit("m", fmt.units).unit})`}
-            yLabel={`Height (${displayUnit("m", fmt.units).unit})`}
-            format={lenFmt}
-          />
-        ) : (
-          <Refusal
-            label="Release point"
-            reason="No ball in this session has a measured release point yet. It needs a calibrated, complete clip."
-            unlockSection="calibration"
-            unlockHint="Keep both sets of stumps and the creases in view so the pitch can be calibrated."
-          />
-        )}
-        {!rc.spread_cm && scatter.length > 0 ? (
-          <p className="text-sm text-ink-3">Spread needs at least three balls from the same camera with a measured release point.</p>
-        ) : rc.spread_cm?.note && !belowNoise ? (
-          <p className="text-sm text-ink-3">{rc.spread_cm.note}</p>
-        ) : null}
-      </section>
-
-      <div className="flex min-w-0 flex-col gap-4">
-        <section className="card-surface p-5" aria-labelledby="speed-title">
-          <h3 id="speed-title" className="text-lg text-ink-1">
-            Ball speed
-          </h3>
-          {speed.points.length ? (
-            <IntervalDots
-              ariaLabel="Ball speed per ball with likely ranges"
-              points={speed.points}
-              unit={speed.unit}
-              height={150}
-              xFormat={ballFormat}
-              yFormat={(v) => formatNumber(v, speed.decimals)}
-            />
-          ) : (
-            <Refusal
-              variant="inline"
-              reason="No ball here has a measured speed. Speed needs a behind-the-bowler clip with the bounce marked on the Ball tab."
-              unlockSection="behind"
-              className="mt-2"
-            />
-          )}
-        </section>
-        <section className="card-surface p-5" aria-labelledby="crease-title">
-          <h3 id="crease-title" className="text-lg text-ink-1">
-            Front foot and the crease
-          </h3>
-          <p className="mt-0.5 text-sm text-ink-3">How far the front heel landed behind the popping crease. A practice estimate, not an umpiring call.</p>
-          {crease.points.length ? (
-            <IntervalDots
-              ariaLabel="Front heel distance behind the popping crease per ball"
-              points={crease.points}
-              unit={crease.unit}
-              height={150}
-              xFormat={ballFormat}
-              yFormat={(v) => formatNumber(v, crease.decimals)}
-            />
-          ) : (
-            <Refusal variant="inline" reason="Needs a calibrated side-on clip with the popping crease in view." unlockSection="calibration" className="mt-2" />
-          )}
-        </section>
-      </div>
-
-      {data.pitch_map.length ? (
-        <section className="card-surface p-5 xl:col-span-2" aria-labelledby="pitch-title">
-          <h3 id="pitch-title" className="text-lg text-ink-1">
-            Where the balls pitched
-          </h3>
-          <p className="mt-0.5 text-sm text-ink-3">{LENGTH_ZONE_NOTE}</p>
-          <div className="mx-auto mt-3 max-w-md">
-            <PitchMap
-              ariaLabel={`Bounce points for ${data.pitch_map.length} balls`}
-              points={data.pitch_map.map((p) => ({ id: p.delivery_id, length_m: p.x_m, line_m: p.z_m, label: label(p.delivery_id), href: href.ball(p.delivery_id) }))}
-              height={380}
-            />
-          </div>
-        </section>
+    <ChartCard id="release" title="Release point, ball to ball" description="Where the hand let go, seen from the camera. Tap a point to open that ball." aside={spread}>
+      {scatter.length >= 1 ? (
+        <ScatterEllipse
+          ariaLabel={`Release points for ${scatter.length} balls, side offset against height`}
+          points={scatter}
+          group={group}
+          height={300}
+          xLabel={`Side offset (${lenUnit.unit})`}
+          yLabel={`Height (${lenUnit.unit})`}
+          format={(v) => formatNumber(lenUnit.convert(v), 2)}
+        />
+      ) : (
+        <Refusal
+          label="Release point"
+          reason="No ball here has a measured release point yet. It needs a calibrated, complete clip."
+          unlockSection="calibration"
+          unlockHint="Keep both sets of stumps and the creases in view so the pitch can be calibrated."
+        />
+      )}
+      {!rc.spread_cm && scatter.length > 0 ? (
+        <p className="mt-3 text-sm text-ink-3">Spread needs at least three balls from the same camera with a measured release point.</p>
+      ) : rc.spread_cm?.note && !belowNoise ? (
+        <p className="mt-3 text-sm text-ink-3">{rc.spread_cm.note}</p>
       ) : null}
-    </div>
+    </ChartCard>
+  );
+}
+
+export function SpeedCard({ data, order }: { data: SessionSummaryResponse; order: Map<string, number> }) {
+  const dots = useDots();
+  const speed = dots(
+    data.speeds.map((s) => ({ id: s.delivery_id, order: order.get(s.delivery_id) ?? 0, value: s.value, ci_low: s.ci_low, ci_high: s.ci_high, label: `Ball ${order.get(s.delivery_id) ?? "?"}` })),
+    "km/h"
+  );
+  return (
+    <ChartCard id="speed" title="Ball speed">
+      {speed.points.length ? (
+        <IntervalDots
+          ariaLabel="Ball speed per ball with likely ranges"
+          points={speed.points}
+          unit={speed.unit}
+          height={160}
+          xFormat={ballFormat}
+          yFormat={(v) => formatNumber(v, speed.decimals)}
+        />
+      ) : (
+        <Refusal variant="inline" reason="No ball here has a measured speed. Film from behind the bowler and mark the bounce on the ball page." unlockSection="behind" />
+      )}
+    </ChartCard>
+  );
+}
+
+export function CreaseCard({ data, order }: { data: SessionSummaryResponse; order: Map<string, number> }) {
+  const dots = useDots();
+  const crease = dots(
+    data.crease.map((c) => ({ id: c.delivery_id, order: order.get(c.delivery_id) ?? 0, value: c.margin_cm, ci_low: c.ci_low, ci_high: c.ci_high, label: `Ball ${order.get(c.delivery_id) ?? "?"}` })),
+    "cm"
+  );
+  return (
+    <ChartCard id="crease" title="Front foot and the crease" description="How far the front heel landed behind the popping crease. A practice guide, not an umpire's call.">
+      {crease.points.length ? (
+        <IntervalDots
+          ariaLabel="Front heel distance behind the popping crease per ball"
+          points={crease.points}
+          unit={crease.unit}
+          height={160}
+          xFormat={ballFormat}
+          yFormat={(v) => formatNumber(v, crease.decimals)}
+        />
+      ) : (
+        <Refusal variant="inline" reason="Needs a calibrated side-on clip with the popping crease in view." unlockSection="calibration" />
+      )}
+    </ChartCard>
+  );
+}
+
+export function PitchCard({ data, order }: { data: SessionSummaryResponse; order: Map<string, number> }) {
+  if (!data.pitch_map.length) return null;
+  return (
+    <ChartCard id="pitch" title="Where the balls pitched" description={LENGTH_ZONE_NOTE}>
+      <div className="mx-auto max-w-md">
+        <PitchMap
+          ariaLabel={`Bounce points for ${data.pitch_map.length} balls`}
+          points={data.pitch_map.map((p) => ({ id: p.delivery_id, length_m: p.x_m, line_m: p.z_m, label: `Ball ${order.get(p.delivery_id) ?? "?"}`, href: href.ball(p.delivery_id) }))}
+          height={360}
+        />
+      </div>
+    </ChartCard>
   );
 }
 
@@ -206,10 +195,11 @@ function mean(v: number[]): number {
   return v.reduce((a, b) => a + b, 0) / v.length;
 }
 
+/** Words for the backend's drift verdict. */
 const DRIFT_TAG = {
-  real_drift: { tone: "info" as const, word: "Real drift" },
-  no_detectable_drift: { tone: "neutral" as const, word: "No detectable drift" },
-  insufficient: { tone: "neutral" as const, word: "Not enough balls" },
+  real_drift: { tone: "accent" as const, word: "Real drift" },
+  no_detectable_drift: { tone: "neutral" as const, word: "No clear drift" },
+  insufficient: { tone: "sample" as const, word: "Not enough balls" },
 };
 
 export function DriftMultiples({ drift, order }: { drift: SessionDrift[]; order: Map<string, number> }) {

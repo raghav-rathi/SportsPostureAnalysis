@@ -16,7 +16,7 @@ export function Skeleton({ className, width, height = 16, round, lines }: Skelet
   const style: CSSProperties = {
     width,
     height,
-    backgroundImage: "linear-gradient(90deg, var(--bg-3) 0%, var(--bg-4) 50%, var(--bg-3) 100%)",
+    backgroundImage: "linear-gradient(90deg, var(--bg-4) 0%, var(--line-1) 50%, var(--bg-4) 100%)",
     backgroundSize: "200% 100%",
     animation: "spa-shimmer 1.4s ease-in-out infinite",
   };

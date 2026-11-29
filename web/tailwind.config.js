@@ -1,6 +1,6 @@
 /**
- * Tailwind maps semantic names to the CSS variables in src/index.css (spec 6.1).
- * Colours are functions so `bg-surface-2` emits `var(--bg-2)` and `bg-negative/10` emits a color-mix.
+ * Tailwind maps semantic names to the CSS variables in src/index.css (Studio v7 "Paper", spec section 3).
+ * Colours are functions so `bg-surface-2` emits `var(--bg-2)` and `bg-ink-1/10` emits a color-mix.
  * Never add raw hex values here or in components.
  */
 const v = (name) => ({ opacityValue }) =>
@@ -8,6 +8,7 @@ const v = (name) => ({ opacityValue }) =>
     ? `var(${name})`
     : `color-mix(in srgb, var(${name}) calc(${opacityValue} * 100%), transparent)`;
 
+/** Sizes read CSS variables, so the phone sizes switch in one media query in index.css. */
 const size = (name, extra = {}) => [`var(--fs-${name})`, { lineHeight: `var(--lh-${name})`, ...extra }];
 
 /** @type {import('tailwindcss').Config} */
@@ -80,38 +81,61 @@ export default {
         ghost: v("--data-ghost"),
         draw: v("--data-draw"),
       },
+      /** The triangle glyph and logo marks: pure black on paper. */
+      glyph: v("--glyph"),
       scrim: "var(--scrim)",
-      video: "var(--video-bg)",
+      video: {
+        DEFAULT: v("--video-bg"),
+        /** Text and icons on the video ground; does not flip in the stage scope. */
+        ink: v("--on-video"),
+      },
     },
     fontFamily: {
       sans: ["var(--font-sans)"],
       mono: ["var(--font-mono)"],
     },
+    /** Weights 400, 450 and 500 only. semibold and bold map to 500 so nothing renders heavier. */
+    fontWeight: {
+      normal: "400",
+      book: "450",
+      medium: "500",
+      semibold: "500",
+      bold: "500",
+    },
     fontSize: {
-      caption: size("caption", { fontWeight: "500" }),
-      label: size("label", { fontWeight: "600", letterSpacing: "0.06em" }),
+      label: size("label", { fontWeight: "400", letterSpacing: "0.071em" }),
+      caption: size("caption", { fontWeight: "400" }),
       sm: size("sm"),
       base: size("base"),
-      lg: size("lg", { fontWeight: "500" }),
-      title: size("title", { fontWeight: "600", letterSpacing: "-0.01em" }),
-      headline: size("headline", { fontWeight: "650", letterSpacing: "-0.015em" }),
-      display: size("display", { fontWeight: "650", letterSpacing: "-0.02em" }),
-      "display-xl": size("display-xl", { fontWeight: "700", letterSpacing: "-0.03em" }),
+      lg: size("lg"),
+      title: size("title", { fontWeight: "500", letterSpacing: "-0.02em" }),
+      headline: size("headline", { fontWeight: "450", letterSpacing: "-0.05em" }),
+      display: size("display", { fontWeight: "450", letterSpacing: "-0.06em" }),
+      "display-xl": size("display-xl", { fontWeight: "450", letterSpacing: "-0.06em" }),
     },
+    /** Every rectangle is 6 px; `full` is for pills, avatars and dots. */
     borderRadius: {
       none: "0",
+      DEFAULT: "var(--radius)",
+      sm: "var(--radius)",
+      md: "var(--radius)",
+      lg: "var(--radius)",
+      xl: "var(--radius)",
       chip: "var(--radius-chip)",
       control: "var(--radius-control)",
       card: "var(--radius-card)",
       sheet: "var(--radius-sheet)",
       full: "9999px",
     },
+    /** Depth is a hairline ring (spec 3.4). There are no drop shadows. */
+    boxShadow: {
+      none: "none",
+      card: "var(--shadow-card)",
+      ghost: "var(--shadow-ghost)",
+      pop: "var(--shadow-pop)",
+      hover: "var(--shadow-hover)",
+    },
     extend: {
-      boxShadow: {
-        card: "var(--card-highlight), var(--shadow-card)",
-        pop: "var(--shadow-pop)",
-        none: "none",
-      },
       transitionDuration: {
         fast: "var(--dur-fast)",
         base: "var(--dur-base)",
@@ -121,8 +145,6 @@ export default {
         std: "var(--ease-std)",
       },
       spacing: {
-        rail: "var(--rail-expanded)",
-        "rail-collapsed": "var(--rail-collapsed)",
         topbar: "var(--topbar-h)",
         "phone-header": "var(--phone-header-h)",
         tabbar: "var(--tabbar-h)",
@@ -137,9 +159,9 @@ export default {
       },
       maxWidth: {
         content: "var(--content-max)",
+        prose: "640px",
       },
       zIndex: {
-        rail: "30",
         bar: "40",
         layer: "50",
         toast: "70",

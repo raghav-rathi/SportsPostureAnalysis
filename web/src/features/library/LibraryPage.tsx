@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownUp, ChevronDown, Film, GitCompare, LibraryBig, Search, SearchX, Trash2, X } from "lucide-react";
+import { ArrowDownUp, ListChecks, Search, SlidersHorizontal, Trash2 } from "lucide-react";
 import { usePageMeta } from "../../app/pageMeta";
 import { href, setQuery, useLocation } from "../../app/router";
 import { formatCount, formatDateLong } from "../../lib/format";
 import { useBowlers } from "../../lib/queries";
 import type { BallCard, BallView, CaptureCheckGrade, LibraryQuery, LibrarySession, LibrarySort } from "../../lib/types";
-import { GRADE_LABEL, VIEW_LABEL } from "../../lib/vocabulary";
-import { Button, EmptyState, ErrorState, Input, LinkButton, Menu, Segmented, Spinner, cx, type MenuItem } from "../../ui";
+import { GRADE_LABEL, viewTitle } from "../../lib/vocabulary";
+import { Button, Checkbox, ErrorState, Input, LinkButton, Menu, Popover, Select, Spinner, Tag, type MenuItem } from "../../ui";
 import { SelectionBar, useBallSelection } from "./BallActions";
-import { BallCardSkeleton, BallCardView, BallGrid, CONTEXT_LABEL, DELIVERY_TYPE_LABEL } from "./ballCards";
+import { BallCardSkeleton, BallCardView, BallGrid, BallRow, CONTEXT_LABEL, DELIVERY_TYPE_LABEL, VIEW_STAMP } from "./ballCards";
 import { useInfiniteSentinel, useLibraryPages } from "./useLibraryPages";
 
 const VIEWS: BallView[] = ["side_on", "behind", "front_on", "oblique", "fused"];
@@ -54,13 +54,17 @@ function useFilters(): Filters {
   };
 }
 
-const CLEARED = { q: null, bowler: null, camera: null, grade: null, tag: null, speed: null, date: null, session: null, samples: null };
+/** Filters inside the Filter popover (search and sort have their own controls). */
+const CLEARED = { bowler: null, camera: null, grade: null, tag: null, speed: null, date: null, session: null, samples: null };
 
 export default function LibraryPage() {
-  usePageMeta({ title: "Library" });
   const f = useFilters();
+  usePageMeta({
+    title: "Balls",
+    description: f.view === "sessions" ? "Every ball you have analysed, grouped by the session it was filmed in." : "Every ball you have analysed, newest first.",
+  });
   const bowlers = useBowlers();
-  const bowlerList = bowlers.data ?? [];
+  const bowlerList = useMemo(() => bowlers.data ?? [], [bowlers.data]);
   const bowlerName = useMemo(() => new Map(bowlerList.map((b) => [b.id, b.name])), [bowlerList]);
 
   // Search writes to the URL after a short pause. The URL holds the trimmed text, so a trailing space the user
@@ -109,11 +113,17 @@ export default function LibraryPage() {
     [all.length]
   );
 
+  const [selecting, setSelecting] = useState(false);
   const selection = useBallSelection(items.map((c) => c.id));
   const selected = items.filter((c) => selection.has(c.id));
+  const stopSelecting = () => {
+    selection.clear();
+    setSelecting(false);
+  };
 
-  const anyFilter = !!(f.q || f.bowler || f.camera || f.grade || f.tag || f.speed || f.date || f.session || !f.samples);
-  const sessionFilterTitle = f.session ? sessionsMeta.get(f.session)?.title ?? "One session" : null;
+  const filterCount = [f.bowler, f.camera, f.grade, f.tag, f.speed || null, f.date, f.session, f.samples ? null : "hide"].filter(Boolean).length;
+  const anyFilter = filterCount > 0 || !!f.q;
+  const sessionFilterTitle = f.session ? sessionsMeta.get(f.session)?.title || "One session" : null;
 
   const groups = useMemo(() => {
     if (f.view !== "sessions") return [];
@@ -130,34 +140,66 @@ export default function LibraryPage() {
   }, [items, f.view]);
 
   const card = (c: BallCard, i: number) => (
-    <BallCardView
-      key={c.id}
-      card={c}
-      eager={i < 8}
-      selectable
-      selectionActive={selection.ids.length > 0}
-      selected={selection.has(c.id)}
-      onSelectedChange={(on) => selection.toggle(c.id, on)}
-    />
+    <BallCardView key={c.id} card={c} eager={i < 8} selecting={selecting} selected={selection.has(c.id)} onSelectedChange={(on) => selection.toggle(c.id, on)} />
   );
 
-  return (
-    <div className="flex flex-col gap-5">
-      <Toolbar
-        f={f}
-        search={search}
-        onSearch={setSearch}
-        bowlers={bowlerList.map((b) => ({ id: b.id, name: b.name }))}
-        anyFilter={anyFilter}
-        sessionFilterTitle={sessionFilterTitle}
-      />
+  const chips = [
+    sessionFilterTitle ? { id: "session", label: `Session: ${sessionFilterTitle}`, clear: { session: null } } : null,
+    f.bowler ? { id: "bowler", label: bowlerName.get(f.bowler) ?? "One bowler", clear: { bowler: null } } : null,
+    f.camera ? { id: "camera", label: viewTitle(f.camera), clear: { camera: null } } : null,
+    f.grade ? { id: "grade", label: `${GRADE_LABEL[f.grade]} capture`, clear: { grade: null } } : null,
+    f.tag ? { id: "tag", label: TAG_LABEL[f.tag], clear: { tag: null } } : null,
+    f.speed ? { id: "speed", label: "Speed measured", clear: { speed: null } } : null,
+    f.date ? { id: "date", label: DATE_LABEL[f.date], clear: { date: null } } : null,
+    !f.samples ? { id: "samples", label: "No samples", clear: { samples: null } } : null,
+  ].filter((c): c is NonNullable<typeof c> => c !== null);
 
-      <div className="flex items-center justify-between gap-3 text-sm text-ink-3" aria-live="polite">
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center gap-2">
+          <Input
+            label="Search balls"
+            hideLabel
+            type="search"
+            placeholder="Search balls and sessions"
+            icon={<Search size={16} strokeWidth={1.5} />}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            containerClassName="min-w-0 flex-1"
+          />
+          <FilterPopover f={f} count={filterCount} bowlers={bowlerList.map((b) => ({ id: b.id, name: b.name }))} sessionFilterTitle={sessionFilterTitle} />
+          <SortMenu sort={f.sort} />
+          <Button
+            variant={selecting ? "secondary" : "ghost"}
+            aria-pressed={selecting}
+            onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
+            icon={<ListChecks size={16} strokeWidth={1.5} />}
+            aria-label={selecting ? "Stop selecting" : "Select balls"}
+          >
+            <span className="hidden sm:inline">{selecting ? "Cancel" : "Select"}</span>
+          </Button>
+        </div>
+        {chips.length ? (
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filters on">
+            {chips.map((c) => (
+              <Tag key={c.id} tone="accent" onRemove={() => setQuery(c.clear)} removeLabel={`Remove filter ${c.label}`}>
+                {c.label}
+              </Tag>
+            ))}
+            <button type="button" className="min-h-target px-1 text-sm text-ink-3 hover:text-ink-1" onClick={() => setQuery(CLEARED)}>
+              Clear
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="flex items-center justify-between gap-3 text-label text-ink-3" aria-live="polite">
         <span className="tabular">
           {pages.isLoading
             ? "Loading balls"
             : cutoff !== null
-              ? `${formatCount(items.length)} ${items.length === 1 ? "ball" : "balls"} in ${DATE_LABEL[f.date!].toLowerCase()}${canLoadMore ? " so far" : ""}`
+              ? `${formatCount(items.length)} ${items.length === 1 ? "ball" : "balls"}${canLoadMore ? " so far" : ""}`
               : `${formatCount(total)} ${total === 1 ? "ball" : "balls"}`}
         </span>
         {pages.isFetching && !pages.isLoading ? <Spinner /> : null}
@@ -173,39 +215,36 @@ export default function LibraryPage() {
         </BallGrid>
       ) : items.length === 0 && !canLoadMore ? (
         anyFilter ? (
-          <EmptyState
-            icon={<SearchX size={24} strokeWidth={1.75} />}
-            title="No balls match these filters"
-            body="Try a wider date range or fewer filters."
-            action={
-              <Button onClick={() => setQuery(CLEARED)} icon={<X size={16} strokeWidth={1.75} />}>
-                Clear filters
-              </Button>
-            }
-          />
+          <div className="flex flex-col items-start gap-4 py-12">
+            <p className="text-lg text-ink-2">No balls match these filters. Try a wider date range or fewer filters.</p>
+            <Button
+              onClick={() => {
+                setSearch("");
+                setQuery({ ...CLEARED, q: null });
+              }}
+            >
+              Clear filters
+            </Button>
+          </div>
         ) : (
-          <EmptyState
-            icon={<LibraryBig size={24} strokeWidth={1.75} />}
-            title="No balls yet"
-            body="Film a few balls in the nets, upload them, and every analysed ball lands here, grouped by session."
-            action={
-              <LinkButton href={href.capture({ mode: "upload" })} variant="primary" icon={<Film size={16} strokeWidth={1.75} />}>
-                Upload clips
-              </LinkButton>
-            }
-          />
+          <div className="flex flex-col items-start gap-4 py-12">
+            <p className="text-lg text-ink-2">No balls yet. Film a ball on your phone and it shows up here.</p>
+            <LinkButton href={href.capture()} variant="primary">
+              Analyse a ball
+            </LinkButton>
+          </div>
         )
       ) : f.view === "sessions" ? (
-        <div className="flex flex-col gap-8">
+        <div className="flex flex-col gap-12">
           {groups.map((g, gi) => (
-            <section key={g.id} aria-labelledby={`ses-${g.id}`} className="flex flex-col gap-3">
+            <section key={g.id} aria-labelledby={`ses-${g.id}`} className="flex min-w-0 flex-col gap-4">
               <SessionHeader
                 session={sessionsMeta.get(g.id) ?? null}
                 balls={g.balls}
                 bowler={bowlerList.length > 1 ? bowlerName.get(g.balls[0].bowler_id) ?? null : null}
                 headingId={`ses-${g.id}`}
               />
-              <BallGrid>{g.balls.map((c, i) => card(c, gi === 0 ? i : 99))}</BallGrid>
+              <BallRow>{g.balls.map((c, i) => card(c, gi === 0 ? i : 99))}</BallRow>
             </section>
           ))}
         </div>
@@ -222,11 +261,11 @@ export default function LibraryPage() {
         ) : null}
       </div>
 
-      <SelectionBar selected={selected} onClear={selection.clear} />
+      {selecting ? <SelectionBar selected={selected} onClear={selection.clear} onDone={stopSelecting} /> : null}
 
       <div className="flex justify-center border-t border-line-1 pt-4">
         <a href={href.settings("deleted")} className="inline-flex min-h-target items-center gap-2 text-sm text-ink-3 hover:text-ink-1">
-          <Trash2 size={16} strokeWidth={1.75} aria-hidden />
+          <Trash2 size={16} strokeWidth={1.5} aria-hidden />
           Recently deleted
         </a>
       </div>
@@ -239,165 +278,118 @@ function SessionHeader({ session, balls, bowler, headingId }: { session: Library
   const view = session?.view ?? first.view;
   const fps = session?.fps ?? first.fps;
   const count = session?.balls ?? balls.length;
-  const meta = [
+  const stamp = [
     formatDateLong(first.created_at),
     bowler,
     `${count} ${count === 1 ? "ball" : "balls"}`,
-    VIEW_LABEL[view] ?? view,
+    VIEW_STAMP[view as BallView] ?? view,
     fps ? `${Math.round(fps)} fps` : null,
   ].filter(Boolean);
-  const pair = balls.filter((b) => b.usable).slice(0, 2);
   return (
-    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b border-line-1 pb-3">
+    <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1">
       <div className="min-w-0">
         <h2 id={headingId} className="truncate text-title text-ink-1">
-          <a href={href.session(first.session_id)} className="hover:underline">
-            {session?.title || "Session"}
-          </a>
+          {session?.title || "Session"}
         </h2>
-        <p className="mt-0.5 text-sm text-ink-3 tabular">{meta.join(" · ")}</p>
+        <p className="mt-1 text-label text-ink-3 tabular">{stamp.join(" · ")}</p>
       </div>
-      <div className="flex items-center gap-2">
-        {pair.length === 2 ? (
-          <LinkButton href={href.compare({ a: pair[0].id, b: pair[1].id })} variant="ghost" size="sm" icon={<GitCompare size={16} strokeWidth={1.75} />}>
-            Compare two
-          </LinkButton>
-        ) : null}
-        <LinkButton href={href.session(first.session_id)} size="sm">
-          Open session
-        </LinkButton>
-      </div>
+      <a href={href.session(first.session_id)} className="inline-flex min-h-target items-center text-base text-ink-1 underline-offset-4 hover:underline">
+        Open the session
+      </a>
     </div>
   );
 }
 
-interface ToolbarProps {
-  f: Filters;
-  search: string;
-  onSearch: (v: string) => void;
-  bowlers: Array<{ id: string; name: string }>;
-  anyFilter: boolean;
-  sessionFilterTitle: string | null;
-}
-
-function FilterMenu<T extends string>({
-  label,
-  value,
-  options,
-  allLabel,
-  onChange,
+function FilterPopover({
+  f,
+  count,
+  bowlers,
+  sessionFilterTitle,
 }: {
-  label: string;
-  value: T | null;
-  options: Array<{ value: T; label: string }>;
-  allLabel: string;
-  onChange: (v: T | null) => void;
+  f: Filters;
+  count: number;
+  bowlers: Array<{ id: string; name: string }>;
+  sessionFilterTitle: string | null;
 }) {
-  const current = options.find((o) => o.value === value);
-  const items: MenuItem[] = [
-    { id: "__all", label: allLabel, checked: value === null, onSelect: () => onChange(null) },
-    { type: "separator", id: "sep" },
-    ...options.map((o) => ({ id: o.value, label: o.label, checked: o.value === value, onSelect: () => onChange(o.value) })),
-  ];
+  const any = (label: string) => ({ value: "", label });
   return (
-    <Menu
-      label={label}
-      placement="bottom-start"
-      items={items}
+    <Popover
+      label="Filter balls"
+      placement="bottom-end"
+      width={320}
       trigger={(p) => (
-        <button
-          {...p}
-          type="button"
-          className={cx(
-            "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-sm transition-colors duration-fast ease-std coarse:h-11",
-            current ? "border-accent-line/50 bg-accent-soft text-accent-line" : "border-line-2 text-ink-2 hover:border-line-3 hover:text-ink-1"
-          )}
-        >
-          {current ? `${label}: ${current.label}` : label}
-          <ChevronDown size={14} strokeWidth={2} aria-hidden />
-        </button>
+        <Button {...p} variant="secondary" icon={<SlidersHorizontal size={16} strokeWidth={1.5} />} aria-label={count ? `Filter, ${count} on` : "Filter"}>
+          <span className="hidden sm:inline">Filter</span>
+          {count ? <span className="ml-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-ink-1 px-1.5 text-label text-accent-ink">{count}</span> : null}
+        </Button>
       )}
-    />
+    >
+      <div className="flex flex-col gap-4">
+        {sessionFilterTitle ? (
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate text-sm text-ink-2">Session: {sessionFilterTitle}</span>
+            <button type="button" className="text-sm text-ink-3 hover:text-ink-1" onClick={() => setQuery({ session: null })}>
+              Remove
+            </button>
+          </div>
+        ) : null}
+        {bowlers.length > 1 ? (
+          <Select
+            label="Bowler"
+            value={f.bowler ?? ""}
+            onChange={(e) => setQuery({ bowler: e.target.value || null })}
+            options={[any("All bowlers"), ...bowlers.map((b) => ({ value: b.id, label: b.name }))]}
+          />
+        ) : null}
+        <Select
+          label="Camera view"
+          value={f.camera ?? ""}
+          onChange={(e) => setQuery({ camera: e.target.value || null })}
+          options={[any("Any view"), ...VIEWS.map((v) => ({ value: v, label: viewTitle(v) }))]}
+        />
+        <Select
+          label="Capture quality"
+          value={f.grade ?? ""}
+          onChange={(e) => setQuery({ grade: e.target.value || null })}
+          options={[any("Any quality"), ...GRADES.map((g) => ({ value: g, label: GRADE_LABEL[g] }))]}
+        />
+        <Select label="Tag" value={f.tag ?? ""} onChange={(e) => setQuery({ tag: e.target.value || null })} options={[any("Any tag"), ...TAGS.map((t) => ({ value: t, label: TAG_LABEL[t] }))]} />
+        <Select
+          label="Date"
+          value={f.date ?? ""}
+          onChange={(e) => setQuery({ date: e.target.value || null })}
+          options={[any("Any date"), ...DATES.map((d) => ({ value: d, label: DATE_LABEL[d] }))]}
+        />
+        <div className="flex flex-col">
+          <Checkbox label="Only balls with a measured speed" checked={f.speed} onChange={(v) => setQuery({ speed: v ? "1" : null })} />
+          <Checkbox label="Show sample balls" checked={f.samples} onChange={(v) => setQuery({ samples: v ? null : "0" })} />
+        </div>
+        <div className="flex justify-end border-t border-line-1 pt-3">
+          <Button variant="ghost" size="sm" disabled={count === 0} onClick={() => setQuery(CLEARED)}>
+            Clear
+          </Button>
+        </div>
+      </div>
+    </Popover>
   );
 }
 
-function Toolbar({ f, search, onSearch, bowlers, anyFilter, sessionFilterTitle }: ToolbarProps) {
-  const sortItems: MenuItem[] = (Object.keys(SORT_LABEL) as LibrarySort[]).map((s) => ({
+function SortMenu({ sort }: { sort: LibrarySort }) {
+  const items: MenuItem[] = (Object.keys(SORT_LABEL) as LibrarySort[]).map((s) => ({
     id: s,
     label: SORT_LABEL[s],
-    checked: f.sort === s,
+    checked: sort === s,
     onSelect: () => setQuery({ sort: s === "newest" ? null : s }),
   }));
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <Input
-          label="Search balls"
-          hideLabel
-          type="search"
-          placeholder="Search labels and sessions"
-          icon={<Search size={16} strokeWidth={1.75} />}
-          value={search}
-          onChange={(e) => onSearch(e.target.value)}
-          containerClassName="min-w-0 flex-1 basis-64"
-        />
-        <div className="flex items-center gap-2">
-          <Segmented
-            label="Group balls"
-            value={f.view}
-            onChange={(v) => setQuery({ view: v === "sessions" ? null : v })}
-            options={[
-              { value: "sessions", label: "Sessions" },
-              { value: "balls", label: "All balls" },
-            ]}
-          />
-          <Menu
-            label="Sort"
-            items={sortItems}
-            trigger={(p) => (
-              <Button {...p} variant="ghost" icon={<ArrowDownUp size={16} strokeWidth={1.75} />} aria-label={`Sort: ${SORT_LABEL[f.sort]}`}>
-                <span className="hidden lg:inline">{SORT_LABEL[f.sort]}</span>
-              </Button>
-            )}
-          />
-        </div>
-      </div>
-      <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1 scrollbar-none md:mx-0 md:flex-wrap md:overflow-visible md:px-0" role="group" aria-label="Filters">
-        {sessionFilterTitle ? (
-          <span className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full border border-accent-line/50 bg-accent-soft pl-3 text-sm text-accent-line coarse:h-11">
-            Session: {sessionFilterTitle}
-            <button type="button" aria-label="Remove session filter" className="inline-flex h-full items-center rounded-full px-2 hover:text-ink-1" onClick={() => setQuery({ session: null })}>
-              <X size={14} strokeWidth={2} />
-            </button>
-          </span>
-        ) : null}
-        {bowlers.length > 1 ? (
-          <FilterMenu label="Bowler" allLabel="All bowlers" value={f.bowler} options={bowlers.map((b) => ({ value: b.id, label: b.name }))} onChange={(v) => setQuery({ bowler: v })} />
-        ) : null}
-        <FilterMenu label="View" allLabel="Any view" value={f.camera} options={VIEWS.map((v) => ({ value: v, label: VIEW_LABEL[v] }))} onChange={(v) => setQuery({ camera: v })} />
-        <FilterMenu label="Capture" allLabel="Any capture" value={f.grade} options={GRADES.map((g) => ({ value: g, label: GRADE_LABEL[g] }))} onChange={(v) => setQuery({ grade: v })} />
-        <FilterMenu label="Tag" allLabel="Any tag" value={f.tag ?? null} options={TAGS.map((t) => ({ value: t, label: TAG_LABEL[t] }))} onChange={(v) => setQuery({ tag: v })} />
-        <FilterMenu
-          label="Speed"
-          allLabel="With or without speed"
-          value={f.speed ? "yes" : null}
-          options={[{ value: "yes", label: "Speed measured" }]}
-          onChange={(v) => setQuery({ speed: v ? "1" : null })}
-        />
-        <FilterMenu label="Date" allLabel="Any date" value={f.date} options={DATES.map((d) => ({ value: d, label: DATE_LABEL[d] }))} onChange={(v) => setQuery({ date: v })} />
-        <FilterMenu
-          label="Samples"
-          allLabel="Show sample balls"
-          value={f.samples ? null : "hide"}
-          options={[{ value: "hide", label: "Hidden" }]}
-          onChange={(v) => setQuery({ samples: v ? "0" : null })}
-        />
-        {anyFilter ? (
-          <Button variant="ghost" size="sm" onClick={() => setQuery(CLEARED)} icon={<X size={14} strokeWidth={2} />} className="shrink-0">
-            Clear
-          </Button>
-        ) : null}
-      </div>
-    </div>
+    <Menu
+      label="Sort"
+      items={items}
+      trigger={(p) => (
+        <Button {...p} variant="ghost" icon={<ArrowDownUp size={16} strokeWidth={1.5} />} aria-label={`Sort: ${SORT_LABEL[sort]}`}>
+          <span className="hidden lg:inline">{SORT_LABEL[sort]}</span>
+        </Button>
+      )}
+    />
   );
 }

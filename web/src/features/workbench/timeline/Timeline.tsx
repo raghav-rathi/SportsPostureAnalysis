@@ -8,7 +8,7 @@ import { ScanSearch, Maximize2 } from "lucide-react";
 import { api } from "../../../lib/api";
 import { usePlayback } from "../../../lib/playback";
 import { EVENT_ORDER, EVENT_RESEARCH, eventLabel } from "../../../lib/vocabulary";
-import { IconButton, cx, useMeasure } from "../../../ui";
+import { IconButton, Triangle, cx, useMeasure } from "../../../ui";
 
 export interface TimelineProps {
   id: string;
@@ -196,12 +196,12 @@ export function Timeline({ id, aspect, research, filmstrip = true, className }: 
           })}
           {/* Playhead */}
           {!offLeft && !offRight ? (
-            <div aria-hidden className="pointer-events-none absolute inset-y-0 w-0.5 -translate-x-1/2 bg-accent shadow-[0_0_0_1px_rgba(0,0,0,0.5)]" style={{ left: `${playheadLeft}%` }}>
-              <span className="absolute -top-0.5 left-1/2 h-2 w-2.5 -translate-x-1/2 rounded-b-sm bg-accent" />
+            <div aria-hidden className="pointer-events-none absolute inset-y-0 w-px -translate-x-1/2 bg-ink-1" style={{ left: `${playheadLeft}%` }}>
+              <Triangle size={10} direction="down" className="absolute -top-px left-1/2 -translate-x-1/2" />
             </div>
           ) : (
-            <div aria-hidden className={cx("pointer-events-none absolute inset-y-0 flex w-3 items-center justify-center bg-accent/80 text-[12px] font-bold text-accent-ink", offLeft ? "left-0" : "right-0")}>
-              {offLeft ? "‹" : "›"}
+            <div aria-hidden className={cx("pointer-events-none absolute inset-y-0 flex w-3 items-center justify-center bg-surface-2", offLeft ? "left-0" : "right-0")}>
+              <Triangle size={8} direction={offLeft ? "left" : "right"} />
             </div>
           )}
         </div>

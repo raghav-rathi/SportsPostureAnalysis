@@ -6,11 +6,11 @@ export type IconButtonVariant = "ghost" | "secondary" | "primary" | "overlay";
 export type IconButtonSize = "sm" | "md" | "lg";
 
 const VARIANT: Record<IconButtonVariant, string> = {
-  ghost: "text-ink-2 hover:bg-surface-3 hover:text-ink-1 active:bg-surface-4",
-  secondary: "bg-surface-3 text-ink-1 border border-line-2 hover:bg-surface-4",
-  primary: "bg-accent text-accent-ink hover:bg-accent/90",
-  /** For controls over video: translucent dark chip. */
-  overlay: "bg-surface-0/70 text-ink-1 backdrop-blur hover:bg-surface-0/85",
+  ghost: "text-ink-2 hover:bg-accent-soft hover:text-ink-1 active:bg-surface-4",
+  secondary: "text-ink-2 shadow-ghost hover:bg-surface-4 hover:text-ink-1",
+  primary: "bg-accent text-accent-ink hover:bg-accent/85",
+  /** For controls over video: a translucent ink chip with white icons. */
+  overlay: "bg-video/70 text-video-ink backdrop-blur-md hover:bg-video/85",
 };
 
 const SIZE: Record<IconButtonSize, string> = {
@@ -23,7 +23,7 @@ export function iconButtonClass(variant: IconButtonVariant = "ghost", size: Icon
   return cx(
     "inline-flex shrink-0 items-center justify-center rounded-control transition-colors duration-fast ease-std",
     "min-h-target min-w-target disabled:pointer-events-none disabled:opacity-50",
-    "aria-pressed:bg-accent-soft aria-pressed:text-accent-line",
+    "aria-pressed:bg-surface-4 aria-pressed:text-ink-1",
     VARIANT[variant],
     SIZE[size],
     extra

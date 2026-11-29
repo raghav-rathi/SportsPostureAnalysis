@@ -1,26 +1,38 @@
 /**
- * Canvas overlay painters for the video stage (spec 8.2): skeleton, sigma-faded trails, calibration
- * wireframe, ball marks and the moment angle chips. Every painter takes a `toS` mapping from source-video
- * pixels to stage CSS pixels, so zoom, pan and mirror live in one place.
+ * Canvas overlay painters for the video stage (spec 3.2 and 8.2): skeleton, sigma-faded trails, calibration
+ * wireframe, ball marks, the moment angle chips and the focus label. Every painter takes a `toS` mapping
+ * from source-video pixels to stage CSS pixels, so zoom, pan and mirror live in one place. Pass the stage
+ * token set (`THEME_TOKENS.stage`): white marks on a dark halo, the bowling arm in stage green.
  */
 import type { MetricText } from "../../../lib/format";
 import type { BiomechanicalFactSheet, MetricEstimate, TelemetryV2 } from "../../../lib/types";
-import type { ThemeTokens } from "../../../ui";
+import { THEME_TOKENS, type ThemeTokens } from "../../../ui";
 import type { BallOverlay, WorkbenchLayers } from "../WorkbenchContext";
-import { BONES, JI, boneRole, isP2, jointIndex, jointRole, type P2 } from "./skeleton";
+import { BONES, ELBOW_GUARDRAIL, JI, LEG_SIDE, boneRole, clamp, farLegSide, isP2, jointIndex, jointRole, type P2, type SegmentGroup } from "./skeleton";
 import type { ChipSpec } from "./labels";
 
 export type ToS = (x: number, y: number) => P2;
 
-/** Joint sigma (metres) above which a joint is drawn faded and dashed. */
+/** Joint sigma (metres) above which a joint is drawn hollow and dashed. */
 export const LOW_CONFIDENCE_SIGMA_M = 0.06;
 /** Trail sigma (metres) above which trail segments are hidden. */
 export const TRAIL_HIDE_SIGMA_M = 0.09;
-
-const OUTLINE = "rgba(0,0,0,0.6)";
+/** Alpha of the far-side leg and the lead arm. */
+const FAR_ALPHA = 0.6;
+/** Alpha of an uncertain bone or joint. */
+const WEAK_ALPHA = 0.7;
+/** Alpha of the halo under an uncertain bone or joint: kept strong so the faint line reads on pale walls. */
+const WEAK_HALO_ALPHA = 0.8;
+/** The dark halo under trails, which take a colour but no token set. */
+const HALO = THEME_TOKENS.stage.overlay.halo;
 
 export function lineScale(stageW: number, stageH: number, zoom: number): number {
   return Math.max(1.5, Math.min(4, (Math.min(stageW, stageH) / 360) * Math.sqrt(zoom)));
+}
+
+export interface SkeletonStyle {
+  /** One colour for the whole body (Compare: ball A white, ball B stage green). Default: by role. */
+  tint?: "white" | "green";
 }
 
 export function drawSkeleton(
@@ -31,18 +43,34 @@ export function drawSkeleton(
   arm: "right" | "left",
   layers: WorkbenchLayers,
   tokens: ThemeTokens,
-  lw: number,
-  highlight: Set<number>
+  highlight: Set<number>,
+  style: SkeletonStyle = {}
 ) {
   const pts = tel.joints2d_px[frame];
   if (!pts) return;
+  const o = tokens.overlay;
   const inFr = tel.joint_in_frame?.[frame];
   const sig = tel.joint_uncertainties_m?.[frame];
   const ok = (i: number) => isP2(pts[i]);
-  const weak = (i: number) => inFr?.[i] === false || (Number.isFinite(sig?.[i]) && (sig![i] as number) > LOW_CONFIDENCE_SIGMA_M);
+  const outside = (i: number) => inFr?.[i] === false;
+  const weak = (i: number) => outside(i) || (Number.isFinite(sig?.[i]) && (sig![i] as number) > LOW_CONFIDENCE_SIGMA_M);
+  const far = farLegSide(tel, frame);
+  const farSet = new Set(far ? LEG_SIDE[far] : []);
+  // Colour and alpha of a part: the lead arm and the far-side leg at 60%, the bowling arm green.
+  const paint = (group: SegmentGroup, idx: number): { colour: string; alpha: number } => {
+    const dim = group === "lead" || farSet.has(idx);
+    const colour = style.tint === "green" ? o.accent : style.tint === "white" ? o.joint : group === "arm" ? tokens.data.arm : o.joint;
+    return { colour, alpha: dim ? FAR_ALPHA : 1 };
+  };
+  // Marks scale with the displayed video, so a phone-sized video is not a pile of rings.
+  const k = markScale(tel, toS);
+  const bw = clamp(o.boneWidth * k, 1.5, 3);
+  const weakBw = clamp(1.5 * k, 1, 1.5);
+  const halo = 2 * clamp(k, 0.6, 1);
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
+  // Bones are always solid; an uncertain one is thinner and fainter.
   for (const [a, b] of BONES) {
     if (!ok(a) || !ok(b)) continue;
     const role = boneRole(b, arm);
@@ -50,50 +78,79 @@ export function drawSkeleton(
     const A = toS(pts[a][0], pts[a][1]);
     const B = toS(pts[b][0], pts[b][1]);
     const faded = weak(a) || weak(b);
-    ctx.globalAlpha = faded ? 0.45 : 1;
-    ctx.setLineDash(faded ? [lw * 2.2, lw * 2] : []);
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = lw + 2.5;
+    const { colour, alpha } = paint(role.group, b);
+    const w = faded ? weakBw : bw;
     ctx.beginPath();
     ctx.moveTo(A[0], A[1]);
     ctx.lineTo(B[0], B[1]);
+    ctx.globalAlpha = faded ? WEAK_HALO_ALPHA : 1;
+    ctx.strokeStyle = o.halo;
+    ctx.lineWidth = w + halo;
     ctx.stroke();
-    ctx.strokeStyle = tokens.data[role.colour];
-    ctx.lineWidth = lw;
+    ctx.globalAlpha = alpha * (faded ? WEAK_ALPHA : 1);
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = w;
     ctx.stroke();
   }
-  ctx.setLineDash([]);
+  // Joints: a small solid dot; a plain hollow ring when uncertain; nothing when outside the frame.
+  const r = clamp(2.5 * k, 1.25, 3.5);
   for (let i = 0; i < pts.length; i++) {
-    if (!ok(i)) continue;
+    if (!ok(i) || outside(i)) continue;
     const role = jointRole(i, arm);
     if (!layers.segments[role.group]) continue;
     const [x, y] = toS(pts[i][0], pts[i][1]);
-    const faded = weak(i);
-    ctx.globalAlpha = faded ? 0.45 : 1;
+    const { colour, alpha } = paint(role.group, i);
     ctx.beginPath();
-    ctx.arc(x, y, lw * 0.95 + 1, 0, Math.PI * 2);
-    ctx.fillStyle = tokens.data[role.colour];
-    ctx.fill();
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = OUTLINE;
-    ctx.stroke();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    if (weak(i)) {
+      ctx.globalAlpha = WEAK_HALO_ALPHA;
+      ctx.strokeStyle = o.halo;
+      ctx.lineWidth = 1 + halo;
+      ctx.stroke();
+      ctx.globalAlpha = alpha * WEAK_ALPHA;
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    } else {
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = halo;
+      ctx.strokeStyle = o.halo;
+      ctx.stroke();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = colour;
+      ctx.fill();
+    }
   }
   ctx.globalAlpha = 1;
-  // Highlighted joints ("See it"): accent ring.
+  // Focus joints: a stage-green ring on a halo.
   for (const i of highlight) {
     if (!ok(i)) continue;
     const [x, y] = toS(pts[i][0], pts[i][1]);
-    ctx.beginPath();
-    ctx.arc(x, y, lw * 3 + 6, 0, Math.PI * 2);
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = tokens.accent;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(x, y, lw * 3 + 9, 0, Math.PI * 2);
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = OUTLINE;
-    ctx.stroke();
+    drawFocusRing(ctx, x, y, focusRingRadius(k), tokens);
   }
+  ctx.restore();
+}
+
+/** Mark size factor from the displayed video width (1 at about 960 px wide, zoom included). */
+export function markScale(tel: { width: number }, toS: ToS): number {
+  const vw = Math.abs(toS(tel.width || 1280, 0)[0] - toS(0, 0)[0]);
+  return clamp(vw / 960, 0.45, 1.3);
+}
+
+/** Radius of the focus ring for a mark scale. */
+export const focusRingRadius = (k: number) => 5 + 5 * k;
+
+/** The focus ring: stage green, 2 px, on the dark halo. */
+export function drawFocusRing(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, tokens: ThemeTokens) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = tokens.overlay.halo;
+  ctx.stroke();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = tokens.overlay.accent;
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -164,7 +221,7 @@ export function drawTrail(
     const A = toS(a[0], a[1]);
     const B = toS(b[0], b[1]);
     ctx.globalAlpha = Math.max(0.08, (1 - age) * conf);
-    ctx.strokeStyle = OUTLINE;
+    ctx.strokeStyle = HALO;
     ctx.lineWidth = lw + 2;
     ctx.beginPath();
     ctx.moveTo(A[0], A[1]);
@@ -190,7 +247,7 @@ const WIRE_SEGMENTS: Array<[string, string]> = [
   ["far_stump_middle_base", "far_stump_middle_top"],
 ];
 
-/** Projected stumps and creases (only when the crease is calibrated). */
+/** Projected stumps and creases (only when the crease is calibrated): white hairlines on the halo. */
 export function drawCalibration(ctx: CanvasRenderingContext2D, wire: Record<string, [number, number]>, toS: ToS, tokens: ThemeTokens, lw: number) {
   ctx.save();
   ctx.lineCap = "round";
@@ -199,14 +256,15 @@ export function drawCalibration(ctx: CanvasRenderingContext2D, wire: Record<stri
     if (!isP2(pa) || !isP2(pb)) continue;
     const A = toS(pa[0], pa[1]);
     const B = toS(pb[0], pb[1]);
-    ctx.strokeStyle = OUTLINE;
-    ctx.lineWidth = lw + 2;
+    const w = Math.max(1.5, lw * 0.6);
+    ctx.strokeStyle = tokens.overlay.halo;
+    ctx.lineWidth = w + 2.5;
     ctx.beginPath();
     ctx.moveTo(A[0], A[1]);
     ctx.lineTo(B[0], B[1]);
     ctx.stroke();
-    ctx.strokeStyle = tokens.info;
-    ctx.lineWidth = Math.max(1.5, lw * 0.7);
+    ctx.strokeStyle = tokens.overlay.joint;
+    ctx.lineWidth = w;
     ctx.stroke();
   }
   ctx.restore();
@@ -231,8 +289,8 @@ export function drawBall(
       ctx.globalAlpha = d === 0 ? 1 : 0.35;
       ctx.beginPath();
       ctx.arc(x, y, 7, 0, Math.PI * 2);
-      ctx.lineWidth = 3.5;
-      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 4.5;
+      ctx.strokeStyle = tokens.overlay.halo;
       ctx.stroke();
       ctx.lineWidth = 2;
       ctx.strokeStyle = tokens.data.ball;
@@ -244,22 +302,19 @@ export function drawBall(
       const [x, y] = toS(b.x, b.y);
       const near = Math.abs(b.frame - frame) <= 1;
       ctx.globalAlpha = near ? 1 : 0.55;
-      ctx.shadowColor = tokens.data.ballGlow;
-      ctx.shadowBlur = 10;
       ctx.beginPath();
       ctx.arc(x, y, 10, 0, Math.PI * 2);
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = tokens.data.ball;
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-      ctx.beginPath();
       ctx.moveTo(x - 16, y);
       ctx.lineTo(x + 16, y);
       ctx.moveTo(x, y - 16);
       ctx.lineTo(x, y + 16);
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 4.5;
+      ctx.strokeStyle = tokens.overlay.halo;
       ctx.stroke();
-      chips.push({ anchor: [x, y], lines: ["Bounce", `frame ${b.frame}`], edge: tokens.data.ball, priority: 2 });
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = tokens.data.ball;
+      ctx.stroke();
+      chips.push({ anchor: [x, y], lines: ["Bounce", `frame ${b.frame}`], priority: 2 });
     }
   }
   if (release && Math.abs(release.frame - frame) <= 2) {
@@ -268,11 +323,14 @@ export function drawBall(
     ctx.beginPath();
     ctx.arc(x, y, 9, 0, Math.PI * 2);
     ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = tokens.overlay.halo;
+    ctx.stroke();
     ctx.lineWidth = 2;
     ctx.strokeStyle = tokens.data.ball;
     ctx.stroke();
     ctx.setLineDash([]);
-    chips.push({ anchor: [x, y], lines: ["Release anchor"], edge: tokens.data.ball, priority: 1 });
+    chips.push({ anchor: [x, y], lines: ["Release anchor"], priority: 1 });
   }
   ctx.restore();
 }
@@ -326,9 +384,46 @@ function intervalWidth(m: MetricEstimate): number {
   return Number.POSITIVE_INFINITY;
 }
 
+/** The label chip for one measured metric: name and value on the first row, the likely range under it. */
+function metricChip(m: MetricEstimate, text: MetricText, anchor: P2): ChipSpec {
+  // One-sided readings have no point value: "At least 160°" is the value and there is no second row.
+  return { anchor, label: shortLabel(m), value: text.primary, lines: text.secondary ? [text.secondary] : [] };
+}
+
 /**
- * Angle chips for measured, non-suppressed angle metrics whose moment is the current frame, narrowest
- * likely range first (then observability), capped at `limit`. Placement priority follows that order.
+ * Unit vector (stage px) from the centre of the tracked joints to `anchor`, so a label can sit on the
+ * side of its joint that faces away from the body. A joint at the centre points sideways.
+ */
+function awayFromBody(tel: TelemetryV2, frame: number, toS: ToS, anchor: P2): P2 | undefined {
+  const pts = tel.joints2d_px[frame];
+  const inFr = tel.joint_in_frame?.[frame];
+  if (!pts) return undefined;
+  let sx = 0, sy = 0, n = 0;
+  pts.forEach((p, i) => {
+    if (!isP2(p) || inFr?.[i] === false) return;
+    const [x, y] = toS(p[0], p[1]);
+    sx += x;
+    sy += y;
+    n++;
+  });
+  if (!n) return undefined;
+  const dx = anchor[0] - sx / n, dy = anchor[1] - sy / n;
+  const len = Math.hypot(dx, dy);
+  return len < 12 ? [dx >= 0 ? 1 : -1, 0] : [dx / len, dy / len];
+}
+
+/** Joint a metric's label is anchored to: its first named joint, else one inferred from the key. */
+function metricJoint(m: MetricEstimate, arm: "right" | "left"): number | null {
+  const named = (m.joints ?? []).map(jointIndex).find((j): j is number => j !== null);
+  return named ?? anchorJointFor(m.key, arm);
+}
+
+const isElbowGuarded = (key: string) => /icc|elbow_legality|elbow_ext/.test(key);
+
+/**
+ * Angle chips for measured, non-suppressed angle metrics whose moment is within a few hundredths of a
+ * second of the current frame: nearest moment first, then the narrowest likely range, then observability,
+ * capped at `limit`. Placement priority follows that order. `exclude` skips a metric already labelled.
  */
 export function momentChips(
   metrics: Record<string, MetricEstimate>,
@@ -337,37 +432,86 @@ export function momentChips(
   tel: TelemetryV2,
   arm: "right" | "left",
   toS: ToS,
-  tokens: ThemeTokens,
   format: (m: MetricEstimate) => MetricText | null,
-  limit = 5
+  limit = 4,
+  exclude?: string
 ): ChipSpec[] {
   const pts = tel.joints2d_px[frame];
   if (!pts) return [];
-  const found: Array<{ chip: ChipSpec; width: number; grade: number }> = [];
+  const window = Math.max(1, Math.round(0.04 * (tel.analysis_fps || 30)));
+  const found: Array<{ chip: ChipSpec; dist: number; width: number; grade: number }> = [];
   for (const m of Object.values(metrics)) {
-    if (m.suppressed || m.value === null || !isAngleUnit(m.unit)) continue;
-    if (/icc|elbow_legality|elbow_ext/.test(m.key)) continue;
+    if (m.key === exclude || m.suppressed || m.value === null || !isAngleUnit(m.unit)) continue;
+    if (isElbowGuarded(m.key)) continue;
     if (m.observability === "unmeasurable" || m.observability === "refused") continue;
-    if (metricMomentFrame(m, events) !== frame) continue;
+    const mf = metricMomentFrame(m, events);
+    if (mf === null || Math.abs(mf - frame) > window) continue;
     const text = format(m);
     if (!text) continue;
-    const named = (m.joints ?? []).map(jointIndex).find((j): j is number => j !== null);
-    const j = named ?? anchorJointFor(m.key, arm);
+    const j = metricJoint(m, arm);
     if (j === null || j === undefined || !isP2(pts[j])) continue;
-    const role = jointRole(j, arm);
+    const anchor = toS(pts[j][0], pts[j][1]);
     found.push({
-      chip: {
-        anchor: toS(pts[j][0], pts[j][1]),
-        // One-sided readings have no point value: "Front knee at least 160°" on one line.
-        lines: text.secondary ? [`${shortLabel(m)} ${text.primary}`, text.secondary] : [`${shortLabel(m)} ${text.interval}`],
-        edge: tokens.data[role.colour],
-      },
+      chip: { ...metricChip(m, text, anchor), away: awayFromBody(tel, frame, toS, anchor) },
+      dist: Math.abs(mf - frame),
       width: intervalWidth(m),
       grade: m.observability === "high" ? 3 : m.observability === "moderate" ? 2 : 1,
     });
   }
-  found.sort((a, b) => a.width - b.width || b.grade - a.grade);
+  found.sort((a, b) => a.dist - b.dist || a.width - b.width || b.grade - a.grade);
   return found.slice(0, limit).map(({ chip }, i) => ({ ...chip, priority: 3 - i * 0.01 }));
+}
+
+export interface FocusSpec {
+  joints: string[];
+  caption: string | null;
+  metricKey?: string;
+}
+
+/** Splits a caption into rows of about `max` characters, at most three. */
+function wrapCaption(text: string, max = 44): string[] {
+  const rows: string[] = [];
+  let cur = "";
+  for (const word of text.split(/\s+/)) {
+    if (cur && (cur + " " + word).length > max) {
+      rows.push(cur);
+      cur = word;
+    } else cur = cur ? `${cur} ${word}` : word;
+  }
+  if (cur) rows.push(cur);
+  return rows.length > 3 ? [...rows.slice(0, 2), rows.slice(2).join(" ")] : rows;
+}
+
+/**
+ * The focus label (contract with the ball review): for a focused metric, the chip an angle label would
+ * show (value and range), the elbow guardrail for the bowling elbow; otherwise the focus caption. Anchored
+ * at the first focus joint on this frame. `floating` is a caption with no joint to anchor to, for the
+ * caller to show at the top of the stage.
+ */
+export function focusChip(
+  focus: FocusSpec,
+  metrics: Record<string, MetricEstimate>,
+  frame: number,
+  tel: TelemetryV2 | null,
+  arm: "right" | "left",
+  toS: ToS,
+  format: (m: MetricEstimate) => MetricText | null
+): { chip: ChipSpec | null; floating: string | null } {
+  const pts = tel?.joints2d_px[frame];
+  const m = focus.metricKey ? metrics[focus.metricKey] : undefined;
+  const candidates = [...focus.joints.map(jointIndex), m ? metricJoint(m, arm) : null];
+  const j = candidates.find((i): i is number => i !== null && i !== undefined && isP2(pts?.[i]));
+  const anchor = j !== undefined && pts ? toS(pts[j][0], pts[j][1]) : null;
+  const priority = 30;
+  const away = anchor && tel ? awayFromBody(tel, frame, toS, anchor) : undefined;
+  if (m && anchor) {
+    if (isElbowGuarded(m.key)) return { chip: { anchor, lines: [...ELBOW_GUARDRAIL], priority, away }, floating: null };
+    const text = m.suppressed || m.value === null ? null : format(m);
+    if (text) return { chip: { ...metricChip(m, text, anchor), priority, away }, floating: null };
+  }
+  if (!focus.caption) return { chip: null, floating: null };
+  if (!anchor) return { chip: null, floating: focus.caption };
+  return { chip: { anchor, lines: wrapCaption(focus.caption), priority, away }, floating: null };
 }
 
 /** Calibrated gravity is available when the clip is metric calibrated or gravity came from the stumps. */

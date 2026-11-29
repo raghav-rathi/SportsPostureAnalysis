@@ -103,7 +103,7 @@ export function MetricValue({
       {text.unit === "°" || text.unit === "%" ? (
         text.unit
       ) : text.unit ? (
-        <span className={variant === "row" ? "" : "ml-1 text-[0.5em] font-semibold tracking-normal text-ink-2"}>{` ${text.unit}`}</span>
+        <span className={variant === "row" ? "" : "ml-1 text-[0.45em] font-normal tracking-normal text-ink-2"}>{` ${text.unit}`}</span>
       ) : null}
     </span>
   );
@@ -122,8 +122,8 @@ export function MetricValue({
           {name}
         </span>
         <span className="flex flex-wrap items-baseline justify-end gap-x-2" aria-hidden="true">
-          {valueNode ? <span className="text-lg font-semibold text-ink-1">{valueNode}</span> : null}
-          <span className={cx("text-ink-2", oneSidedText ? "text-lg font-semibold text-ink-1" : "text-sm")}>{oneSidedText ? capitalise(text.interval) : text.interval}</span>
+          {valueNode ? <span className="text-lg font-book text-ink-1">{valueNode}</span> : null}
+          <span className={cx("text-ink-2", oneSidedText ? "text-lg font-book text-ink-1" : "text-sm")}>{oneSidedText ? capitalise(text.interval) : text.interval}</span>
         </span>
         {badges ? <span className="basis-full">{badges}</span> : null}
         {footer}

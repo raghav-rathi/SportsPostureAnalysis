@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, Circle, Flag, Square, Trash2, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowRight, Circle, Flag, Square, Trash2, Volume2, VolumeX } from "lucide-react";
 import type { PoseLandmarker } from "@mediapipe/tasks-vision";
-import { Button, Card, IconButton, LinkButton, ProgressBar, Segmented, Select, Switch, Tag, cx } from "../../../ui";
+import { Button, Card, Disclosure, IconButton, LinkButton, Segmented, Select, Switch, Tag, cx } from "../../../ui";
 import { href } from "../../../app/router";
 import { ApiError, api, batchJobResult, errorMessage, uploadJobResult, type UploadViewHint } from "../../../lib/api";
-import { useCurrentBowler } from "../../../lib/bowler";
 import { useHealth } from "../../../lib/queries";
 import type { BowlerSummary } from "../../../lib/types";
 import { CLIP_STEPS, PITCH_OPTIONS, VIEW_HINT_OPTIONS, bowlerPitch, formatBytes, formatClock } from "../shared/constants";
 import { CameraPicker, CameraStart } from "../shared/CameraControls";
 import { chime, unlockAudio } from "../shared/chime";
-import { FailurePanel, JobStatus } from "../shared/JobStatus";
-import { BowlerSelect, WithBowler } from "../shared/NeedBowler";
+import { FailurePanel, JobStatus, UploadProgress } from "../shared/JobStatus";
+import { WithBowler } from "../shared/NeedBowler";
 import { useCamera, useMeasuredFps } from "../shared/useCamera";
 import { useCaptureLeaveGuard } from "../shared/leaveGuard";
 import { AfterAnalysis } from "../upload/AfterAnalysis";
@@ -47,12 +46,12 @@ type Submit =
   | { kind: "idle" }
   | { kind: "uploading"; progress: number }
   | { kind: "job"; jobId: string; handsfree: boolean }
-  | { kind: "error"; message: string; hint: string | null };
+  | { kind: "error"; message: string; hint: string | null; code: string | null };
 
 const LIGHT: Record<Light, { word: string; dot: string; ring: string }> = {
   standby: { word: "Standby", dot: "bg-ink-3", ring: "border-line-3" },
-  ready: { word: "Ready", dot: "bg-positive", ring: "border-positive/60" },
-  captured: { word: "Captured", dot: "bg-accent", ring: "border-accent" },
+  ready: { word: "Ready", dot: "bg-positive", ring: "border-positive" },
+  captured: { word: "Captured", dot: "bg-ink-1", ring: "border-ink-1" },
   off: { word: "Framing check off", dot: "bg-ink-4", ring: "border-line-2" },
 };
 
@@ -65,7 +64,6 @@ function framingHint(f: Framing | null): string {
 
 function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
   const cam = useCamera();
-  const { bowlers } = useCurrentBowler();
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
   const live = cam.status === "live";
   const fps = useMeasuredFps(videoEl, live);
@@ -84,8 +82,10 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
   const [trigger, setTrigger] = useState<Trigger>("motion");
   const [sensitivity, setSensitivity] = useState<Sensitivity>("medium");
   const [view, setView] = useState<UploadViewHint>("side_on");
-  const [bowlerId, setBowlerId] = useState(bowler.id);
   const [pitchM, setPitchM] = useState(bowlerPitch(bowler));
+  // The bowler comes from "Who is bowling?" on the page; their pitch length becomes the default.
+  const pitchDefault = bowlerPitch(bowler);
+  useEffect(() => setPitchM(pitchDefault), [bowler.id, pitchDefault]);
   const [muted, setMuted] = useState(false);
   const [assistOn, setAssistOn] = useState(true);
   const [assist, setAssist] = useState<{ state: "off" | "loading" | "ready" | "failed"; error?: string }>({ state: "off" });
@@ -258,13 +258,13 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
     try {
       const res = handsfree
         ? await api.uploads.liveSession(
-            bowlerId,
+            bowler.id,
             { video: take.blob, marks: take.marks.map((t_s) => ({ t_s })), view_hint: view === "unknown" ? null : view, pitch_length_m: pitchM, label: "Live ball" },
             onProgress,
             ctrl.signal
           )
         : await api.uploads.clip(
-            bowlerId,
+            bowler.id,
             {
               video: new File([take.blob], `live-clip.${take.ext}`, { type: take.blob.type }),
               label: "Live clip",
@@ -277,7 +277,7 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
       setSubmit({ kind: "job", jobId: res.job_id, handsfree });
     } catch (err) {
       if (err instanceof ApiError && err.code === "aborted") setSubmit({ kind: "idle" });
-      else setSubmit({ kind: "error", message: err instanceof ApiError ? err.message : errorMessage(err), hint: err instanceof ApiError ? err.hint : null });
+      else setSubmit({ kind: "error", message: err instanceof ApiError ? err.message : errorMessage(err), hint: err instanceof ApiError ? err.hint : null, code: err instanceof ApiError ? err.code : null });
     } finally {
       abort.current = null;
     }
@@ -287,78 +287,82 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
   const canRecord = recorderSupported();
   const box = framing?.box;
   const lightInfo = LIGHT[light];
+  const chip = "tabular rounded-full bg-surface-1 px-2.5 py-1 font-mono text-[12px] text-ink-1";
 
   const stage = !live ? (
     <CameraStart
       status={cam.status}
       failure={cam.failure}
       onStart={startCamera}
+      secondary={!!take}
       title="Frame the shot, then record"
-      body="The camera stays on this device. The framing assistant checks the bowler fills the frame; it never shows joint angles or speeds. Numbers come only from the full analysis."
+      body="The camera stays on this device. The framing check only looks at whether the bowler fills the frame. Numbers come from the full analysis."
     />
   ) : (
     <div className="relative mx-auto w-full overflow-hidden rounded-sheet bg-video" style={{ aspectRatio: String(aspect), maxHeight: "72dvh" }}>
       <video ref={setVideoEl} autoPlay muted playsInline className="absolute inset-0 h-full w-full object-contain" aria-label="Live camera" />
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden>
-        {recMode === "handsfree" && trigger === "motion" ? (
-          <rect
-            x={MOTION_REGION.x0 * 100}
-            y={MOTION_REGION.y0 * 100}
-            width={(MOTION_REGION.x1 - MOTION_REGION.x0) * 100}
-            height={(MOTION_REGION.y1 - MOTION_REGION.y0) * 100}
-            fill="none"
-            stroke="var(--ink-2)"
-            strokeWidth={0.3}
-            strokeDasharray="1.5 1.5"
-            vectorEffect="non-scaling-stroke"
-          />
-        ) : null}
-        {box ? (
-          <rect
-            x={box.x0 * 100}
-            y={box.y0 * 100}
-            width={(box.x1 - box.x0) * 100}
-            height={(box.y1 - box.y0) * 100}
-            fill="none"
-            stroke={ready ? "var(--positive)" : "var(--warning)"}
-            strokeWidth={2}
-            vectorEffect="non-scaling-stroke"
-            rx={1}
-          />
-        ) : null}
-      </svg>
-      {/* Status light, top centre */}
-      <div className="absolute left-1/2 top-3 -translate-x-1/2" role="status" aria-live="polite">
-        <div className={cx("flex items-center gap-2 rounded-full border-2 bg-scrim px-4 py-1.5 backdrop-blur", lightInfo.ring)}>
-          <span className={cx("h-3 w-3 rounded-full", lightInfo.dot, light === "ready" && "motion-safe:animate-pulse")} aria-hidden />
-          <span className="text-base font-semibold text-ink-1">{lightInfo.word}</span>
-        </div>
-      </div>
-      <div className="absolute left-3 top-3 flex flex-col items-start gap-1.5">
-        {fps ? <span className="tabular rounded-full bg-scrim px-2.5 py-1 text-caption text-ink-1">{fps} fps measured</span> : null}
-        {recorder.recording ? (
-          <span className="tabular flex items-center gap-1.5 rounded-full bg-scrim px-2.5 py-1 text-caption text-ink-1">
-            <span className="h-2 w-2 rounded-full bg-negative motion-safe:animate-pulse" aria-hidden /> {formatClock(clock)}
-            {recorder.bytes ? ` · ${formatBytes(recorder.bytes)} of ${maxUploadMb} MB` : ""}
-          </span>
-        ) : null}
-      </div>
-      {framing?.present ? (
-        <span className="tabular absolute right-3 top-3 rounded-full bg-scrim px-2.5 py-1 text-caption text-ink-1">Fills {Math.round(framing.fill * 100)}%</span>
-      ) : null}
-      <div className="absolute inset-x-3 bottom-3 flex flex-col items-center gap-2">
-        {roll !== null ? (
-          <div className="flex items-center gap-2 rounded-full bg-scrim px-3 py-1" aria-label={`Tilt ${roll.toFixed(1)} degrees`}>
-            <div className="relative h-1.5 w-28 rounded-full bg-line-3">
-              <span
-                className={cx("absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full", Math.abs(roll) <= LEVEL_OK_DEG ? "bg-positive" : "bg-warning")}
-                style={{ left: `${50 + Math.max(-50, Math.min(50, roll * 5))}%` }}
-              />
-            </div>
-            <span className="tabular text-caption text-ink-1">{Math.abs(roll) <= LEVEL_OK_DEG ? "Level" : `${roll > 0 ? "Tilted right" : "Tilted left"} ${Math.abs(roll).toFixed(1)}°`}</span>
+      {/* Everything drawn over the camera picture uses the stage tokens. */}
+      <div data-theme="stage" className="pointer-events-none absolute inset-0">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 h-full w-full" aria-hidden>
+          {recMode === "handsfree" && trigger === "motion" ? (
+            <rect
+              x={MOTION_REGION.x0 * 100}
+              y={MOTION_REGION.y0 * 100}
+              width={(MOTION_REGION.x1 - MOTION_REGION.x0) * 100}
+              height={(MOTION_REGION.y1 - MOTION_REGION.y0) * 100}
+              fill="none"
+              stroke="var(--ink-2)"
+              strokeWidth={0.3}
+              strokeDasharray="1.5 1.5"
+              vectorEffect="non-scaling-stroke"
+            />
+          ) : null}
+          {box ? (
+            <rect
+              x={box.x0 * 100}
+              y={box.y0 * 100}
+              width={(box.x1 - box.x0) * 100}
+              height={(box.y1 - box.y0) * 100}
+              fill="none"
+              stroke={ready ? "var(--positive)" : "var(--ink-1)"}
+              strokeWidth={ready ? 2 : 1.5}
+              strokeDasharray={ready ? undefined : "6 4"}
+              vectorEffect="non-scaling-stroke"
+              rx={1}
+            />
+          ) : null}
+        </svg>
+        {/* Status light, top centre */}
+        <div className="absolute left-1/2 top-3 -translate-x-1/2" role="status" aria-live="polite">
+          <div className={cx("flex items-center gap-2 rounded-full border bg-surface-1 px-3.5 py-1.5", lightInfo.ring)}>
+            <span className={cx("h-2.5 w-2.5 rounded-full", lightInfo.dot, light === "ready" && "motion-safe:animate-pulse")} aria-hidden />
+            <span className="text-label text-ink-1">{lightInfo.word}</span>
           </div>
-        ) : null}
-        {assist.state === "ready" ? <p className="rounded-full bg-scrim px-3 py-1 text-sm text-ink-1">{framingHint(framing)}</p> : null}
+        </div>
+        <div className="absolute left-3 top-3 flex flex-col items-start gap-1.5 max-sm:top-14">
+          {fps ? <span className={chip}>{fps} FPS</span> : null}
+          {recorder.recording ? (
+            <span className={cx(chip, "flex items-center gap-1.5")}>
+              <span className="h-2 w-2 rounded-full bg-ink-1 motion-safe:animate-pulse" aria-hidden /> {formatClock(clock)}
+              {recorder.bytes ? ` · ${formatBytes(recorder.bytes)} of ${maxUploadMb} MB` : ""}
+            </span>
+          ) : null}
+        </div>
+        {framing?.present ? <span className={cx(chip, "absolute right-3 top-3 max-sm:top-14")}>Fills {Math.round(framing.fill * 100)}%</span> : null}
+        <div className="absolute inset-x-3 bottom-3 flex flex-col items-center gap-2">
+          {roll !== null ? (
+            <div className="flex items-center gap-2 rounded-full bg-surface-1 px-3 py-1" aria-label={`Tilt ${roll.toFixed(1)} degrees`}>
+              <div className="relative h-1 w-24 rounded-full bg-line-3">
+                <span
+                  className={cx("absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full", Math.abs(roll) <= LEVEL_OK_DEG ? "bg-positive" : "bg-ink-1")}
+                  style={{ left: `${50 + Math.max(-50, Math.min(50, roll * 5))}%` }}
+                />
+              </div>
+              <span className="tabular text-caption text-ink-1">{Math.abs(roll) <= LEVEL_OK_DEG ? "Level" : `${roll > 0 ? "Tilted right" : "Tilted left"} ${Math.abs(roll).toFixed(1)}°`}</span>
+            </div>
+          ) : null}
+          {assist.state === "ready" ? <p className="rounded-full bg-surface-1 px-3 py-1 text-sm text-ink-1">{framingHint(framing)}</p> : null}
+        </div>
       </div>
     </div>
   );
@@ -368,17 +372,17 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
       {recorder.recording ? (
         <>
           {recMode === "handsfree" ? (
-            <Button variant="secondary" size="lg" icon={<Flag size={18} strokeWidth={1.75} />} onClick={() => addMark(recorder.elapsed())}>
+            <Button variant="secondary" size="lg" icon={<Flag size={16} strokeWidth={1.5} />} onClick={() => addMark(recorder.elapsed())}>
               Mark a ball
             </Button>
           ) : null}
           <button
             type="button"
             onClick={() => void stopRecording()}
-            className="flex h-16 w-16 items-center justify-center rounded-full border-4 border-ink-1 bg-negative/20 transition-transform duration-fast ease-std active:scale-95"
+            className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-ink-1 bg-surface-2 transition-transform duration-fast ease-std active:scale-95"
             aria-label="Stop recording"
           >
-            <Square size={22} strokeWidth={0} className="fill-negative" aria-hidden />
+            <Square size={20} strokeWidth={0} className="fill-ink-1" aria-hidden />
           </button>
           {recMode === "handsfree" ? (
             <div className="min-w-[7rem]">
@@ -396,24 +400,27 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
           type="button"
           onClick={startRecording}
           disabled={!canRecord}
-          className="flex h-16 w-16 items-center justify-center rounded-full border-4 border-ink-1 transition-transform duration-fast ease-std active:scale-95 disabled:opacity-40"
+          className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-ink-1 bg-surface-2 transition-transform duration-fast ease-std active:scale-95 disabled:opacity-40"
           aria-label={recMode === "single" ? "Record a clip" : "Start hands-free recording"}
         >
-          <Circle size={40} strokeWidth={0} className="fill-negative" aria-hidden />
+          <Circle size={44} strokeWidth={0} className="fill-ink-1" aria-hidden />
         </button>
       )}
     </div>
   ) : null;
 
+  const handsfreeTake = !!take && take.kind === "handsfree" && take.marks.length > 0;
+  const canEdit = submit.kind === "idle" || submit.kind === "error";
+
   return (
-    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
+    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
       <div className="min-w-0 space-y-4">
         {stage}
         {recordBar}
-        {live && !canRecord ? <p className="text-center text-sm text-warning">This browser cannot record video. Framing still works; film with the camera app and use Upload clips.</p> : null}
+        {live && !canRecord ? <p className="text-center text-sm text-ink-2">This browser cannot record video. The framing check still works; film with the camera app and upload the clip.</p> : null}
         {live && fps !== null && fps < 50 ? (
-          <p className="text-center text-sm text-ink-3">
-            Browsers record at the camera's normal rate, here about {fps} fps. For slow motion, film with your phone's camera app and use Upload clips.
+          <p className="mx-auto max-w-[72ch] text-center text-sm text-ink-3">
+            Browsers record at the camera's normal rate, here about {fps} fps. For slow motion, film with your phone's camera app and upload the clip.
           </p>
         ) : null}
 
@@ -421,20 +428,18 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
           <Card className="space-y-4">
             <div className="flex flex-wrap items-start gap-3">
               <div className="min-w-0 flex-1">
-                <h2 className="text-title text-ink-1">{take.marks.length && take.kind === "handsfree" ? `${take.marks.length} balls marked` : "Clip recorded"}</h2>
+                <h3 className="text-title text-ink-1">{handsfreeTake ? `${take.marks.length} ${take.marks.length === 1 ? "ball" : "balls"} marked` : "Clip recorded"}</h3>
                 <p className="tabular text-sm text-ink-3">
-                  {formatClock(take.durationS)} long, {formatBytes(take.blob.size)}
+                  {formatClock(take.durationS)} long, {formatBytes(take.blob.size)}, for {bowler.name}
                 </p>
                 {take.reason === "limit" ? (
-                  <p className="text-sm text-warning">
+                  <p className="mt-1 text-sm text-ink-2">
                     The recording stopped on its own because it was close to the {maxUploadMb} MB upload limit. Send this part, then record again for the rest of the spell.
                   </p>
                 ) : null}
-                {take.reason === "camera" ? <p className="text-sm text-warning">The camera stopped, so the recording ended. What was recorded before that is kept here.</p> : null}
+                {take.reason === "camera" ? <p className="mt-1 text-sm text-ink-2">The camera stopped, so the recording ended. What was recorded before that is kept here.</p> : null}
               </div>
-              {submit.kind === "idle" || submit.kind === "error" ? (
-                <IconButton aria-label="Discard this recording" icon={<Trash2 size={16} strokeWidth={1.75} />} onClick={discard} />
-              ) : null}
+              {canEdit ? <IconButton aria-label="Discard this recording" icon={<Trash2 size={16} strokeWidth={1.5} />} onClick={discard} /> : null}
             </div>
             <video src={take.url} controls playsInline className="aspect-video w-full rounded-control bg-video object-contain" aria-label="Recorded clip" />
             {take.kind === "handsfree" ? (
@@ -444,10 +449,7 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
                   <ul className="mt-2 flex flex-wrap gap-2">
                     {take.marks.map((t, i) => (
                       <li key={`${t}-${i}`}>
-                        <Tag
-                          onRemove={submit.kind === "idle" || submit.kind === "error" ? () => setTake({ ...take, marks: take.marks.filter((_, j) => j !== i) }) : undefined}
-                          removeLabel={`Remove ball ${i + 1}`}
-                        >
+                        <Tag onRemove={canEdit ? () => setTake({ ...take, marks: take.marks.filter((_, j) => j !== i) }) : undefined} removeLabel={`Remove ball ${i + 1}`}>
                           <span className="tabular">
                             Ball {i + 1} at {formatClock(t)}
                           </span>
@@ -457,39 +459,32 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
                   </ul>
                 </div>
               ) : (
-                <p className="text-base text-warning">No balls were marked. Upload it as one clip instead, or record again.</p>
+                <p className="text-base text-ink-2">No balls were marked. It will be sent as one clip, or you can record again.</p>
               )
             ) : null}
-            {submit.kind === "idle" || submit.kind === "error" ? (
+            {canEdit ? (
               <div className="flex flex-wrap gap-2">
                 <Button variant="primary" onClick={send}>
-                  {take.kind === "handsfree" && take.marks.length ? `Analyse ${take.marks.length} ${take.marks.length === 1 ? "ball" : "balls"}` : "Analyse this clip"}
+                  {handsfreeTake ? `Analyse ${take.marks.length} ${take.marks.length === 1 ? "ball" : "balls"}` : "Analyse this clip"}
                 </Button>
                 <Button variant="ghost" onClick={discard}>
                   Record again
                 </Button>
               </div>
             ) : null}
-            {submit.kind === "error" ? <FailurePanel title="The upload did not go through" message={submit.message} hint={submit.hint} /> : null}
-            {submit.kind === "uploading" ? (
-              <div className="space-y-2" aria-live="polite">
-                <div className="flex items-baseline justify-between">
-                  <p className="text-lg text-ink-1">Uploading</p>
-                  <p className="tabular text-sm text-ink-3">{Math.round(submit.progress * 100)}%</p>
-                </div>
-                <ProgressBar value={submit.progress} label={`Upload progress ${Math.round(submit.progress * 100)}%`} />
-                <Button size="sm" variant="ghost" icon={<X size={14} strokeWidth={1.75} />} onClick={() => abort.current?.abort()}>
-                  Cancel
-                </Button>
-              </div>
-            ) : null}
+            {submit.kind === "error" ? <FailurePanel title="The upload did not go through" message={submit.message} hint={submit.hint} code={submit.code} /> : null}
+            {submit.kind === "uploading" ? <UploadProgress inset progress={submit.progress} steps={handsfreeTake ? undefined : CLIP_STEPS} onCancel={() => abort.current?.abort()} /> : null}
             {submit.kind === "job" ? (
-              <JobStatus jobId={submit.jobId} steps={submit.handsfree ? undefined : CLIP_STEPS} onRetry={() => setSubmit({ kind: "idle" })}>
+              <JobStatus inset jobId={submit.jobId} steps={submit.handsfree ? undefined : CLIP_STEPS} uploaded onRetry={() => setSubmit({ kind: "idle" })}>
                 {(job) => {
                   if (!submit.handsfree) {
                     const r = uploadJobResult(job);
                     const did = r?.delivery_id ?? job.delivery_ids[0];
-                    return did ? <AfterAnalysis deliveryId={did} probedMeta={r?.probed_meta ?? null} warnings={r?.warnings ?? []} /> : <p>{job.message}</p>;
+                    return did ? (
+                      <AfterAnalysis deliveryId={did} probedMeta={r?.probed_meta ?? null} warnings={r?.warnings ?? []} onAnother={discard} />
+                    ) : (
+                      <p className="text-base text-ink-2">{job.message}</p>
+                    );
                   }
                   const r = batchJobResult(job);
                   return (
@@ -505,17 +500,17 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
                         ))}
                       </ul>
                       {(r?.failures ?? []).map((f) => (
-                        <FailurePanel key={f.label} title={f.label} message={typeof f.error === "string" ? f.error : f.error.message} hint={typeof f.error === "string" ? null : f.error.hint} />
+                        <FailurePanel key={f.label} title={f.label} message={typeof f.error === "string" ? f.error : f.error.message} hint={typeof f.error === "string" ? null : f.error.hint} code={typeof f.error === "string" ? null : f.error.code} />
                       ))}
-                      <div className="flex flex-wrap gap-2">
+                      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
                         {job.session_id ? (
-                          <LinkButton variant="primary" href={href.session(job.session_id)} iconAfter={<ArrowRight size={16} strokeWidth={1.75} />}>
+                          <LinkButton variant="primary" href={href.session(job.session_id)} iconAfter={<ArrowRight size={16} strokeWidth={1.5} />}>
                             Open the session
                           </LinkButton>
                         ) : null}
-                        <Button variant="ghost" onClick={discard}>
+                        <button type="button" onClick={discard} className="min-h-target text-base text-ink-2 underline decoration-line-3 underline-offset-4 hover:text-ink-1 hover:decoration-ink-1">
                           Record more
-                        </Button>
+                        </button>
                       </div>
                     </div>
                   );
@@ -526,25 +521,25 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
         ) : null}
       </div>
 
-      <aside className="space-y-4" aria-label="Live camera settings">
-        <Card className="space-y-4">
-          <Segmented<RecMode>
-            label="Recording"
-            block
-            value={recMode}
-            onChange={setRecMode}
-            options={[
-              { value: "single", label: "Single clip", disabled: recorder.recording || !!take },
-              { value: "handsfree", label: "Hands-free", disabled: recorder.recording || !!take },
-            ]}
-          />
-          <p className="text-sm text-ink-3">
-            {recMode === "single"
-              ? "Tap to record one ball, tap again to stop."
-              : "Keeps recording through the spell. Each ball is marked by the trigger, with a chime, and cut out after you stop."}
-          </p>
+      <aside aria-label="Live camera settings">
+        <Card className="space-y-5">
+          <div className="space-y-2">
+            <Segmented<RecMode>
+              label="Recording"
+              block
+              value={recMode}
+              onChange={setRecMode}
+              options={[
+                { value: "single", label: "One ball", disabled: recorder.recording || !!take },
+                { value: "handsfree", label: "Hands-free", disabled: recorder.recording || !!take },
+              ]}
+            />
+            <p className="text-sm text-ink-3">
+              {recMode === "single" ? "Tap to record one ball, tap again to stop." : "Keeps recording through the spell. Each ball is marked with a chime and cut out after you stop."}
+            </p>
+          </div>
           {recMode === "handsfree" ? (
-            <>
+            <div className="space-y-2">
               <Segmented<Trigger>
                 label="Ball trigger"
                 block
@@ -552,14 +547,12 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
                 value={trigger}
                 onChange={setTrigger}
                 options={[
-                  { value: "motion", label: "Motion" },
-                  { value: "pose", label: "Pose", disabled: assist.state !== "ready" },
+                  { value: "motion", label: "Movement" },
+                  { value: "pose", label: "Arm over", disabled: assist.state !== "ready" },
                 ]}
               />
               <p className="text-sm text-ink-3">
-                {trigger === "motion"
-                  ? "Marks a ball when there is a burst of movement inside the dashed box. Frame the crease in the middle."
-                  : "Marks a ball when a wrist goes above the head and then moves fast."}
+                {trigger === "motion" ? "Marks a ball when there is a burst of movement inside the dashed box. Frame the crease in the middle." : "Marks a ball when a wrist goes above the head and then moves fast."}
               </p>
               {trigger === "motion" ? (
                 <>
@@ -578,75 +571,64 @@ function LiveCameraFor({ bowler }: { bowler: BowlerSummary }) {
                   {live ? (
                     <div>
                       <p className="mb-1 text-caption text-ink-3">Movement in the box</p>
-                      <div className="h-1.5 overflow-hidden rounded-full bg-surface-4" aria-hidden>
-                        <div className="h-full rounded-full bg-info transition-[width] duration-fast ease-std" style={{ width: `${Math.min(100, (motion / 40) * 100)}%` }} />
+                      <div className="h-1 overflow-hidden rounded-full bg-surface-4" aria-hidden>
+                        <div className="h-full rounded-full bg-ink-1 transition-[width] duration-fast ease-std" style={{ width: `${Math.min(100, (motion / 40) * 100)}%` }} />
                       </div>
                     </div>
                   ) : null}
                 </>
               ) : null}
-            </>
+            </div>
           ) : null}
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-base text-ink-2">Chimes</span>
-            <IconButton
-              aria-label={muted ? "Turn chimes on" : "Turn chimes off"}
-              aria-pressed={!muted}
-              icon={muted ? <VolumeX size={16} strokeWidth={1.75} /> : <Volume2 size={16} strokeWidth={1.75} />}
-              onClick={() => {
-                unlockAudio();
-                setMuted((m) => !m);
-              }}
-            />
-          </div>
-        </Card>
-
-        <Card className="space-y-4">
-          <CameraPicker devices={cam.devices} deviceId={cam.deviceId} onChange={cam.switchTo} disabled={recorder.recording} />
-          <BowlerSelect
-            value={bowlerId}
-            disabled={recorder.recording}
-            onChange={(id) => {
-              setBowlerId(id);
-              setPitchM(bowlerPitch(bowlers.find((b) => b.id === id)));
-            }}
-          />
           <Select label="Camera view" value={view} onChange={(e) => setView(e.target.value as UploadViewHint)} options={VIEW_HINT_OPTIONS} />
-          <Select label="Pitch length" value={String(pitchM)} onChange={(e) => setPitchM(Number(e.target.value))} options={PITCH_OPTIONS} />
-          {live ? (
-            <Button variant="ghost" block disabled={recorder.recording} onClick={cam.stop}>
-              Turn the camera off
-            </Button>
-          ) : null}
-        </Card>
-
-        <Card className="space-y-3">
-          <Switch
-            checked={assistOn}
-            onChange={(on) => {
-              setAssistOn(on);
-              if (!on) {
-                releasePoseLandmarker();
-                landmarker.current = null;
-                setAssist({ state: "off" });
-                setFraming(null);
-                if (trigger === "pose") setTrigger("motion");
+          <Disclosure label="More settings" contentClassName="space-y-4 pl-0 pt-3">
+            <CameraPicker devices={cam.devices} deviceId={cam.deviceId} onChange={cam.switchTo} disabled={recorder.recording} />
+            <Select label="Pitch length" value={String(pitchM)} onChange={(e) => setPitchM(Number(e.target.value))} options={PITCH_OPTIONS} />
+            <Switch
+              checked={!muted}
+              onChange={(on) => {
+                unlockAudio();
+                setMuted(!on);
+              }}
+              label={
+                <span className="inline-flex items-center gap-1.5">
+                  {muted ? <VolumeX size={14} strokeWidth={1.5} aria-hidden /> : <Volume2 size={14} strokeWidth={1.5} aria-hidden />} Chimes
+                </span>
               }
-            }}
-            label="Framing assistant"
-            description={`Runs MediaPipe Pose Landmarker Lite in this browser. When the camera starts, its runtime and model download from ${POSE_HOSTS}; no video is sent anywhere.`}
-          />
-          {assist.state === "loading" ? <p className="text-sm text-ink-3">Loading the framing assistant.</p> : null}
+              description="A sound when the framing is ready and when a ball is captured."
+            />
+            <Switch
+              checked={assistOn}
+              onChange={(on) => {
+                setAssistOn(on);
+                if (!on) {
+                  releasePoseLandmarker();
+                  landmarker.current = null;
+                  setAssist({ state: "off" });
+                  setFraming(null);
+                  if (trigger === "pose") setTrigger("motion");
+                }
+              }}
+              label="Framing check"
+              description={`Runs a small pose model in this browser. Its files download from ${POSE_HOSTS} when the camera starts; no video is sent anywhere.`}
+            />
+          </Disclosure>
+          {assist.state === "loading" ? <p className="text-sm text-ink-3">Loading the framing check.</p> : null}
           {assist.state === "failed" ? (
             <div className="space-y-2">
-              <p className="text-sm text-warning">The framing assistant could not load, so the status light and pose trigger are off. Recording and the motion trigger still work.</p>
+              <p className="text-sm text-ink-2">The framing check could not load, so the status light and the arm-over trigger are off. Recording and the movement trigger still work.</p>
               <p className="text-sm text-ink-3">{assist.error}</p>
               <Button size="sm" variant="secondary" onClick={() => setAssistTry((n) => n + 1)}>
                 Try loading it again
               </Button>
             </div>
           ) : null}
-          {assist.state === "ready" ? <p className="text-sm text-ink-3">Framing only. Joint angles and speeds are never shown live.</p> : null}
+          {assist.state === "ready" ? <p className="text-sm text-ink-3">The camera view checks framing only. Angles and speeds come from the full analysis.</p> : null}
+          {live ? (
+            <Button variant="ghost" block disabled={recorder.recording} onClick={cam.stop}>
+              Turn the camera off
+            </Button>
+          ) : null}
         </Card>
       </aside>
     </div>

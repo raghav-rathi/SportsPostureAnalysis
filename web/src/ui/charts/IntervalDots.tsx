@@ -66,23 +66,31 @@ export function IntervalDots({
     [points, reference, baseline, yDomain]
   );
   const fmt = yFormat ?? ((v: number) => v.toFixed(Math.abs(v) < 10 ? 1 : 0));
+  /** The latest ball is drawn in green (spec 3.5). */
+  const latestId = points.length > 1 ? points.reduce((a, b) => (b.x > a.x ? b : a)).id : null;
 
   return (
     <div>
-      <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-caption text-ink-2">
+      <div className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-caption text-ink-2">
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2 w-2 rounded-full bg-ink-1" />
           Each ball, with its likely range
         </span>
+        {latestId ? (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2 w-2 rounded-full bg-positive" />
+            Latest ball
+          </span>
+        ) : null}
         {baseline ? (
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-4 rounded-[2px] bg-accent-soft ring-1 ring-inset ring-accent-line/40" />
+            <span className="h-2.5 w-4 rounded-[2px] bg-ink-1/10" />
             {baseline.label}
           </span>
         ) : null}
         {reference ? (
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-4 rounded-[2px] border border-dashed border-ink-3" />
+            <span className="h-2.5 w-4 rounded-[2px] border border-dashed border-line-2 bg-surface-4" />
             {reference.label}
           </span>
         ) : null}
@@ -117,15 +125,13 @@ export function IntervalDots({
                 width={width}
                 y={y(reference.hi)}
                 height={Math.max(1, y(reference.lo) - y(reference.hi))}
-                fill="var(--ink-3)"
-                fillOpacity={0.08}
-                stroke="var(--ink-3)"
+                fill="var(--bg-4)"
+                stroke="var(--line-2)"
                 strokeDasharray="4 3"
-                strokeOpacity={0.6}
               />
             ) : null}
             {baseline ? (
-              <rect x={0} width={width} y={y(baseline.hi)} height={Math.max(1, y(baseline.lo) - y(baseline.hi))} fill="var(--accent-soft)" />
+              <rect x={0} width={width} y={y(baseline.hi)} height={Math.max(1, y(baseline.lo) - y(baseline.hi))} fill="var(--ink-1)" fillOpacity={0.1} />
             ) : null}
             {means.map((m, i) => (
               <line key={i} x1={x(m.x0)} x2={x(m.x1)} y1={y(m.value)} y2={y(m.value)} stroke="var(--ink-2)" strokeWidth={2} strokeDasharray="6 3" />
@@ -144,7 +150,7 @@ export function IntervalDots({
                   <line x1={cx} x2={cx} y1={y(p.ci_low)} y2={y(p.ci_high)} stroke="var(--ink-2)" strokeWidth={1.5} />
                   <line x1={cx - 3} x2={cx + 3} y1={y(p.ci_low)} y2={y(p.ci_low)} stroke="var(--ink-2)" strokeWidth={1.5} />
                   <line x1={cx - 3} x2={cx + 3} y1={y(p.ci_high)} y2={y(p.ci_high)} stroke="var(--ink-2)" strokeWidth={1.5} />
-                  <circle cx={cx} cy={y(p.value)} r={hover?.id === p.id ? 5.5 : 4} fill="var(--ink-1)" stroke="var(--bg-2)" strokeWidth={1.5} />
+                  <circle cx={cx} cy={y(p.value)} r={hover?.id === p.id ? 5.5 : 4} fill={p.id === latestId ? "var(--positive)" : "var(--ink-1)"} stroke="var(--bg-2)" strokeWidth={1.5} />
                   <circle cx={cx} cy={y(p.value)} r={12} fill="transparent" />
                 </g>
               );

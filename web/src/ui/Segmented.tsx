@@ -44,7 +44,7 @@ export function Segmented<T extends string>({ value, onChange, options, label, s
       role="radiogroup"
       aria-label={label}
       className={cx(
-        "inline-flex items-center gap-0.5 rounded-control border border-line-1 bg-surface-1 p-0.5",
+        "inline-flex items-center gap-0.5 rounded-control bg-surface-4 p-0.5",
         block && "flex w-full",
         className
       )}
@@ -67,11 +67,11 @@ export function Segmented<T extends string>({ value, onChange, options, label, s
             onKeyDown={(e) => onKeyDown(e, i)}
             data-focus-inset
             className={cx(
-              "inline-flex min-h-target items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] font-medium",
+              "inline-flex min-h-target items-center justify-center gap-1.5 whitespace-nowrap rounded-chip coarse:min-w-target",
               "transition-colors duration-fast ease-std disabled:opacity-40",
               size === "sm" ? "h-7 px-2.5 text-sm" : "h-9 px-3.5 text-base",
               block && "flex-1",
-              selected ? "bg-surface-4 text-ink-1 shadow-card" : "text-ink-3 hover:text-ink-1"
+              selected ? "bg-surface-2 text-ink-1 shadow-card" : "text-ink-3 hover:text-ink-1"
             )}
           >
             {o.icon}
