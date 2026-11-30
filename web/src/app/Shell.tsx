@@ -1,11 +1,11 @@
 import { Suspense, useEffect, useId, useRef } from "react";
 import { BackLink, backTarget } from "./BackLink";
 import { useBreakpoint } from "../lib/media";
-import { PageHeader, PageTabs, Skeleton, cx } from "../ui";
+import { APP_NAME, PageHeader, PageTabs, Skeleton, cx } from "../ui";
 import { AppBar } from "./AppBar";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { sectionFor } from "./nav";
-import { APP_SHORT_NAME, usePageMetaValue, type PageMeta } from "./pageMeta";
+import { usePageMetaValue, type PageMeta } from "./pageMeta";
 import { PhoneHeader, TabBar } from "./PhoneChrome";
 import { SampleNotice } from "./SampleNotice";
 import { ROUTES } from "./routes";
@@ -40,7 +40,7 @@ export function Shell() {
   const firstPath = useRef(true);
 
   useEffect(() => {
-    document.title = `${meta.documentTitle ?? meta.title} · ${APP_SHORT_NAME}`;
+    document.title = `${meta.documentTitle ?? meta.title} · ${APP_NAME}`;
   }, [meta.title, meta.documentTitle]);
 
   // On navigation: scroll to top and move focus to the page title, so screen readers hear the new page.

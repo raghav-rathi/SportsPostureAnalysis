@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Plus, Search } from "lucide-react";
-import { IconButton, Triangle, cx } from "../ui";
+import { APP_NAME, IconButton, Logo, cx } from "../ui";
 import { useScrolled } from "./AppBar";
 import { BowlerSwitcher } from "./BowlerSwitcher";
 import { openPalette } from "./CommandPalette";
@@ -51,8 +51,8 @@ export function PhoneHeader({ meta, titleId, titleIsHeading }: { meta: PageMeta;
       {back ? (
         <BackLink target={back} variant="icon" />
       ) : (
-        <a href={href.home()} aria-label="SportsPosture home" className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-control">
-          <Triangle size={18} />
+        <a href={href.home()} aria-label={`${APP_NAME} home`} className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-control">
+          <Logo size={22} />
         </a>
       )}
       {titleIsHeading ? (

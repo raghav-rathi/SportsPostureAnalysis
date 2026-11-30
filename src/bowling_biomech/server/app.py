@@ -659,7 +659,7 @@ def create_app(
     worker_url = (gpu_worker_url or os.environ.get("GPU_WORKER_URL") or dotenv_vals.get("GPU_WORKER_URL", "")).rstrip("/")
     monitor = WorkerMonitor(worker_url, jobs)
 
-    app = FastAPI(title="SportsPostureAnalysis Coaching Studio API", version=API_VERSION)
+    app = FastAPI(title="Seam Studio API", version=API_VERSION)
     install_error_handlers(app)
     app.add_middleware(
         GZipMiddleware,
@@ -2583,7 +2583,7 @@ def create_app(
             )
 
         buf = io.StringIO()
-        buf.write("# SportsPostureAnalysis Studio: trajectory and metric export\n")
+        buf.write("# Seam: trajectory and metric export\n")
         buf.write(f"# {license_notice}\n")
         buf.write(
             f"# delivery_id={delivery_id}, label={_csv_cell(str(rec.get('label', '')))}, arm={fs.bowling_arm.value}, fps={fs.audit.fps}\n"

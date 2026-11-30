@@ -62,5 +62,3 @@ export function usePageMetaValue(): PageMeta | null {
     () => current
   );
 }
-
-export const APP_SHORT_NAME = "SPA";

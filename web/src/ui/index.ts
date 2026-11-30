@@ -35,6 +35,7 @@ export { PageHeader, PageTabs, type PageTab } from "./PageHeader";
 export { Steps, type StepItem } from "./Steps";
 export { Terminal, type TerminalLine, type TerminalLineState } from "./Terminal";
 export { Triangle, type TriangleDirection } from "./Triangle";
+export { APP_NAME, Logo, drawLogo, type LogoProps } from "./Logo";
 
 // Overlays (one layer manager)
 export { useLayer, usePresence, useFocusTrap, focusableIn, type DismissReason } from "./overlay/layers";

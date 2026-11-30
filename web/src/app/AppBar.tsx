@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
 import { useCurrentBowler } from "../lib/bowler";
 import { useBreakpoint } from "../lib/media";
-import { IconButton, IconLink, LinkButton, cx } from "../ui";
+import { APP_NAME, IconButton, IconLink, LinkButton, cx } from "../ui";
 import { BowlerSwitcher } from "./BowlerSwitcher";
 import { openPalette } from "./CommandPalette";
 import { PLACES, SQUAD_NAV, UTILITY_NAV, isActive, type NavItem } from "./nav";
@@ -44,7 +44,7 @@ export function AppBar({ route, wide }: { route: RouteName; wide: boolean }) {
       )}
     >
       <div className={cx("mx-auto flex h-full w-full items-center gap-6 px-gutter", !wide && "max-w-content")}>
-        <a href={href.home()} aria-label="SportsPosture home" className="flex shrink-0 items-center rounded-control">
+        <a href={href.home()} aria-label={`${APP_NAME} home`} className="flex shrink-0 items-center rounded-control">
           <Wordmark compact={bp === "tablet" && places.length > 4} />
         </a>
         <nav aria-label="Main" className="min-w-0 flex-1">

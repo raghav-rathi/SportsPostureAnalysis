@@ -5,7 +5,7 @@ import { href } from "../../app/router";
 import { useHealth, useOverview } from "../../lib/queries";
 import { setResearchView, setUnits, useResearchView, useUnits } from "../../lib/prefs";
 import { ICC_ELBOW_SENTENCE } from "../../lib/vocabulary";
-import { Button, Disclosure, ErrorState, Segmented, Skeleton, Switch, cx } from "../../ui";
+import { APP_NAME, Button, Disclosure, ErrorState, Segmented, Skeleton, Switch, cx } from "../../ui";
 import { SettingsCard } from "./SettingsCard";
 
 export function UnitsSection() {
@@ -133,7 +133,7 @@ export function AboutSection() {
   const h = useHealth();
   return (
     <div className="flex flex-col gap-4">
-      <SettingsCard title="About" description="SportsPostureAnalysis Studio: fast-bowling video analysis that runs on your own computer.">
+      <SettingsCard title="About" description={`${APP_NAME} is a fast-bowling video studio that runs on your own computer.`}>
         <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-base">
           <dt className="text-ink-3">Version</dt>
           <dd className="text-ink-1 tabular">{h.data?.version ?? "Unknown while the studio is offline"}</dd>

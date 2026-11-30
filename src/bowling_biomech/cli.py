@@ -196,7 +196,7 @@ def serve_studio(
 ) -> None:
     """Run the studio server (API plus the built web UI). Samples are added in the background on first start."""
     root = _prepare_studio_env(host, data_dir, gpu_worker_url)
-    console.print(f"[bold cyan]Studio at http://{host}:{port}[/bold cyan]  (data: {root})")
+    console.print(f"[bold cyan]Seam studio at http://{host}:{port}[/bold cyan]  (data: {root})")
     _run_studio_server(host, port)
 
 
@@ -232,7 +232,7 @@ def studio(
             )
     url_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     url = f"http://{url_host}:{port}/"
-    console.print(f"[bold green]Studio ready at {url}[/bold green]  (data: {root})")
+    console.print(f"[bold green]Seam studio ready at {url}[/bold green]  (data: {root})")
     if open_browser:
         import threading
         import webbrowser

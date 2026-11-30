@@ -9,7 +9,7 @@ import { formatDate, formatMetric } from "../../lib/format";
 import { unitsStore } from "../../lib/prefs";
 import type { DeliveryDetail, MetricEstimate } from "../../lib/types";
 import { ICC_ELBOW_SENTENCE } from "../../lib/vocabulary";
-import { THEME_TOKENS, TYPE, toast } from "../../ui";
+import { APP_NAME, THEME_TOKENS, TYPE, drawLogo, toast } from "../../ui";
 import { eventFramesOf } from "../workbench/WorkbenchContext";
 import { drawCropped, frameImageUrl, loadImage } from "../workbench/inspector/frames";
 import { bowlerBox, focusOf, isMeasured, keyMetrics } from "../workbench/inspector/model";
@@ -97,18 +97,12 @@ export async function renderShareImage({ detail, format, name }: ShareCardInput)
   const speed = ball && ball.status === "measured" && isMeasured(ball.speed_kmh) ? ball.speed_kmh : null;
   const numbers = keyMetrics(detail, focus?.metricKey ?? null, speed ? 2 : 4);
 
-  // Header (decorative, may sit outside the safe area): the triangle mark and the studio name.
-  ctx.fillStyle = t.glyph;
-  ctx.beginPath();
-  ctx.moveTo(M, 90);
-  ctx.lineTo(M + 40, 90);
-  ctx.lineTo(M + 20, 56);
-  ctx.closePath();
-  ctx.fill();
+  // Header (decorative, may sit outside the safe area): the mark and the studio name.
+  drawLogo(ctx, M, 51, 44, t.glyph, t.bg0);
   ctx.fillStyle = t.ink1;
-  ctx.font = `500 30px ${FONT}`;
+  ctx.font = `500 32px ${FONT}`;
   ctx.textBaseline = "middle";
-  ctx.fillText("SportsPosture", M + 56, 73);
+  ctx.fillText(APP_NAME, M + 58, 74);
   ctx.fillStyle = t.ink3;
   ctx.font = `400 26px ${TYPE.mono}`;
   ctx.textAlign = "right";

@@ -15,8 +15,8 @@ export interface TriangleProps {
 }
 
 /**
- * The black triangle (spec 3.5): the wordmark icon, the terminal prompt, the playhead, the peak marker and
- * the disclosure marker. Filled, never outlined, in the glyph colour (black on paper, white in a stage scope).
+ * The small black triangle (spec 3.5): the terminal prompt, the playhead, the peak marker and the disclosure
+ * marker. Filled, never outlined, in the glyph colour (black on paper, white in a stage scope).
  */
 export function Triangle({ size = 12, direction = "up", className, label }: TriangleProps) {
   const deg = typeof direction === "number" ? direction : ROTATE[direction];

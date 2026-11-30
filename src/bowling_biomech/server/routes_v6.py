@@ -1308,7 +1308,7 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
             with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr(
                     "README.txt",
-                    "SportsPostureAnalysis data export\n\n"
+                    "Seam data export\n\n"
                     f"Bowler: {prof['name']} ({prof['bowling_arm']}-arm, {prof['age_band']})\nExported: {store.utc_now()}\n"
                     f"Engine {ENGINE_VERSION}, fact sheet schema {SCHEMA_VERSION}, API {API_VERSION}.\n\n"
                     "metrics/<key>.csv: one row per ball with the value, its 95% interval, how the interval was formed and, "
