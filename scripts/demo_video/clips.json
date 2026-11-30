@@ -1,0 +1,50 @@
+{
+  "about": "The public clips the demo film is cut from. None of them is in this repository: fetch_clips.py downloads and trims them. They belong to their owners, so ask before you publish anything made from them.",
+  "pro": {
+    "bowler": "Brett Lee",
+    "height_m": 1.87,
+    "session": "Slow-motion study (public clip)",
+    "clips": [
+      {
+        "stem": "lee_side",
+        "label": "Slow-motion study, from the side",
+        "youtube": "GVRcLqCRV1M",
+        "source": "Kolkata Knight Riders, \"BRETT LEE: A SLOW MOTION STUDY\", YouTube, 2013",
+        "height": 1080,
+        "cut_s": [34.72, 46.32],
+        "events_note": "The three moments were nudged by hand to where the frames show them (the automatic picks were 135, 249 and 270). The 480 fps capture rate is the pipeline's own estimate, accepted through the page; the source does not state it.",
+        "events": { "bfc": 143, "ffc": 226, "br": 277 }
+      }
+    ]
+  },
+  "club": {
+    "bowler": "Arjun Rao",
+    "bowler_note": "A made-up name for the demo. The clips are side-on slow-motion net videos from the YouTube channel \"Gaurav\" (2023).",
+    "capture_fps": 240,
+    "height": 720,
+    "compare_first": "Ball 4",
+    "sessions": [
+      {
+        "title": "Club nets",
+        "clips": [
+          { "stem": "net_nFXjpEJczys", "youtube": "nFXjpEJczys", "frames": [0, 150] },
+          { "stem": "net_3hKPwZ3xu6Y", "youtube": "3hKPwZ3xu6Y", "frames": [0, 172] },
+          { "stem": "net_3e4fUtM0Rzk", "youtube": "3e4fUtM0Rzk", "frames": [0, 149] },
+          { "stem": "net_A1_wbGjiqBI", "youtube": "A1_wbGjiqBI", "frames": [0, 184] },
+          { "stem": "net_Amy6hJlsr5A", "youtube": "Amy6hJlsr5A", "frames": [2, 204] }
+        ]
+      },
+      {
+        "title": "Club nets, retest",
+        "clips": [
+          { "stem": "net_74JqmHJIGfY", "youtube": "74JqmHJIGfY", "frames": [0, 161] },
+          { "stem": "net_UiAz0zUovYQ", "youtube": "UiAz0zUovYQ", "frames": [25, 224] },
+          { "stem": "net_u5AU0Zv6Qnk", "youtube": "u5AU0Zv6Qnk", "frames": [0, 162] },
+          { "stem": "net_0jeR_DQeUfg", "youtube": "0jeR_DQeUfg", "frames": [0, 180] },
+          { "stem": "net_FXGqXg5PkZ0", "youtube": "FXGqXg5PkZ0", "frames": [0, 151] }
+        ]
+      }
+    ],
+    "live": { "stem": "ball_11", "label": "Ball 11", "youtube": "kaHTRKZkV8g", "frames": [0, 194] }
+  }
+}

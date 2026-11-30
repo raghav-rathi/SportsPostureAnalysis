@@ -1,0 +1,9 @@
+{
+  "name": "seam-demo-video",
+  "private": true,
+  "type": "module",
+  "description": "Capture and render steps for the Seam demo film. See README.md.",
+  "dependencies": {
+    "puppeteer-core": "^24.0.0"
+  }
+}
