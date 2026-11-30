@@ -59,7 +59,7 @@ The semantic token names from v6 stay, so components keep their class names. Val
 | `--scrim` | `rgba(23,23,23,0.4)` | Dialog backdrop |
 | `--video-bg` | `#171717` | The video stage (the one inverted surface) |
 
-Pure black `#000000` is only for the triangle glyph and logo marks.
+Pure black `#000000` is only for the triangle glyph. The Seam mark is ink `#171717` on paper, or paper on ink (`docs/brand/README.md`).
 
 Data marks on paper (charts, schematics, figures):
 
@@ -154,7 +154,8 @@ Rules:
 - **Disclosure.** A text button with the triangle glyph (points right, rotates down) that opens detail in place. Used for "Evidence", "How this is measured" and "More ways".
 - **Terminal panel.** White, ring, mono 12 to 13 px. A running line starts with a black triangle, a finished line with a green check. Used for analysis progress and capture checks.
 - **Steps.** A row of numbered mono stamps (`01`, `02`, ...) joined by a hairline; done steps get a green check, the current step is `#171717`, later steps `#8f8f8f`.
-- **Triangle.** The black triangle is the wordmark icon, the terminal prompt, the timeline playhead, the peak marker in charts and the disclosure marker. Always `#000000`, never outlined.
+- **Logo.** The Seam mark (a ball with four stitches across its seam) and the word "Seam" sit in the top bar, the phone header, the browser tab, share images and reports. One component, `ui/Logo.tsx`, holds the geometry and the name. Until EXP-016 the wordmark was a black triangle and the name was "SportsPosture".
+- **Triangle.** The black triangle is the terminal prompt, the timeline playhead, the peak marker in charts and the disclosure marker. Always `#000000`, never outlined. It is no longer the logo.
 - **Icons.** lucide, 16 px, stroke 1.5. An icon is never the only label unless it is one of play, pause, close, search, more, back.
 - **Charts.** Hairline grid, mono 11 px tick labels in `#666666`, ink series. The latest ball or the highlighted series is green. A published range is a `#f2f2f2` band with a dashed `#c9c9c9` edge.
 - **Motion.** 120, 200 and 320 ms, unchanged. Honour reduced motion.
@@ -192,7 +193,7 @@ Four places, in the order a bowler uses them.
 64 px, sticky, `#fafafa` at 94% with a 20 px backdrop blur (at 80% a photo scrolling under the bar bled its colour into the paper). No bottom border at rest; a hairline appears once the page has scrolled.
 
 ```
-▲ SportsPosture   Home  Balls  Improve  Progress          (SB Sample bowler ▾)  ⌕  ?  ⚙   [ Analyse a ball ]
+(mark) Seam   Home  Balls  Improve  Progress          (SB Sample bowler ▾)  ⌕  ?  ⚙   [ Analyse a ball ]
 ```
 
 - Nav items: 14 px, `#666666`; the current place is `#171717`.
@@ -201,7 +202,7 @@ Four places, in the order a bowler uses them.
 
 ### 4.2 Phone (under 768 px)
 
-- Header 52 px: triangle, page title, bowler avatar (opens the bowler menu, with Squad, Help and Settings).
+- Header 52 px: the Seam mark, page title, bowler avatar (opens the bowler menu, with Squad, Help and Settings).
 - Bottom tab bar: Home, Balls, Analyse (centre, filled circle), Improve, Progress.
 
 ### 4.3 Page template
@@ -444,7 +445,7 @@ The guide joined to one ball.
      "drills": [{"id": "front_leg_wall_block", "title": "...", "level": 1, "body_area": "front leg"}],
      "self_check": null}
   ],
-  "next": {"kind": "set_focus | practise | retest | refilm", "title": "...", "body": "...", "checkpoint_id": "...", "drill_id": null}
+  "next": {"kind": "set_focus | practise | retest | refilm | set_fps", "title": "...", "body": "...", "checkpoint_id": "...", "drill_id": null}
 }
 ```
 

@@ -26,7 +26,8 @@ Open `#/dev/ui` (not in the nav) to see every primitive and chart, plus a strip 
 - Actions: `Button` (primary is the one filled ink button per screen; secondary, ghost, danger; `pill`), `LinkButton`, `IconButton`, `IconLink`, `Segmented`, `Toggle`, `Switch`.
 - Inputs: `Input`, `Textarea`, `Select`, `Combobox`, `Slider`, `NumberStepper`, `Checkbox`, `RadioGroup`. Short noun labels ("Date", "Balls bowled") are mono eyebrows; a label that is a question or longer than three words is set in Geist Sans as written. `labelStyle="eyebrow" | "sentence"` forces either. Segmented options, tabs and section tabs are at least 44 px on touch.
 - Containers: `Card` (`inverted` for the single most important thing on a screen, at most one), `CardHeader`, `Section` (`eyebrow`), `Tabs` (underline), `Accordion`, `Disclosure` ("Evidence", "How this is measured", "More ways"). Use a `border-t border-line-1` hairline instead of a card inside a card.
-- Page structure: `Eyebrow`, `PageHeader`, `PageTabs` (underline link tabs), `Steps` (01, 02 stamps), `Terminal` (running, done, pending, failed lines; the ticking `meta` is not announced), `Triangle`.
+- Page structure: `Eyebrow`, `PageHeader`, `PageTabs` (underline link tabs), `Steps` (01, 02 stamps), `Terminal` (running, done, pending, failed lines; the ticking `meta` is not announced), `Triangle` (prompt, playhead and disclosure marker; not the logo).
+- Brand: `Logo` (the Seam mark; pass `label` when it stands alone), `APP_NAME`, and `drawLogo(ctx, x, y, size, ink, paper)` for canvas images such as share cards. `app/Wordmark` sets the mark beside the name. The geometry lives in `ui/Logo.tsx` and nowhere else; the spec is `docs/brand/README.md`.
 - Overlays share one layer manager: `Menu`, `Popover`, `Tooltip` (ink), `Dialog`, `Sheet`. Feedback: `toast`, `Skeleton`, `Spinner`, `ProgressBar`, `EmptyState`, `ErrorState`. Identity: `Avatar`, `ArmBadge`, `Kbd`, `Tag` (mono pill).
 
 ## Honesty primitives

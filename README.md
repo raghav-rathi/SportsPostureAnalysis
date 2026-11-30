@@ -1,10 +1,18 @@
-# SportsPostureAnalysis
+# Seam
 
-A local-first studio for analysing cricket fast bowling from phone video. It tracks the bowler in 3D, finds the key moments of the action, measures what the camera can honestly see, and shows every number with its likely range. When a number can't be measured from the clip, it says why and how to film it next time.
+Seam is a local-first studio for analysing cricket fast bowling from phone video. It tracks the bowler in 3D, finds the key moments of the action, measures what the camera can honestly see, and shows every number with its likely range. When a number can't be measured from the clip, it says why and how to film it next time.
 
-> **Project ledger:** [AGENTS.md](AGENTS.md) holds the engineering rules, the scientific guardrails and the experiment ledger (EXP-001 to EXP-015), updated after every experiment, audit and change.
+The repository and the Python package keep their earlier names, `SportsPostureAnalysis` and `bowling_biomech`. The name and the mark are explained in [docs/brand/README.md](docs/brand/README.md).
 
-![Studio v7 ball review: a real side-on net clip, one step of the guided review open beside the video](docs/figures/studio_v7_review.png)
+> **Project ledger:** [AGENTS.md](AGENTS.md) holds the engineering rules, the scientific guardrails and the experiment ledger (EXP-001 to EXP-016), updated after every experiment, audit and change.
+
+![Seam ball review: a real side-on net clip, the front-foot landing step of the guided review open beside the video](docs/figures/seam_review.jpg)
+
+## Demo film
+
+A two-minute film walks through the studio on real clips: a slow-motion delivery by Brett Lee, then a second bowler's net sessions from upload to retest. Every screen in it is the running app, and every number is what the pipeline returned. The film itself is not in the repository. [scripts/demo_video/](scripts/demo_video/README.md) makes it, lists what was staged and carries the rights note for the footage.
+
+![Six scenes from the demo film](docs/figures/seam_demo_scenes.jpg)
 
 ## Studio v7 "Paper"
 
@@ -53,21 +61,21 @@ Design and build contract: [docs/studio_v7_design.md](docs/studio_v7_design.md).
   - No streaks.
 - **Coach a squad.** A bowler grid with weekly status, focus and real changes, plus drill assignment, share links, a printable report, share cards and a 9:16 reel.
 
-| Home on first run | Learn the action |
+| Home (the next step for a returning bowler) | Learn the action |
 |---|---|
-| ![Home](docs/figures/studio_v7_home.png) | ![Learn the action](docs/figures/studio_v7_learn.png) |
+| ![Home](docs/figures/seam_home.png) | ![Learn the action](docs/figures/seam_learn.png) |
 
 | A lesson | The plan |
 |---|---|
-| ![Lesson](docs/figures/studio_v7_lesson.png) | ![Plan](docs/figures/studio_v7_plan.png) |
+| ![Lesson](docs/figures/seam_lesson.png) | ![Plan](docs/figures/seam_plan.png) |
 
 | 3D view | Compare |
 |---|---|
-| ![3D](docs/figures/studio_v7_3d.png) | ![Compare](docs/figures/studio_v7_compare.png) |
+| ![3D](docs/figures/seam_3d.png) | ![Compare](docs/figures/seam_compare.jpg) |
 
 On a phone (Home, a review step, a lesson, the plan):
 
-![Studio v7 on a phone: Home, a review step, a lesson and the plan](docs/figures/studio_v7_mobile.png)
+![Seam on a phone: Home, a review step, a lesson and the plan](docs/figures/seam_mobile.png)
 
 ## How the numbers stay honest
 
@@ -158,6 +166,8 @@ bowling-biomech analyze path/to/clip.mp4 --bowling-arm right --pitch-length 20.1
 - [docs/studio_server.md](docs/studio_server.md): running the studio server.
 - [docs/independent_audit_and_improvements.md](docs/independent_audit_and_improvements.md): the EXP-007 audit.
 - [docs/research_report.md](docs/research_report.md): the original biomechanics research report.
+- [docs/brand/README.md](docs/brand/README.md): the name, the mark and the wordmark.
+- [scripts/demo_video/README.md](scripts/demo_video/README.md): how the demo film is made and what in it was staged.
 
 ## Licences and notes
 
@@ -165,3 +175,4 @@ bowling-biomech analyze path/to/clip.mp4 --bowling-arm right --pitch-length 20.1
 - **MediaPipe Tasks Vision:** Apache-2.0. Its model loads from Google's CDN, and only in Live camera.
 - **Ball flight:** the studio deliberately avoids fitting a 3D ball trajectory through the camera projection over many detections. US patent 11,615,540 B2 claims that method. This is a risk note, not legal advice.
 - **Public sample clips:** used locally for research only and never committed.
+- **Demo film footage:** the clips (Kolkata Knight Riders; the YouTube channel "Gaurav") are fetched locally by `scripts/demo_video/fetch_clips.py` and never committed. The figures in `docs/figures/` show single frames from them, as earlier figures showed frames from the sample clips. Ask the owners before publishing the film.

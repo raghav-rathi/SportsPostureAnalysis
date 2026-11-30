@@ -36,7 +36,7 @@
 
 ## 2. Repository Architecture (`SportsPostureAnalysis`)
 
-Current flagship module: **Cricket Fast-Bowling Analysis Studio v7 "Paper"** (`src/bowling_biomech/` + `web/`, fast and fast-medium pace bowlers, left and right arm; spin bowling deferred). Build contracts: `docs/studio_v7_design.md` for the interface and the Improve section, `docs/studio_v6_product_spec.md` for everything v7 did not change. Research: `docs/research_landscape_v6.md`.
+Current flagship module: **Seam**, the cricket fast-bowling analysis studio (Studio v7 "Paper" interface; `src/bowling_biomech/` + `web/`, fast and fast-medium pace bowlers, left and right arm; spin bowling deferred). Build contracts: `docs/studio_v7_design.md` for the interface and the Improve section, `docs/studio_v6_product_spec.md` for everything v7 did not change, `docs/brand/README.md` for the name and the mark. Research: `docs/research_landscape_v6.md`. The repository, the Python package and internal identifiers (`~/.sportsposture`, `X-SPA-Token`, `spa.v6.*` storage keys) keep their old names.
 
 | Component | Path | Responsibility |
 |---|---|---|
@@ -51,36 +51,38 @@ Current flagship module: **Cricket Fast-Bowling Analysis Studio v7 "Paper"** (`s
 | Stage 6 | `stage6_coach_copilot.py`, `stage6_stroboscopic.py`, `stage6_visualizer.py`, `stage6_coach_llm.py` | Grounded copilot (one answer per clause, numbers only through placeholders, medical and ICC refusals), strobe images, reels, reports |
 | Studio server | `src/bowling_biomech/server/` (`app.py`, `db.py`, `recompute.py`, `video_proxy.py`, `jobs.py`, `uploads.py`, `security.py`, `errors.py`, `routes_v6.py`, `store_v6.py`, `thumbnails.py`) | Local-first FastAPI plus SQLite: per-install token, host and origin checks, persisted 202 jobs, staged uploads with early size checks, safe upserts so notes survive recompute, read-only idempotent sample seeding, gzip and immutable asset caching, the v6 API (library, sessions, baseline, events, ball, thumbnails, dictionary, drills, plan, profile, squad, share links, exports, live sessions, voice-overs, recently deleted, radar field log, confirm-fps), and the v7 additions (`/api/learn/guide`, `/api/deliveries/{id}/review`, self-checks under `/api/deliveries/{id}/checks/`, `/api/bowlers/{id}/next-step`) |
 | GPU worker | `src/bowling_biomech/gpu_worker/worker.py` | Background model load (503 until warm), inference in a thread behind one lock, JSON errors, code-versioned bounded cache, frame-list contract with the studio, anchor frame |
-| Frontend | `web/src/` (`app/`, `ui/`, `lib/`, `features/{home,library,session,workbench,three,compare,progress,improve,workload,squad,capture,report,share,settings,help,shared}`) | Studio v7 "Paper" design system (one Vercel-style monochrome theme on semantic tokens, Geist Sans and Geist Mono, a `stage` scope for controls and drawing over video), honesty primitives (`MetricValue`, `IntervalBar`, `StatusBadge`, `Refusal`, `ChangeBadge`), page primitives (`PageHeader`, `PageTabs`, `Disclosure`, `Steps`, `Terminal`), hash router with real links, a top bar with four places (Home, Balls, Improve, Progress), TanStack Query data layer, scoped keymap, one-clock playback, the ball page (video with overlays and joint-anchored drawings, 3D view, guided review, numbers, ball flight, notes and voice-over, charts), Improve (plan, Learn the action, drills), compare with time-warp, progress and bowling load, squad, Analyse a ball (upload, live camera with MediaPipe framing, net session, two phones, delay mirror, film guide), reports, share links, settings, help |
+| Frontend | `web/src/` (`app/`, `ui/`, `lib/`, `features/{home,library,session,workbench,three,compare,progress,improve,workload,squad,capture,report,share,settings,help,shared}`) | Studio v7 "Paper" design system (one Vercel-style monochrome theme on semantic tokens, Geist Sans and Geist Mono, a `stage` scope for controls and drawing over video), the Seam mark and name (`ui/Logo.tsx` with `drawLogo` for share images, `app/Wordmark.tsx`), honesty primitives (`MetricValue`, `IntervalBar`, `StatusBadge`, `Refusal`, `ChangeBadge`), page primitives (`PageHeader`, `PageTabs`, `Disclosure`, `Steps`, `Terminal`), hash router with real links, a top bar with four places (Home, Balls, Improve, Progress), TanStack Query data layer, scoped keymap, one-clock playback, the ball page (video with overlays and joint-anchored drawings, 3D view, guided review, numbers, ball flight, notes and voice-over, charts), Improve (plan, Learn the action, drills), compare with time-warp, progress and bowling load, squad, Analyse a ball (upload, live camera with MediaPipe framing, net session, two phones, delay mirror, film guide), reports, share links, settings, help |
 | Orchestration | `src/bowling_biomech/pipeline.py`, `cli.py` | One shared analysis path for the CLI and the studio (`finalize_pose_cache`, `recompute_delivery_cpu`); Typer CLI (`analyze`, `studio`, `serve-studio`, `serve-gpu-worker`, `fuse`) |
 | Metrology and tests | `validation/`, `tests/`, `src/bowling_biomech/synthetic_ground_truth.py`, `src/bowling_biomech/sample_ball_flight.py` | Synthetic and v5 benchmarks, an independent benchmark that shares no formulas with the extractor (`run_independent_benchmark.py`, `independent_bowling_generator.py`), a real-clip regression harness with ground truth for 20 public clips (`real_clip_regression.py`, `real_clips_gt.json`), pytest suite with `tests/test_v6_*.py` and `tests/test_v7_learn.py`, real-clip fixtures in `tests/fixtures/*.npz` |
-| Research and reports | `docs/studio_v7_design.md`, `docs/research_landscape_v6.md`, `docs/studio_v6_product_spec.md`, `docs/studio_server.md`, `docs/research_report.md`, `docs/independent_audit_and_improvements.md`, `docs/figures/`, `docs/results/` | The v7 design and build spec, consolidated research and feature matrix, the v6 spec (still the contract for what v7 did not change), server guide, earlier reports, figures and JSON results (`docs/results/v6/`) |
+| Demo film | `scripts/demo_video/` | The demo film made from the running app: the clip list and fetcher (`clips.json`, `fetch_clips.py`), scratch-studio seeding through the upload API (`seed_demo.py`), Puppeteer shots of real app states (`capture.mjs`, `make_film.mjs`), the film as a page that draws any frame from its number (`compose/`), the frame renderer (`render.mjs`) and a music bed built from sines (`music.py`). Output goes to `outputs/demo/` and is never committed |
+| Research and reports | `docs/studio_v7_design.md`, `docs/research_landscape_v6.md`, `docs/studio_v6_product_spec.md`, `docs/studio_server.md`, `docs/brand/README.md`, `docs/research_report.md`, `docs/independent_audit_and_improvements.md`, `docs/figures/`, `docs/results/` | The v7 design and build spec, consolidated research and feature matrix, the v6 spec (still the contract for what v7 did not change), server guide, the brand sheet, earlier reports, figures and JSON results (`docs/results/v6/`) |
 | Audit diagnostics (EXP-007) | `validation/audit_*.py`, `docs/independent_audit_and_improvements.md` | Earlier audit scripts and report |
 
 ---
 
-## 3. Current Verified Baseline Snapshot (`v10`, Studio v7 "Paper", EXP-015)
+## 3. Current Verified Baseline Snapshot (`v10.1`, Seam, Studio v7 "Paper", EXP-016)
 
-EXP-015 changed the interface, the teaching content and the server's read endpoints. The analysis pipeline (Stages 0 to 4) is unchanged since EXP-014, so the benchmark and real-clip numbers below are from that cycle and were not re-run.
+EXP-016 renamed the product to Seam, fixed two bugs and added the tooling for a demo film. EXP-015 changed the interface, the teaching content and the server's read endpoints. The analysis pipeline (Stages 0 to 4) is unchanged since EXP-014, so the benchmark and real-clip numbers below are from that cycle and were not re-run.
 
-- **Backend tests (`pytest -q`):** 313 passed in 136 s.
+- **Backend tests (`pytest -q`):** 313 passed in 157 s.
   - Covers the non-circular right- and left-arm kinematics tests, the v5 modules, and every `tests/test_v6_*.py` file: uncertainty, geometry, evaluator, server, API, ball, samples, tracking, robustness, calibration fixes, front- and back-foot landing timing, server review.
-  - `tests/test_v7_learn.py` (18 tests) covers the action guide, the guided ball review, self-checks, the next step, the plan focus source, and wording: every guide and review sentence passes the copilot verifier, reasons fit the clip's own view, and the ICC elbow verdict can never be a checkpoint or a focus (self-checks are keyed by checkpoint, so it cannot be one of those either).
+  - `tests/test_v7_learn.py` (18 tests) covers the action guide, the guided ball review, self-checks, the next step, the plan focus source, and wording: every guide and review sentence passes the copilot verifier, reasons fit the clip's own view, and the ICC elbow verdict can never be a checkpoint or a focus (self-checks are keyed by checkpoint, so it cannot be one of those either). A slow-motion ball held only for its frame rate gets `set_fps`, never a refilm (EXP-016).
   - Samples are seeded once per test session.
 - **Frontend (`cd web && npm run build`):**
-  - 0 TypeScript errors. Initial JS 291.8 kB raw, 93.0 kB gzip. CSS 13.1 kB gzip.
-  - Lazy route chunks; the ball page is 45.5 kB gzip.
+  - 0 TypeScript errors. Initial JS 292.3 kB raw, 93.3 kB gzip. CSS 13.1 kB gzip.
+  - Lazy route chunks; the ball page is 45.7 kB gzip.
   - The 3D viewer is 242.5 kB gzip and lazy. That is over the 220 kB target, because React Three Fiber registers all of three.js.
   - MediaPipe Tasks Vision is 43.4 kB gzip, loaded only in Live camera.
   - Geist Sans and Geist Mono are bundled (no network request for fonts).
-- **Browser QA** on the production build served by the studio, 53 routes at 1440x900 and 390x844:
-  - 0 console errors, no error screens, no horizontal overflow.
+- **Browser QA** on the production build served by the studio, at 1440x900 and 390x844:
+  - EXP-016, after the rename, on the demo studio: 25 routes (50 loads) with 0 console errors, 0 failed API calls, no error screen and no horizontal overflow. Every tab title ends in "· Seam" and no page shows "SportsPosture". The share card, the story image and a sample card were downloaded and checked by eye.
+  - EXP-015, 53 routes: 0 console errors, no error screens, no horizontal overflow. The checks below are from that pass and were not repeated in EXP-016.
   - A computed-style audit of every visible element outside the video stage: no font weight over 500, no corner over 6 px on a rectangle, no drop shadow, no font other than Geist, no colour outside the neutral scale and the one green.
   - One filled button per screen on every route except the component gallery.
   - A scripted first-run flow: Home, one click to a sample review, six steps with N, a "Needs work" mark, "Make this my focus", then Home and the plan showing that focus. 0 errors.
   - A real upload through the v7 pages, on a scratch data folder with the GPU engine: add a bowler from the sample notice, upload a real 25 fps clip filmed from behind, analysis done in 14 s with the six-line log, open the review, six steps, then Home with the next step for that bowler. 0 errors.
-  - Figures: `docs/figures/studio_v7_{review,home,learn,lesson,plan,3d,compare,mobile}.png`.
-- **Studio v7 in one paragraph:** one "Paper" theme; four places (Home, Balls, Improve, Progress) plus "Analyse a ball"; a guided review of every ball in six steps; Improve with six lessons, 25 drills, one focus and a retest; "Your eye" self-checks stored apart from measurements; every v6 tool still reachable and every v6 URL still resolving.
+  - Figures: `docs/figures/seam_{review,home,learn,lesson,plan,3d,compare,mobile}` (EXP-016, the new brand on the demo data), `seam_logo.png` and `seam_demo_scenes.jpg`. The EXP-015 set `studio_v7_*.png` still shows the old triangle wordmark.
+- **Seam (Studio v7) in one paragraph:** one "Paper" theme; four places (Home, Balls, Improve, Progress) plus "Analyse a ball"; a guided review of every ball in six steps; Improve with six lessons, 25 drills, one focus and a retest; "Your eye" self-checks stored apart from measurements; every v6 tool still reachable and every v6 URL still resolving.
 - **Honest intervals:**
   - Literature accuracy floors cover 73 metrics, and no constant is fitted to a benchmark.
   - Same-setup comparisons use `sigma_random`. Verdicts come only from `verdict()`.
@@ -106,6 +108,8 @@ EXP-015 changed the interface, the teaching content and the server's read endpoi
   - Side-on 240 fps clip in a 30 fps container: upload (202), then done in 58 s, with slow motion detected from content (240 fps, confidence 0.97). After `confirm-fps`, 22 of 67 metrics were reported with intervals, and notes survived an event edit.
   - Steyn behind the bowler: two-wicket calibration (camera 1.42 m high). The ball speed was honestly refused because the camera pans.
 - **Synthetic simulated-ball sample:** 131 km/h, likely 121 to 141 (true 132), and length 7.61 m, likely 6.51 to 8.70 (true 7.0).
+- **Demo film** (`outputs/demo/seam_demo.mp4`, not in git; made by `scripts/demo_video/`): 124.45 s at 1920x1080 and 30 fps, 16 scenes. Every screen is a capture of the running app and every number is the pipeline's. `seed_demo.py` rebuilds the demo studio with identical numbers from the same clip files.
+- **GPU engine (lab server): down since 01:22 EST on 2026-11-30.** GPU1 fell off the PCI bus while the worker was running a clip, and the driver asks for a node reboot. The worker still reports `warm`, but any clip not already in its cache fails with a CUDA error; cached clips still go through. The server needs a reboot by its admin.
 
 ---
 
@@ -521,6 +525,44 @@ EXP-015 changed the interface, the teaching content and the server's read endpoi
   - docs, figures and ledger: `5eb4800`;
   - wording fixes from the real upload: `281a31b`;
   - plus the ledger update that records them.
+
+### EXP-016 — Seam: new name and mark, a demo film made from the real app, and two fixes found on the way (`v10.1`)
+- **Date:** 2026-11-30
+- **Goal / Hypothesis:** The owner asked to drop the triangle logo and the "SportsPosture" name for a better name with its own logo, then for a one-to-two-minute demo film of every feature, using a good bowler's video analysed by the app.
+- **Modifications:**
+  - **Name and mark.** The product is now **Seam**: the seam of a cricket ball, the seam bowlers it is built for, and the seam where the camera's numbers meet the coach's eye. The mark is an ink disc with four round-capped stitches cut out of it (`docs/brand/`, `docs/figures/seam_logo.png`).
+    - `web/src/ui/Logo.tsx` holds the geometry, the `Logo` component, `drawLogo` for canvas images and `APP_NAME`. The top bar, the phone header, tab titles ("<page> · Seam"), the favicon, share images, Settings, the API title, export headers and the CLI start lines use it.
+    - The triangle stays as the terminal prompt, the playhead and the disclosure marker. It is no longer the logo.
+    - Unchanged on purpose: the repository name, the `bowling_biomech` package, `~/.sportsposture`, `X-SPA-Token` and the `spa.v6.*` storage keys, so existing installs keep working.
+    - The "Paper" theme is unchanged. The owner's "theme behind sports posture analysis" was read as the brand, not the design system.
+  - **Fix: a slow-motion clip no longer dead-ends.** A clip refused only because its slow-motion frame rate was unconfirmed showed a refusal, and its review and Home both said "Film this ball again", although one answer unlocks it. Now the ball page asks "One question before the analysis" with the frame-rate choices (`UnusablePanel.tsx`, `FpsPrompt`), and the review's `next` and the bowler's next step are `set_fps`, linking to the ball (`routes_v6.py`). Test: `test_unusable_ball_review_refuses_with_no_steps`.
+  - **Fix: compare timecode.** The compare page printed container time, 8 times too long for a 240 fps clip in a 30 fps file. It now prints time from front-foot landing, like the ball page (`ComparePage.tsx`).
+  - **Demo film tooling (`scripts/demo_video/`).** `clips.json` and `fetch_clips.py` (the public clips and their cuts), `seed_demo.py` (a scratch studio filled through the upload API, with four weeks of bowling), `capture.mjs` and `make_film.mjs` (Puppeteer shots of the running app: 48 stills and four frame sequences), `compose/` (the film as a page that draws any frame from its number), `render.mjs` and `music.py` (a music bed built from sines, so it is free to use). The README gives the steps, what was staged and the rights note.
+  - **Docs.** README (title, a demo film section, new screenshots `docs/figures/seam_*`), `docs/studio_v7_design.md` (logo and `set_fps`), `docs/studio_server.md` (`set_fps`), `web/src/ui/README.md` (Logo).
+- **Results:**
+  - `pytest -q`: 313 passed in 157 s.
+  - `npm run build`: 0 TypeScript errors. Initial JS 292.3 kB raw, 93.3 kB gzip (was 93.0); CSS 13.1 kB gzip; ball page 45.7 kB gzip; 3D chunk 242.5 kB gzip.
+  - Browser sweep on the demo studio: 25 routes at 1440x900 and 390x844, 50 loads, 0 console errors, 0 failed API calls, no error screen, no horizontal overflow, every tab title ends in "· Seam", no "SportsPosture" text. Share card, story image and sample card downloaded and checked by eye.
+  - **The film:** `outputs/demo/seam_demo.mp4` (not in git), 124.45 s, 1920x1080 at 30 fps, H.264 CRF 17 with AAC 192 kb/s, 37.2 MB, 16 scenes.
+    - Footage: Brett Lee's slow-motion net delivery (Kolkata Knight Riders, 2013) for the opening, the frame-rate question and 3D; ten public side-on 240 fps net balls of one bowler (YouTube channel "Gaurav", 2023) under a made-up name, plus an eleventh that the capture script uploaded through the page while it filmed.
+    - Numbers on screen, all from the pipeline: Lee analysed in 20 s; Ball 11 in 9.5 s on its first run (the filmed run was a 5.5 s cache hit); its review 5 too uncertain, 3 with no reference, 6 not measured; front knee at landing 154°, likely 130 to 178°; Ball 4 against Ball 11, back-foot to front-foot landing 166 ms against 232 ms, flagged as changed; a drawn knee angle of 151° beside the 3D 152°, likely 102 to 180°; the synthetic sample ball 131 km/h, likely 121 to 141.
+    - Staged, and said so in the film or its README: the bowler's name; the first net session moved back a week in the scratch database; Lee's 480 fps, which is the studio's own estimate accepted on screen; Lee's three moments nudged by hand by 15 to 50 ms.
+    - Paper decodes to 250, 250, 250 in the MP4. Music: -15.9 LUFS integrated, true peak -5.8 dBFS. It was checked by level and spectrum only, not by ear.
+  - Reproducibility: `seed_demo.py` rebuilt a fresh studio from the film's clip files with identical metrics (68 per ball) and moments on all ten net balls; `make_film.mjs capture --only shotNumbers` reproduced five stills pixel for pixel; `fetch_clips.py` cut the same frames (equal frame counts, mean difference under 1 of 255 levels from re-encoding).
+- **Findings & Decisions:**
+  - Making the film was a good newcomer test. Both fixes came from steps the film needed (a slow-motion clip from the internet, then Compare); the test suite had caught neither.
+  - The film is a web page rendered frame by frame, so any frame can be rendered again and text stays sharp. Two faults were fixed on the way: CSS `will-change` layers made a frame differ by a pixel depending on how it was reached, and ffmpeg read the JPEG frames as BT.601 and tagged the video BT.709 without converting, which tinted the paper (249, 250, 246). The encode now converts the colour matrix.
+  - No voice-over. The system voices sound synthetic and could not be checked by ear in this cycle, so captions carry the words.
+  - At 01:22 EST on 2026-11-30 the lab server's GPU1 fell off the PCI bus while the worker was running the first clip of a seed check; the driver marked the cards at PCI 41:00 and 42:00 "Node Reboot Required". The worker still reports `warm` but fails every uncached clip with a CUDA error, so its health check misses this state. The film was already finished, and the seed check ran on cached results. The server needs a reboot by its admin.
+  - Known limits:
+    - The share card, the report and the public share page still say "Nothing clearly needs work in what this view can measure." for a ball that settled no check (Ball 11 settled none). EXP-015 fixed that wording on the next step only.
+    - The footage belongs to its owners. It is fine for a local demo; ask before publishing. Figures in `docs/figures/` include single frames, as earlier figures did.
+    - Internal names keep the old brand (listed above), and `docs/figures/studio_v7_*.png` still show the triangle wordmark.
+- **Artifacts / Commit:** `docs/brand/`, `docs/figures/seam_{logo,review,home,learn,lesson,plan,3d,compare,mobile}.*`, `docs/figures/seam_demo_scenes.jpg`, `scripts/demo_video/`, `web/src/ui/Logo.tsx`, `src/bowling_biomech/server/routes_v6.py`, `tests/test_v7_learn.py`. Commits:
+  - rename to Seam: `c0dbcf8`;
+  - slow-motion and compare fixes: `95d49dd`;
+  - demo film tooling: `ab99be5`;
+  - plus the docs and ledger commit.
 
 ---
 
