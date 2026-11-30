@@ -1,11 +1,13 @@
 /**
  * Unusable or incomplete clip (spec 8.1, 9.5): the raw video plays, and this panel says why the ball could
- * not be analysed and how to refilm it. No body, metrics or verdicts are shown.
+ * not be analysed and how to refilm it. No body, metrics or verdicts are shown. A slow-motion clip that only
+ * waits for its frame rate gets the question with its answer buttons instead.
  */
 import { CircleAlert, Crosshair, Video } from "lucide-react";
 import { href } from "../../../app/router";
 import type { DeliveryDetail } from "../../../lib/types";
 import { Button, LinkButton, cx } from "../../../ui";
+import { FpsPrompt, fpsQuestionOf } from "../../capture/shared/FpsPrompt";
 
 export const LOST_BOWLER_PREFIX = "We lost the bowler at";
 
@@ -33,6 +35,22 @@ export function UnusablePanel({ detail, onRetrack, className }: { detail: Delive
   const fixes = refusal ? [] : (detail.fact_sheet?.capture_check?.checks ?? []).filter((c) => c.status !== "pass" && c.fix);
   const warnings = refusal ? [] : detail.fact_sheet?.events?.event_warnings ?? [];
   const lostBowler = refusal ? refusal.code === "lost_bowler" : reason.startsWith(LOST_BOWLER_PREFIX);
+  const fpsQuestion = fpsQuestionOf(detail.fact_sheet);
+  if (fpsQuestion) {
+    return (
+      <section aria-labelledby="unusable-title" className={cx("flex flex-col gap-4", className)}>
+        <div>
+          <h2 id="unusable-title" className="text-title text-ink-1">
+            One question before the analysis
+          </h2>
+          <p className="mt-2 text-base text-ink-2">
+            Timings and speeds depend on the frame rate, so the studio asks before it guesses. The clip itself is fine.
+          </p>
+        </div>
+        <FpsPrompt deliveryId={detail.delivery.id} question={fpsQuestion} primary />
+      </section>
+    );
+  }
   return (
     <section
       aria-labelledby="unusable-title"

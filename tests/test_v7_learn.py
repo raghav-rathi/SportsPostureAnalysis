@@ -393,6 +393,16 @@ def test_unusable_ball_review_refuses_with_no_steps(studio_app: Any) -> None:
     assert rv["usable"] is False and rv["steps"] == []
     assert rv["refusal"]["message"] and rv["next"]["kind"] == "refilm" and rv["next"]["body"]
     assert sum(rv["summary"]["counts"].values()) == 0
+    # A slow-motion clip that only waits for its frame rate is never sent back to be filmed again.
+    slow = _make_ball(studio_app, bid, SIDE, fs_update={
+        "usable": False, "unusable_reason": "This looks like slow motion. What frame rate was it filmed at?",
+        "metadata": {"refusal": {"code": "slow_motion_unconfirmed", "message": "This looks like slow motion. What frame rate was it filmed at?", "hint": "Pick the rate."}},
+    })
+    rv = c.get(f"/api/deliveries/{slow}/review").json()
+    assert rv["usable"] is False and rv["next"]["kind"] == "set_fps" and "film it again" in rv["next"]["body"].lower()
+    step = c.get(f"/api/bowlers/{bid}/next-step").json()
+    assert step["kind"] == "set_fps" and step["cta"] == {"label": "Set the frame rate", "route": "ball", "params": {"id": slow}}
+    _wording_ok([rv["next"]["title"], rv["next"]["body"]])
 
 
 def test_self_check_round_trip_never_changes_a_verdict(studio_app: Any) -> None:

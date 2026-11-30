@@ -162,7 +162,10 @@ export default function ComparePage() {
               key={`${aId}|${bId}|${refId}`}
               numFrames={a.data.telemetry.num_frames}
               fps={a.data.telemetry.analysis_fps}
-              frameTimesMs={a.data.telemetry.frame_pts_ms}
+              // Real time per frame, as on the ball page: a slow-motion file's own timestamps run at playback speed.
+              frameTimesMs={
+                a.data.telemetry.time_rel_ffc_ms?.length === a.data.telemetry.num_frames ? a.data.telemetry.time_rel_ffc_ms : a.data.telemetry.frame_pts_ms
+              }
               events={eventFramesOf(a.data)}
               initialFrame={eventFramesOf(a.data).ffc ?? 0}
             >

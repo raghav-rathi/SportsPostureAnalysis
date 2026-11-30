@@ -2014,7 +2014,8 @@ export interface ReviewStep {
   self_check: SelfCheck | null;
 }
 
-export type ReviewNextKind = "set_focus" | "practise" | "retest" | "refilm";
+/** `set_fps`: the clip only waits for its frame rate, answered on the ball page. */
+export type ReviewNextKind = "set_focus" | "practise" | "retest" | "refilm" | "set_fps";
 
 export interface ReviewNext {
   kind: ReviewNextKind;
@@ -2062,8 +2063,11 @@ export interface SelfCheckClearResponse {
 }
 
 export type NextStepStage = "film" | "review" | "practise" | "retest";
-/** `refilm`: the latest own ball could not be analysed, so it is filmed again before anything else. */
-export type NextStepKind = "rest" | "film_first" | "refilm" | "review_latest" | "pick_focus" | "practise" | "see_change";
+/**
+ * `refilm`: the latest own ball could not be analysed, so it is filmed again before anything else.
+ * `set_fps`: the latest own ball only waits for its frame rate.
+ */
+export type NextStepKind = "rest" | "film_first" | "refilm" | "set_fps" | "review_latest" | "pick_focus" | "practise" | "see_change";
 
 /** A link to an app route (names from the router) with its params. */
 export interface NextStepAction {

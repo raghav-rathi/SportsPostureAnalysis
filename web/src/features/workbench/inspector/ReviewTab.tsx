@@ -103,21 +103,24 @@ function UnusableReview({ review }: { review: BallReview }) {
   return (
     <div className="flex flex-col gap-8 pb-10">
       <UnusablePanel detail={detail} onRetrack={retrack ?? undefined} />
-      <section aria-labelledby="unusable-next" className="flex flex-col gap-3 border-t border-line-1 pt-6">
-        <Eyebrow strong>What next</Eyebrow>
-        <h2 id="unusable-next" className="text-title text-ink-1">
-          {review.next.title}
-        </h2>
-        <p className="text-base text-ink-2">{review.next.body}</p>
-        <div className="flex flex-wrap gap-2">
-          <LinkButton href={href.capture()} variant="secondary" size="sm">
-            Film it again
-          </LinkButton>
-          <LinkButton href={href.learn()} variant="secondary" size="sm" iconAfter={<ArrowRight size={16} strokeWidth={1.5} />}>
-            Learn what to look for
-          </LinkButton>
-        </div>
-      </section>
+      {/* A clip that only waits for its frame rate has its next step in the panel above. */}
+      {review.next.kind === "set_fps" ? null : (
+        <section aria-labelledby="unusable-next" className="flex flex-col gap-3 border-t border-line-1 pt-6">
+          <Eyebrow strong>What next</Eyebrow>
+          <h2 id="unusable-next" className="text-title text-ink-1">
+            {review.next.title}
+          </h2>
+          <p className="text-base text-ink-2">{review.next.body}</p>
+          <div className="flex flex-wrap gap-2">
+            <LinkButton href={href.capture()} variant="secondary" size="sm">
+              Film it again
+            </LinkButton>
+            <LinkButton href={href.learn()} variant="secondary" size="sm" iconAfter={<ArrowRight size={16} strokeWidth={1.5} />}>
+              Learn what to look for
+            </LinkButton>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

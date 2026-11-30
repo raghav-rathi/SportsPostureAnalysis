@@ -125,6 +125,18 @@ def _refilm_body(refusal: Dict[str, Any]) -> str:
     return "This clip could not be analysed. Open it to see what went wrong, then film the ball again."
 
 
+def _needs_frame_rate(refusal: Dict[str, Any]) -> bool:
+    """The clip is fine and only waits for its frame rate: the fix is one answer on the ball page, not a new clip."""
+    return refusal.get("code") == "slow_motion_unconfirmed"
+
+
+SET_FPS_TITLE = "Set the frame rate"
+SET_FPS_BODY = (
+    "This clip looks like slow motion. Say what frame rate it was filmed at and the studio analyses it again. "
+    "There is no need to film it again."
+)
+
+
 def same_setup(rec_a: Dict[str, Any], fs_a: BiomechanicalFactSheet, rec_b: Dict[str, Any], fs_b: BiomechanicalFactSheet) -> bool:
     """Same session and same camera view class: the shared accuracy floor cancels in a change between them."""
     return rec_a.get("session_id") == rec_b.get("session_id") and fs_a.calibration.view_class == fs_b.calibration.view_class
@@ -1614,7 +1626,11 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                 "summary": {"headline": story.headline, "capture_line": capture_line, "counts": counts,
                             "counts_line": guide.counts_line(counts), "lead": guide.review_lead(counts, usable=False)},
                 "steps": [],
-                "next": {"kind": "refilm", "title": "Film this ball again", "body": _refilm_body(refusal), "checkpoint_id": None, "drill_id": None},
+                "next": (
+                    {"kind": "set_fps", "title": SET_FPS_TITLE, "body": SET_FPS_BODY, "checkpoint_id": None, "drill_id": None}
+                    if _needs_frame_rate(refusal)
+                    else {"kind": "refilm", "title": "Film this ball again", "body": _refilm_body(refusal), "checkpoint_id": None, "drill_id": None}
+                ),
             }
         steps = guide.review_steps(
             fs, fs.bowling_arm.value == "right", _frame_url_fn(rec, fs), _box_fn(rec, fs), store.get_self_checks(st.db, rec["id"])
@@ -1749,11 +1765,17 @@ def build_v6_router(db: Any, sessions_root: Path) -> APIRouter:
                 secondary = {"label": "Watch a sample review", "route": "ball", "params": {"id": sample["id"]}}
         elif not own[0][1]["usable"]:
             bad_rec, bad = own[0]
-            stage, kind = "film", "refilm"
             refusal = bad.get("refusal") or {"message": bad.get("unusable_reason") or "", "hint": None}
-            title, body = "Film this ball again", _refilm_body(refusal)
-            cta = {"label": "Analyse a ball", "route": "capture", "params": {}}
-            secondary = {"label": "See what went wrong", "route": "ball", "params": {"id": bad_rec["id"]}}
+            if _needs_frame_rate(refusal):
+                stage, kind = "film", "set_fps"
+                title, body = SET_FPS_TITLE, SET_FPS_BODY
+                cta = {"label": SET_FPS_TITLE, "route": "ball", "params": {"id": bad_rec["id"]}}
+                secondary = {"label": "Film another ball", "route": "capture", "params": {}}
+            else:
+                stage, kind = "film", "refilm"
+                title, body = "Film this ball again", _refilm_body(refusal)
+                cta = {"label": "Analyse a ball", "route": "capture", "params": {}}
+                secondary = {"label": "See what went wrong", "route": "ball", "params": {"id": bad_rec["id"]}}
         elif latest is not None and store.get_reviewed_at(db, latest["id"]) is None:
             stage, kind = "review", "review_latest"
             title, body = "Review your latest ball", "Step through your latest ball one moment at a time and see what the camera measured."

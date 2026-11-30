@@ -49,7 +49,18 @@ export function fpsQuestionOf(fs: BiomechanicalFactSheet | null | undefined): Fp
   return null;
 }
 
-export function FpsPrompt({ deliveryId, question, className }: { deliveryId: string; question: FpsQuestion; className?: string }) {
+export function FpsPrompt({
+  deliveryId,
+  question,
+  className,
+  primary = false,
+}: {
+  deliveryId: string;
+  question: FpsQuestion;
+  className?: string;
+  /** True where answering is the screen's main action, so the button is the filled one. */
+  primary?: boolean;
+}) {
   const confirm = useConfirmFps(deliveryId);
   const [fps, setFps] = useState<number | null>(question.likely[0] ?? question.choices[0] ?? null);
 
@@ -81,7 +92,7 @@ export function FpsPrompt({ deliveryId, question, className }: { deliveryId: str
       </div>
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <NumberStepper label="Frame rate" value={fps} onChange={setFps} min={10} max={1000} step={30} unit="fps" className="w-48" />
-        <Button variant="secondary" disabled={!fps || fps < 10} loading={confirm.isPending} onClick={submit}>
+        <Button variant={primary ? "primary" : "secondary"} disabled={!fps || fps < 10} loading={confirm.isPending} onClick={submit}>
           {fps ? `Use ${fps} fps` : "Use this rate"}
         </Button>
       </div>
