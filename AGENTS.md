@@ -109,7 +109,7 @@ EXP-016 renamed the product to Seam, fixed two bugs and added the tooling for a 
   - Steyn behind the bowler: two-wicket calibration (camera 1.42 m high). The ball speed was honestly refused because the camera pans.
 - **Synthetic simulated-ball sample:** 131 km/h, likely 121 to 141 (true 132), and length 7.61 m, likely 6.51 to 8.70 (true 7.0).
 - **Demo film** (`outputs/demo/seam_demo.mp4`, not in git; made by `scripts/demo_video/`): 124.45 s at 1920x1080 and 30 fps, 16 scenes. Every screen is a capture of the running app and every number is the pipeline's. `seed_demo.py` rebuilds the demo studio with identical numbers from the same clip files.
-- **GPU engine (lab server): back since 16:14 EST on 2026-11-30, but GPU1 is unreliable.** GPU1 fell off the PCI bus twice that day (Xid 79 at 01:22, during an inference, and at 15:21, with the worker idle), and each time the server needed a reboot. After each reboot the worker was started again on GPU1 through `env.sh` (same model and code version), and a clip it had never seen went through the studio: 54 s for the first inference after a restart, 14 s after that. The worker still reports `warm` when CUDA has failed, so a dropped card shows up only as failed uploads. The card, its slot and its power cable need checking by the admin; the platform does not pass PCIe error reports (AER) to Linux, so the logs cannot narrow it down.
+- **GPU engine (lab server): a systemd user service on GPU1 since 2026-12-01 (EXP-017).** `seam-gpu-worker.service` starts at boot, restarts the worker if it crashes, and pins it to GPU1, the card `env.sh` assigns to this project. GPU1 has fallen off the PCI bus three times (Xid 79 on Nov 24 at 23:52, and on Nov 30 at 01:22 during an inference and at 15:21 with the worker idle); each time the driver asked for a reboot of the whole node. The service brings the worker back after that reboot, but only the admin can reboot. The worker still reports `warm` when CUDA has failed, so a dropped card shows up only as failed uploads. A clip the worker has never seen takes about 55 s for the first inference after a start and 14 to 16 s after that. The card, its slot and its power need checking by the admin; the platform does not pass PCIe error reports (AER) to Linux, so the logs cannot narrow it down.
 
 ---
 
@@ -563,6 +563,21 @@ EXP-016 renamed the product to Seam, fixed two bugs and added the tooling for a 
   - slow-motion and compare fixes: `95d49dd`;
   - demo film tooling: `ab99be5`;
   - plus the docs and ledger commit.
+
+### EXP-017 — The GPU worker as a user service on the lab server
+- **Date:** 2026-12-01
+- **Goal / Hypothesis:** The lab server was rebooted twice on 2026-11-30 after GPU1 dropped, and both times the worker had to be started again by hand. Keep the engine up across reboots, and decide whether it should move off GPU1.
+- **Modifications:** On the lab server only; the repository gains only this entry.
+  - `~/.config/systemd/user/seam-gpu-worker.service`, written in the style of the account's other services (user lingering was already on). It sources `env.sh`, pins the worker to GPU1 by its UUID, listens on 127.0.0.1:8090, appends to `cache/gpu_worker.log` in the project folder, and restarts on failure. The hand-started worker was stopped and the service took over.
+  - After a code sync: `systemctl --user restart seam-gpu-worker`. State: `systemctl --user status seam-gpu-worker`. The unit's header says how to move it to GPU0.
+- **Results:**
+  - Enabled and active; warm 30 s after start, on GPU1, with the same model (`52bee28e`) and code version.
+  - Two clips the worker had never seen, through a scratch studio and the tunnel: 57 s for the first inference after the start, then 16 s. Front knee at front-foot landing read 153°, likely 130 to 177°, against 154°, likely 130 to 178°, for the same ball in the film.
+- **Findings & Decisions:**
+  - GPU1 had dropped before EXP-016 too: the journal of the boot that ran from Nov 24 to Nov 26 holds Xid 79 on GPU1 at Nov 24 23:52. That makes three drops, all on GPU1 (PCI 42:00), and each time the driver also marked GPU0 "Node Reboot Required".
+  - The worker stays on GPU1. Moving it would not spare the reboot after a GPU1 drop, and GPU0 drives the desktop and runs other projects' jobs (an evaluation run was using it at 100% during this check). PCIe replay counters were 0 on both cards since the last boot, so nothing narrows the cause yet: the card, its slot or its power. The admin should check it.
+  - The SSH tunnel and the studio run on the laptop and stop when it restarts, as happened on 2026-12-01; both were started again by hand.
+- **Artifacts / Commit:** this entry.
 
 ---
 
